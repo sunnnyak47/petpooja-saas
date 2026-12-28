@@ -1,5 +1,5 @@
 /**
- * Customer CRM — PetPooja ERP
+ * Customer CRM — MSRM ERP
  * Phase 2: Connected to real /customers API
  * Expo SDK 54 · Expo Router 6 · Reanimated v4 · JSX
  */

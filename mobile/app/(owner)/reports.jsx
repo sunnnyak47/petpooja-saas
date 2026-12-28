@@ -470,7 +470,7 @@ export default function ReportsScreen() {
             const uri = await exportReportPdf({
               title: 'Sales Report',
               subtitle: `${selectedRange} • ${new Date().toLocaleDateString(dateLocale)}`,
-              outletName: currentOutlet?.name || 'MS-RM',
+              outletName: currentOutlet?.name || 'MSRM',
               sections: [
                 {
                   heading: 'Revenue Summary',

@@ -131,7 +131,7 @@ export default function AUIntegrationsPage() {
         window.open(data.url, '_blank', 'width=600,height=700');
         toast.success('Xero login window opened — complete authorization there');
       } else {
-        toast('Xero OAuth not configured — using mock mode');
+        toast.error('Xero is not configured on this server yet — nothing was connected.', { duration: 6000 });
       }
     },
     onError: e => toast.error(e?.response?.data?.message || 'Failed to start Xero OAuth'),
@@ -226,8 +226,8 @@ export default function AUIntegrationsPage() {
       to_date: new Date().toISOString().split('T')[0],
     }).then(r => r.data),
     onSuccess: d => {
-      const msg = d?.mock ? 'Mock sync' : 'Synced';
-      toast.success(`${msg}: ${d.exported} orders across ${d.days} day(s) to Xero`);
+      if (d?.mock) toast.error('Xero is not configured — no orders were synced to Xero.', { duration: 6000 });
+      else toast.success(`Synced: ${d.exported} orders across ${d.days} day(s) to Xero`);
       qc.invalidateQueries(['au-integrations']);
     },
     onError: e => toast.error(e?.response?.data?.message || 'Xero sync failed'),

@@ -22,6 +22,7 @@ const { authenticate } = require('../../middleware/auth.middleware');
 const { hasPermission, enforceOutletScope } = require('../../middleware/rbac.middleware');
 const { validate } = require('../../middleware/validate.middleware');
 const { sendSuccess, sendError } = require('../../utils/response');
+const { isOwned } = require('../../utils/tenant-scope');
 const tyroService = require('./tyro.service');
 const logger = require('../../config/logger');
 
@@ -35,8 +36,8 @@ const configSchema = Joi.object({
   }),
   merchant_name: Joi.string().trim().min(2).max(100).required(),
   api_key: Joi.string().trim().max(200).allow('', null),
-  pos_product_name: Joi.string().trim().max(100).default('PetPooja POS'),
-  pos_product_vendor: Joi.string().trim().max(100).default('PetPooja'),
+  pos_product_name: Joi.string().trim().max(100).default('MSRM POS'),
+  pos_product_vendor: Joi.string().trim().max(100).default('MSRM'),
   pos_product_version: Joi.string().trim().max(20).default('1.0.0'),
   environment: Joi.string().valid('sandbox', 'production').default('sandbox'),
 });
@@ -219,11 +220,8 @@ router.get('/transactions/:id', hasPermission('MANAGE_POS'), enforceOutletScope,
   try {
     const { getDbClient } = require('../../config/database');
     const row = await getDbClient().terminalTransaction.findUnique({ where: { id: req.params.id } });
-    if (!row) return sendError(res, 404, 'Not found');
-    // Tenant guard: never leak another outlet's txn
-    const outletId = req.query.outlet_id || req.user.outlet_id;
-    if (row.outlet_id !== outletId && !['super_admin', 'owner'].includes(req.user.role))
-      return sendError(res, 403, 'Access denied');
+    // Tenant guard: never leak another tenant's txn (owner = own chain only)
+    if (!(await isOwned(row, req.user))) return sendError(res, 404, 'Not found');
     sendSuccess(res, row);
   } catch (err) { next(err); }
 });
@@ -249,7 +247,7 @@ router.post('/transactions/:id/mock-complete', hasPermission('MANAGE_POS'), enfo
   try {
     const { getDbClient } = require('../../config/database');
     const row = await getDbClient().terminalTransaction.findUnique({ where: { id: req.params.id } });
-    if (!row) return sendError(res, 404, 'Not found');
+    if (!(await isOwned(row, req.user))) return sendError(res, 404, 'Not found');
     const cfg = await tyroService.loadConfig(row.outlet_id);
     if (cfg.mock_mode !== 'true')
       return sendError(res, 403, 'Mock complete only available when integration mock_mode=true');

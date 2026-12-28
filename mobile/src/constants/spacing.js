@@ -1,4 +1,4 @@
-// Global spacing + sizing constants for MS-RM app
+// Global spacing + sizing constants for MSRM app
 // All screens import from here for consistency
 
 export const S = {

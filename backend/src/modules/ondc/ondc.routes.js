@@ -72,7 +72,7 @@ router.get('/orders', authenticate, enforceOutletScope, async (req, res, next) =
 // user could mutate another outlet's ONDC order (owner/super_admin stay unscoped).
 router.post('/orders/:id/accept', authenticate, enforceOutletScope, validate(acceptOndcOrderSchema), async (req, res, next) => {
   try {
-    const scopedOutletId = ['super_admin', 'owner'].includes(req.user.role) ? undefined : req.user.outlet_id;
+    const scopedOutletId = req.user; // actor: owner = own chain only (Batch 3A)
     const result = await ondcService.acceptOrder(req.params.id, req.body.prep_time_minutes, scopedOutletId);
     sendSuccess(res, result, 'Order accepted');
   } catch (e) { next(e); }
@@ -81,7 +81,7 @@ router.post('/orders/:id/accept', authenticate, enforceOutletScope, validate(acc
 /** POST /api/ondc/orders/:id/reject — reject order */
 router.post('/orders/:id/reject', authenticate, enforceOutletScope, validate(rejectOndcOrderSchema), async (req, res, next) => {
   try {
-    const scopedOutletId = ['super_admin', 'owner'].includes(req.user.role) ? undefined : req.user.outlet_id;
+    const scopedOutletId = req.user; // actor: owner = own chain only (Batch 3A)
     const result = await ondcService.rejectOrder(req.params.id, req.body.reason, scopedOutletId);
     sendSuccess(res, result, 'Order rejected');
   } catch (e) { next(e); }
@@ -90,7 +90,7 @@ router.post('/orders/:id/reject', authenticate, enforceOutletScope, validate(rej
 /** PATCH /api/ondc/orders/:id/status — update order status */
 router.patch('/orders/:id/status', authenticate, enforceOutletScope, validate(updateOndcOrderStatusSchema), async (req, res, next) => {
   try {
-    const scopedOutletId = ['super_admin', 'owner'].includes(req.user.role) ? undefined : req.user.outlet_id;
+    const scopedOutletId = req.user; // actor: owner = own chain only (Batch 3A)
     const result = await ondcService.updateOrderStatus(req.params.id, req.body.status, scopedOutletId);
     sendSuccess(res, result, 'Order status updated');
   } catch (e) { next(e); }

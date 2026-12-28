@@ -66,7 +66,7 @@ function describeDevice(ua) {
   else if (/mobile|iphone|android/i.test(s)) type = 'mobile';
 
   let label;
-  if (isApp) label = `MS-RM Desktop App${os !== 'Unknown' ? ` · ${os}` : ''}`;
+  if (isApp) label = `MSRM Desktop App${os !== 'Unknown' ? ` · ${os}` : ''}`;
   else if (browser !== 'Unknown' && os !== 'Unknown') label = `${browser} on ${os}`;
   else if (browser !== 'Unknown') label = browser;
   else if (os !== 'Unknown') label = os;

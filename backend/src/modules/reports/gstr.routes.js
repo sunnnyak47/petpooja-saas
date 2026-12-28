@@ -23,4 +23,11 @@ router.get('/gstr1/export', authenticate, hasPermission('VIEW_REPORTS'), enforce
 /** GET /api/gst/orders/:orderId/invoice.pdf — GST tax invoice PDF (tenant-checked per order). */
 router.get('/orders/:orderId/invoice.pdf', authenticate, enforceOutletScope, hasPermission('VIEW_REPORTS'), gstExports.downloadInvoicePdf);
 
+/** Per-guest split GST invoices (Batch 3B). Issue = MANAGE_PAYMENTS (billing
+ * action, same as executing a split); read/PDF = VIEW_REPORTS. Tenant check
+ * per order inside the service (assertOrderAccess). */
+router.post('/orders/:orderId/split-invoices', authenticate, enforceOutletScope, hasPermission('MANAGE_PAYMENTS'), gstExports.createSplitInvoices);
+router.get('/orders/:orderId/split-invoices', authenticate, enforceOutletScope, hasPermission('VIEW_REPORTS'), gstExports.listSplitInvoices);
+router.get('/orders/:orderId/split-invoices/:guestIndex/invoice.pdf', authenticate, enforceOutletScope, hasPermission('VIEW_REPORTS'), gstExports.downloadGuestInvoicePdf);
+
 module.exports = router;

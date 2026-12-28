@@ -5,6 +5,7 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
+import toast from 'react-hot-toast';
 import {
   MessageSquare, AlertCircle, CheckCircle2, Clock, AlertTriangle,
   ChevronRight, X, Send, Search, Plus, Filter, ArrowLeft, Shield
@@ -64,7 +65,7 @@ function NewTicketForm({ onClose, onCreated }) {
       const res = await api.post('/superadmin/support-tickets', form);
       onCreated(res.data);
       onClose();
-    } catch(e) { alert(e?.response?.data?.message || 'Failed to create ticket'); }
+    } catch(e) { toast.error(e?.response?.data?.message || 'Failed to create ticket'); }
     setLoading(false);
   };
 
@@ -141,7 +142,7 @@ function TicketDetail({ ticket, onClose, onUpdate }) {
       setReplyText('');
       qc.invalidateQueries(['support-tickets']);
       onUpdate();
-    } catch(e) { alert('Failed to send reply'); }
+    } catch(e) { toast.error('Failed to send reply'); }
     setSending(false);
   };
 
@@ -150,7 +151,7 @@ function TicketDetail({ ticket, onClose, onUpdate }) {
       await api.patch(`/superadmin/support-tickets/${ticket.id}`, { status });
       qc.invalidateQueries(['support-tickets']);
       onUpdate();
-    } catch(e) { alert('Failed to update status'); }
+    } catch(e) { toast.error('Failed to update status'); }
   };
 
   return (

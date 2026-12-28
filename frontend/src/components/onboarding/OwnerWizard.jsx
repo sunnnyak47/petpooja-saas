@@ -98,7 +98,7 @@ export default function OwnerWizard({ headOffice }) {
             </div>
             <div className="min-w-0">
               <h1 className="text-lg font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                Welcome to {branding?.platform_name || 'MS-RM'}
+                Welcome to {branding?.platform_name || 'MSRM'}
               </h1>
               <p className="text-sm truncate" style={{ color: 'var(--text-secondary)' }}>
                 Let’s set up {headOffice?.name || 'your restaurant'} — takes a minute

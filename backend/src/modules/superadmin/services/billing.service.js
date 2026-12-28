@@ -236,7 +236,7 @@ Object.assign(superadminService, {
     return {
       maintenance_mode: false,
       registration_open: true,
-      platform_name: 'MS-RM System',
+      platform_name: 'MSRM',
       support_email: 'support@madsundigital.com',
       default_trial_days: 14,
       plan_pricing: { TRIAL: 0, STARTER: 2999, PRO: 7999, ENTERPRISE: 19999 },

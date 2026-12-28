@@ -8,6 +8,7 @@ const { getDbClient } = require('../../config/database');
 const { getIO } = require('../../socket/index');
 const logger = require('../../config/logger');
 const { BadRequestError, NotFoundError } = require('../../utils/errors');
+const { assertOwned } = require('../../utils/tenant-scope');
 const { calculateGST, generateOrderNumber } = require('../../utils/helpers');
 const crypto = require('crypto');
 
@@ -716,10 +717,10 @@ function buildMockWebhookPayload(platform, data) {
 
 /* ─── Order status sync ─────────────────────────────────────────────────── */
 
-async function acceptOnlineOrder(orderId, prepTime) {
+async function acceptOnlineOrder(orderId, prepTime, actor = null) {
   const prisma = getDbClient();
   const order = await prisma.order.findFirst({ where: { id: orderId, is_deleted: false } });
-  if (!order) throw new NotFoundError('Order not found');
+  await assertOwned(order, actor, { label: 'Order' });
 
   await prisma.$transaction(async (tx) => {
     await tx.order.update({ where: { id: orderId }, data: { status: 'confirmed' } });
@@ -738,10 +739,10 @@ async function acceptOnlineOrder(orderId, prepTime) {
   return await prisma.order.findFirst({ where: { id: orderId } });
 }
 
-async function rejectOnlineOrder(orderId, reason) {
+async function rejectOnlineOrder(orderId, reason, actor = null) {
   const prisma = getDbClient();
   const order = await prisma.order.findFirst({ where: { id: orderId, is_deleted: false } });
-  if (!order) throw new NotFoundError('Order not found');
+  await assertOwned(order, actor, { label: 'Order' });
 
   await prisma.$transaction(async (tx) => {
     await tx.order.update({ where: { id: orderId }, data: { status: 'cancelled', void_reason: reason } });
@@ -763,10 +764,10 @@ async function rejectOnlineOrder(orderId, reason) {
   return await prisma.order.findFirst({ where: { id: orderId } });
 }
 
-async function markOrderReady(orderId) {
+async function markOrderReady(orderId, actor = null) {
   const prisma = getDbClient();
   const order = await prisma.order.findFirst({ where: { id: orderId, is_deleted: false } });
-  if (!order) throw new NotFoundError('Order not found');
+  await assertOwned(order, actor, { label: 'Order' });
 
   await prisma.$transaction(async (tx) => {
     await tx.order.update({ where: { id: orderId }, data: { status: 'ready' } });

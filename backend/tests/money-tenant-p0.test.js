@@ -109,12 +109,12 @@ describe('Razorpay amount binding', () => {
     fetchSpy.mockRestore();
   });
 
-  test('create-order for another outlet\'s order is forbidden', async () => {
+  test('create-order for another outlet\'s order is 404 (Batch 3A)', async () => {
     mockOrderFindFirst.mockResolvedValue(dbOrder());
     mockPaymentAggregate.mockResolvedValue({ _sum: { amount: 0 } });
     await expect(paymentService.createRazorpayOrderForOrder({
       orderId: ORDER_ID, clientAmount: 1000, caller: { role: 'cashier', outlet_id: OUTLET_B },
-    })).rejects.toThrow(/different outlet/);
+    })).rejects.toMatchObject({ statusCode: 404 });
   });
 
   test('missing Razorpay keys -> explicit 503, never a mock success id', async () => {

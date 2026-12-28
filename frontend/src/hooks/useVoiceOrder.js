@@ -359,7 +359,7 @@ export default function useVoiceOrder(langOverride) {
       safetyTimer.current = setTimeout(() => { try { rec.state === 'recording' && rec.stop(); } catch (_) {} }, (Number(settings.maxSessionSec) || 30) * 1000);
     } catch (err) {
       setIsListening(false);
-      if (err?.name === 'NotAllowedError') toast.error('Microphone permission denied. Allow mic access for MS-RM.');
+      if (err?.name === 'NotAllowedError') toast.error('Microphone permission denied. Allow mic access for MSRM.');
       else toast.error('Could not start the microphone.');
     }
   }, [isThinking, isListening, lang, sendToLLM, settings]);

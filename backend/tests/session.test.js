@@ -60,7 +60,7 @@ describe('describeDevice — User-Agent parsing', () => {
     const d = session.describeDevice(UA_ELECTRON);
     expect(d.isApp).toBe(true);
     expect(d.type).toBe('app');
-    expect(d.label).toMatch(/MS-RM Desktop App/);
+    expect(d.label).toMatch(/MSRM Desktop App/);
   });
 
   test('empty UA → Unknown device', () => {

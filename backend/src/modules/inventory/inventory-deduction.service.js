@@ -85,7 +85,12 @@ async function deductInventoryForOrder(tx, orderId, outletId, opts = {}) {
   if (!tx.order?.findFirst) return empty;
   const order = await tx.order.findFirst({
     where: { id: orderId, is_deleted: false },
-    include: { order_items: { where: { is_deleted: false } } },
+    include: {
+      order_items: {
+        where: { is_deleted: false },
+        include: { addons: { where: { is_deleted: false } } },
+      },
+    },
   });
   if (!order || !order.order_items?.length) return empty;
   const effectiveOutletId = outletId || order.outlet_id;
@@ -121,22 +126,59 @@ async function deductInventoryForOrder(tx, orderId, outletId, opts = {}) {
   // stock-ledger row per deduction.
   const needs = new Map(); // inventory_item_id -> {qty, item}
   const itemsWithRecipe = [];
-  for (const orderItem of pendingItems) {
-    if (!orderItem.menu_item_id || !tx.recipe?.findFirst) continue;
-    const recipe = await tx.recipe.findFirst({
-      where: { menu_item_id: orderItem.menu_item_id, is_deleted: false },
-      include: { ingredients: { include: { inventory_item: true } } },
-    });
-    if (!recipe || !recipe.ingredients?.length) continue;
-    itemsWithRecipe.push(orderItem);
+  const addRecipeNeeds = (recipe, multiplier) => {
+    if (!recipe || !recipe.ingredients?.length || !(multiplier > 0)) return false;
     const yieldQty = Number(recipe.yield_quantity) > 0 ? Number(recipe.yield_quantity) : 1;
+    let added = false;
     for (const ingredient of recipe.ingredients) {
-      const qty = (Number(ingredient.quantity) / yieldQty) * Number(orderItem.quantity || 0);
+      const qty = (Number(ingredient.quantity) / yieldQty) * multiplier;
       if (!(qty > 0)) continue;
+      added = true;
       const existing = needs.get(ingredient.inventory_item_id);
       if (existing) existing.qty += qty;
       else needs.set(ingredient.inventory_item_id, { qty, item: ingredient.inventory_item });
     }
+    return added;
+  };
+  const recipeInclude = { ingredients: { include: { inventory_item: true } } };
+
+  for (const orderItem of pendingItems) {
+    if (!tx.recipe?.findFirst) continue;
+    const itemQty = Number(orderItem.quantity || 0);
+    let hasRecipe = false;
+
+    // Base recipe for the menu item.
+    if (orderItem.menu_item_id) {
+      const recipe = await tx.recipe.findFirst({
+        where: { menu_item_id: orderItem.menu_item_id, is_deleted: false },
+        include: recipeInclude,
+      });
+      hasRecipe = addRecipeNeeds(recipe, itemQty) || hasRecipe;
+    }
+
+    // Variant recipe (Batch 3A): delta components on top of the base
+    // (e.g. Large = extra dough/cheese). Exactly-once via the same
+    // per-order-item claim row as the base deduction.
+    if (orderItem.variant_id) {
+      const variantRecipe = await tx.recipe.findFirst({
+        where: { variant_id: orderItem.variant_id, is_deleted: false },
+        include: recipeInclude,
+      });
+      hasRecipe = addRecipeNeeds(variantRecipe, itemQty) || hasRecipe;
+    }
+
+    // Addon recipes (Batch 3A): per addon unit, scaled by addon quantity
+    // and item quantity.
+    for (const addon of orderItem.addons || []) {
+      if (!addon.addon_id) continue;
+      const addonRecipe = await tx.recipe.findFirst({
+        where: { addon_id: addon.addon_id, is_deleted: false },
+        include: recipeInclude,
+      });
+      hasRecipe = addRecipeNeeds(addonRecipe, itemQty * Number(addon.quantity || 1)) || hasRecipe;
+    }
+
+    if (hasRecipe) itemsWithRecipe.push(orderItem);
   }
 
   const policy = opts.forceAllowNegative

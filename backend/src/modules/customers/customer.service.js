@@ -219,8 +219,16 @@ async function deleteCustomer(customerId, caller) {
   return await prisma.customer.update({ where: { id: customerId }, data: { is_deleted: true } });
 }
 
-async function addAddress(customerId, data) {
+async function addAddress(customerId, data, caller) {
   const prisma = getDbClient();
+  // Tenant-scope: cannot attach an address to another tenant's customer.
+  if (caller) {
+    const customer = await prisma.customer.findFirst({
+      where: { id: customerId, is_deleted: false, ...(await tenantScopeFilter(caller)) },
+      select: { id: true },
+    });
+    if (!customer) throw new NotFoundError('Customer not found');
+  }
   if (data.is_default) {
     await prisma.customerAddress.updateMany({
       where: { customer_id: customerId, is_deleted: false },
@@ -672,7 +680,7 @@ async function sendBirthdayCampaign(outletId, messageTemplate) {
     return { sent: 0, message: 'No birthdays today' };
   }
 
-  const template = messageTemplate || 'Happy Birthday {name}! 🎂 Enjoy 10% off your next visit with code BDAY10. From Team MS-RM!';
+  const template = messageTemplate || 'Happy Birthday {name}! 🎂 Enjoy 10% off your next visit with code BDAY10. From Team MSRM!';
 
   const campaign = await prisma.campaign.create({
     data: {

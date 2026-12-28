@@ -82,7 +82,7 @@ function buildForegroundNotification(notification) {
   const content = notification?.request?.content ?? {};
   const data    = content.data ?? {};
   return {
-    title: content.title || 'MS-RM',
+    title: content.title || 'MSRM',
     body:  content.body  || '',
     type:  data.type     || data.screen || '',
     route: resolveRoute(data),

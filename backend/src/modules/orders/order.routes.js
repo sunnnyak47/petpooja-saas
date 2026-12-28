@@ -42,8 +42,9 @@ async function assertOrderOwnership(req, res, next) {
       ? order.outlet_id === outletId
         || (Boolean(headOfficeId) && order.outlet?.head_office_id === headOfficeId)
       : order.outlet_id === outletId;
+    // 404, not 403: a cross-tenant order id must look missing (Batch 3A).
     if (!inScope) {
-      return res.status(403).json({ success: false, message: 'Access denied: order belongs to a different outlet' });
+      return res.status(404).json({ success: false, message: 'Order not found' });
     }
     next();
   } catch (err) {
@@ -52,6 +53,7 @@ async function assertOrderOwnership(req, res, next) {
 }
 
 router.post('/', authenticate, enforceOutletScope, checkLicense, hasPermission('CREATE_ORDER'), validate(createOrderSchema), auditLog('order'), orderController.createOrder);
+router.post('/refunds/reconcile', authenticate, enforceOutletScope, hasPermission('MANAGE_PAYMENTS'), orderController.reconcileRefunds);
 router.post('/punch-kot', authenticate, enforceOutletScope, checkLicense, hasPermission('CREATE_ORDER'), validate(createOrderSchema), auditLog('order'), orderController.punchKOT);
 router.get('/', authenticate, checkLicense, enforceOutletScope, hasPermission('VIEW_ORDERS'), orderController.listOrders);
 
@@ -111,7 +113,7 @@ router.post('/:id/split', authenticate, enforceOutletScope, checkLicense, hasPer
 router.post('/:id/tender', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_PAYMENTS'), assertOrderOwnership, validate(tenderSchema), auditLog('payment'), orderController.recordTender);
 router.post('/:id/bill', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(generateBillSchema), auditLog('order'), orderController.generateBill);
 router.post('/:id/cancel', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(cancelOrderSchema), auditLog('order'), orderController.cancelOrder);
-router.post('/:id/void', authenticate, enforceOutletScope, checkLicense, hasPermission('VOID_ORDER'), validate(voidOrderSchema), auditLog('order'), orderController.voidOrder);
+router.post('/:id/void', authenticate, enforceOutletScope, checkLicense, hasPermission('VOID_ORDER'), assertOrderOwnership, validate(voidOrderSchema), auditLog('order'), orderController.voidOrder);
 router.post('/:id/refund', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_PAYMENTS'), assertOrderOwnership, validate(refundOrderSchema), auditLog('payment'), orderController.refundOrder);
 router.post('/:id/transfer-table', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(transferTableSchema), auditLog('order'), orderController.transferTable);
 router.post('/:id/merge', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(mergeOrderSchema), auditLog('order'), orderController.mergeOrder);

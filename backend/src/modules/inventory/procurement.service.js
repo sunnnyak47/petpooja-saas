@@ -8,6 +8,7 @@ const { getDbClient } = require('../../config/database');
 const logger = require('../../config/logger');
 const { NotFoundError, BadRequestError } = require('../../utils/errors');
 const { parsePagination } = require('../../utils/helpers');
+const { assertOwned, actorFromOutletArg } = require('../../utils/tenant-scope');
 const { generatePOPdf } = require('./po-pdf.service');
 
 /* ── Australia-specific default presets ────────────────────────────────────
@@ -340,7 +341,6 @@ async function listPurchaseOrders(outletId, query = {}) {
 async function getPurchaseOrder(id, outletId) {
   const prisma = getDbClient();
   const where = { id, is_deleted: false };
-  if (outletId) where.outlet_id = outletId;
   const po = await prisma.purchaseOrder.findFirst({
     where,
     include: {
@@ -359,7 +359,7 @@ async function getPurchaseOrder(id, outletId) {
       whatsapp_logs: { orderBy: { created_at: 'desc' }, take: 5 },
     },
   });
-  if (!po) throw new NotFoundError('Purchase Order not found');
+  await assertOwned(po, actorFromOutletArg(outletId), { label: 'Purchase Order' });
   return po;
 }
 

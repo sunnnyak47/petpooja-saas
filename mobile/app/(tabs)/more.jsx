@@ -20,7 +20,7 @@ const SECTIONS = [
       {
         icon: 'sparkles',
         color: '#2563eb',
-        title: 'Ask MS-RM',
+        title: 'Ask MSRM',
         desc: 'AI answers about your business',
         route: '/(tabs)/assistant',
       },

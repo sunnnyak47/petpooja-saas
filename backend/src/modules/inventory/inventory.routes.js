@@ -42,6 +42,8 @@ router.get('/consumption-report', authenticate, hasPermission('VIEW_INVENTORY'),
 
 router.post('/adjust', authenticate, enforceOutletScope, hasPermission('MANAGE_INVENTORY'), validate(adjustStockSchema), auditLog('inventory'), inventoryController.adjustStock);
 router.post('/wastage', authenticate, enforceOutletScope, hasPermission('MANAGE_INVENTORY'), validate(recordWastageSchema), auditLog('inventory'), inventoryController.recordWastage);
+router.post('/recipes/variant/:variantId', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(createRecipeSchema), auditLog('inventory'), inventoryController.createVariantRecipe);
+router.post('/recipes/addon/:addonId', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(createRecipeSchema), auditLog('inventory'), inventoryController.createAddonRecipe);
 router.post('/recipes/:menuItemId', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(createRecipeSchema), auditLog('inventory'), inventoryController.createRecipe);
 router.get('/recipes', authenticate, hasPermission('VIEW_INVENTORY'), enforceOutletScope, inventoryController.listRecipes);
 router.get('/recipes/:menuItemId/cost', authenticate, enforceOutletScope, hasPermission('VIEW_INVENTORY'), inventoryController.getRecipeCost);

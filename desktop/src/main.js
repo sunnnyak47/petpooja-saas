@@ -1,5 +1,5 @@
 /**
- * Petpooja ERP — Electron Main Process
+ * MSRM — Electron Main Process
  * 
  * Bootstraps the desktop shell, wraps the React POS frontend,
  * handles IPC, thermal printing, tray, and auto-updates.
@@ -192,7 +192,7 @@ function createWindow() {
     height,
     minWidth: 1024,
     minHeight: 768,
-    title: 'MS-RM System',
+    title: 'MSRM',
     icon: path.join(__dirname, '../assets/icon.png'),
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     // Position traffic lights inside the 52px sidebar header area,
@@ -287,7 +287,7 @@ function createWindow() {
       type: 'question',
       buttons: ['Yes, Exit', 'Cancel'],
       defaultId: 1,
-      title: 'Exit Petpooja ERP',
+      title: 'Exit MSRM',
       message: 'Are you sure you want to exit?',
       detail: 'Make sure all orders are processed before exiting.',
       icon: path.join(__dirname, '../assets/icon.png'),
@@ -315,7 +315,7 @@ function createTray() {
 
   const contextMenu = Menu.buildFromTemplate([
     {
-      label: 'Open Petpooja ERP',
+      label: 'Open MSRM',
       click: () => {
         if (mainWindow) {
           mainWindow.show()
@@ -345,7 +345,7 @@ function createTray() {
     },
   ])
 
-  tray.setToolTip('Petpooja ERP')
+  tray.setToolTip('MSRM')
   tray.setContextMenu(contextMenu)
 
   tray.on('double-click', () => {
@@ -442,12 +442,12 @@ function checkConnectivity() {
  */
 function updateTrayStatus(online) {
   if (!tray) return
-  tray.setToolTip(`Petpooja ERP — ${online ? '🟢 Online' : '🔴 Offline'}`)
+  tray.setToolTip(`MSRM — ${online ? '🟢 Online' : '🔴 Offline'}`)
 
   // Rebuild context menu with updated status label
   const contextMenu = Menu.buildFromTemplate([
     {
-      label: 'Open Petpooja ERP',
+      label: 'Open MSRM',
       click: () => {
         if (mainWindow) {
           mainWindow.show()
@@ -1034,7 +1034,7 @@ function setupAutoUpdater() {
           message: `Version ${info.version} is available!`,
           detail:
             `You're running v${app.getVersion()}. Click "Download Update" to get the new installer, ` +
-            `then drag "MS-RM System" into Applications (replace the old copy) and reopen it.`,
+            `then drag "MSRM" into Applications (replace the old copy) and reopen it.`,
           buttons: ['Download Update', 'Later'],
           defaultId: 0,
           cancelId: 1,
@@ -1444,9 +1444,9 @@ async function openCashDrawer() {
 function createAppMenu() {
   const template = [
     {
-      label: 'Petpooja ERP',
+      label: 'MSRM',
       submenu: [
-        { label: 'About Petpooja ERP', role: 'about' },
+        { label: 'About MSRM', role: 'about' },
         { type: 'separator' },
         {
           label: 'Check for Updates',
@@ -1456,7 +1456,7 @@ function createAppMenu() {
         { label: 'Hide', role: 'hide' },
         { role: 'hideOthers' },
         { type: 'separator' },
-        { label: 'Quit Petpooja ERP', role: 'quit' },
+        { label: 'Quit MSRM', role: 'quit' },
       ],
     },
     {

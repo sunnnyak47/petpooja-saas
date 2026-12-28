@@ -91,8 +91,7 @@ async function getPurchaseOrder(req, res, next) {
   try {
     // Scope the lookup for non-owner roles so a manager cannot fetch another
     // outlet's PO by id (cross-tenant read). Owners/super_admins keep cross-outlet access.
-    const outletId = ['super_admin', 'owner'].includes(req.user.role) ? (req.query.outlet_id || undefined) : req.user.outlet_id;
-    const po = await procurementService.getPurchaseOrder(req.params.id, outletId);
+    const po = await procurementService.getPurchaseOrder(req.params.id, req.user);
     sendSuccess(res, po, 'Purchase order retrieved');
   } catch (error) { next(error); }
 }
@@ -148,7 +147,7 @@ async function generatePdf(req, res, next) {
     // outlet's PO (and its PDF) by id. Owners/super_admins keep cross-outlet access.
     const outletId = ['super_admin', 'owner'].includes(req.user.role) ? (req.query.outlet_id || undefined) : req.user.outlet_id;
     // Generate and stream PDF directly — never rely on stored file path
-    const po = await procurementService.getPurchaseOrder(req.params.id, outletId);
+    const po = await procurementService.getPurchaseOrder(req.params.id, req.user);
     const { streamPOPdf } = require('./po-pdf.service');
     const filename = `PO-${po.po_number}.pdf`;
     res.setHeader('Content-Type', 'application/pdf');
@@ -163,7 +162,7 @@ async function downloadPdf(req, res, next) {
     // outlet's PO (and its PDF) by id. Owners/super_admins keep cross-outlet access.
     const outletId = ['super_admin', 'owner'].includes(req.user.role) ? (req.query.outlet_id || undefined) : req.user.outlet_id;
     // Always generate fresh — Render's ephemeral FS means stored paths are unreliable
-    const po = await procurementService.getPurchaseOrder(req.params.id, outletId);
+    const po = await procurementService.getPurchaseOrder(req.params.id, req.user);
     const { streamPOPdf } = require('./po-pdf.service');
     const filename = `PO-${po.po_number}.pdf`;
     res.setHeader('Content-Type', 'application/pdf');

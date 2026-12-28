@@ -232,7 +232,7 @@ export default function LoginPage() {
             </div>
             <div>
               <div style={{ fontSize: 15, fontWeight: 700, color: '#fff', letterSpacing: '-0.015em', lineHeight: 1.15 }}>
-                MS-RM
+                MSRM
               </div>
               <div style={{ fontSize: 9.5, color: 'rgba(255,255,255,0.5)', fontWeight: 600, letterSpacing: '0.16em', textTransform: 'uppercase', marginTop: 1 }}>
                 Restaurant OS
@@ -585,7 +585,7 @@ export default function LoginPage() {
           {/* Footer */}
           <div style={{ marginTop: 28, textAlign: 'center' }}>
             <p style={{ fontSize: 11.5, color: '#94a3b8', margin: 0, fontWeight: 500 }}>
-              © 2026 MS-RM System · All rights reserved
+              © 2026 MSRM · All rights reserved
             </p>
             <p style={{ fontSize: 11.5, color: '#94a3b8', margin: 0, marginTop: 4 }}>
               Crafted by{' '}

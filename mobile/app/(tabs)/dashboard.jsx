@@ -1,5 +1,5 @@
 /**
- * Dashboard — MS-RM Owner
+ * Dashboard — MSRM Owner
  * Web-aligned theme via useTheme() (light + dark aware, tenant-brandable)
  * Web-compatible (expo start --web) · Mobile-first 390px viewport
  * No Gesture.Pan / GestureHandlerRootView — uses TouchableOpacity press effects

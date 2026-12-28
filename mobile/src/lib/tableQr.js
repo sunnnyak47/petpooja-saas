@@ -10,7 +10,7 @@
  *      (hash-routed, so the query lives AFTER the `#`).
  *
  * Before this, the scanner only recognised the legacy scheme — so scanning a
- * table QR printed by MS-RM itself was rejected as "not an MS-RM code". Both
+ * table QR printed by MSRM itself was rejected as "not an MSRM code". Both
  * are now accepted. Returns null for anything that isn't a table QR.
  */
 

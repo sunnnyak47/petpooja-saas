@@ -77,7 +77,7 @@ export default function OutletSettingsScreen() {
   const handleTestPrint = useCallback(async () => {
     try {
       const result = await printKot({
-        outletName: outlet.name || 'MS-RM',
+        outletName: outlet.name || 'MSRM',
         table: 'T1',
         items: [{ name: 'Test Item', qty: 1 }],
         notes: 'Printer test',

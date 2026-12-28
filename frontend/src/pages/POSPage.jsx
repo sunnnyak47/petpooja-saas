@@ -4,6 +4,7 @@ import { useSelector, useDispatch } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { io } from 'socket.io-client';
 import api, { SOCKET_URL } from '../lib/api';
+import { errorMessage } from '../lib/errorMessage';
 import hybridAPI, { isNetworkError } from '../api/offlineAPI';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useCurrency } from '../hooks/useCurrency';
@@ -356,7 +357,7 @@ export default function POSPage() {
       setNewCustomerForm({ full_name: '', phone: '' });
       toast.success(`${customer.full_name} added & selected`);
     },
-    onError: (e) => toast.error(e.response?.data?.message || e.message || 'Failed to create customer'),
+    onError: (e) => toast.error(errorMessage(e, 'Failed to create customer')),
   });
 
   const items = Array.isArray(menuData) ? menuData : (menuData?.items || menuData?.data || []);
@@ -688,7 +689,7 @@ export default function POSPage() {
         setTempOrderId(null);
       }
       setIsCompMode(false);
-    } catch (error) { toast.error(error.message); }
+    } catch (error) { toast.error(errorMessage(error, 'Could not create the order.')); }
   };
 
   const handlePunchKOT = async () => {
@@ -932,7 +933,7 @@ export default function POSPage() {
       queryClient.invalidateQueries({ queryKey: ['running-orders'] });
       queryClient.invalidateQueries({ queryKey: ['kds-kots'] });
       queryClient.invalidateQueries({ queryKey: ['tables', outletId] });
-    } catch (err) { toast.error(err.message); }
+    } catch (err) { toast.error(errorMessage(err, 'Could not send the order to the kitchen.')); }
   };
 
   const handleGenerateBill = async () => {
@@ -971,7 +972,7 @@ export default function POSPage() {
       setIsBilled(true);
       setShowBillPreview(true);
       toast.success('Bill Generated!', { id: billingToast });
-    } catch (err) { toast.error(err.message, { id: billingToast }); }
+    } catch (err) { toast.error(errorMessage(err, 'Could not generate the bill.'), { id: billingToast }); }
     finally { setBilling(false); }
   };
 
@@ -1041,7 +1042,7 @@ export default function POSPage() {
       resetPOS();
       setShowCancelOrder(false);
     } catch (err) {
-      toast.error(err?.response?.data?.message || err.message || 'Could not cancel order');
+      toast.error(errorMessage(err, 'Could not cancel order'));
     }
   };
 
@@ -1239,7 +1240,7 @@ export default function POSPage() {
       dispatch(clearCart());
       setShowPayment(false);
       setTempOrderId(null);
-    } catch (err) { toast.error(err.message || 'Payment failed'); }
+    } catch (err) { toast.error(errorMessage(err, 'Payment failed')); }
   };
 
   const executeTableAction = async (targetTableId) => {
@@ -1305,7 +1306,7 @@ export default function POSPage() {
        queryClient.invalidateQueries({ queryKey: ['running-orders'] });
        queryClient.invalidateQueries({ queryKey: ['kds-kots'] });
        queryClient.invalidateQueries({ queryKey: ['tables', outletId] });
-     } catch(e) { toast.error(e.message); }
+     } catch(e) { toast.error(errorMessage(e)); }
   };
 
   return (
@@ -1472,6 +1473,7 @@ export default function POSPage() {
                 onChange={(e) => setSearch(e.target.value)}
                 autoComplete="off"
                 name="pos-search"
+                aria-label="Search menu items by name"
               />
             </div>
             <input
@@ -1484,6 +1486,7 @@ export default function POSPage() {
               onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddByShortCodes(); } }}
               autoComplete="off"
               name="pos-shortcode"
+              aria-label="Add items by short code, comma separated"
             />
             <button
               type="button"
@@ -1555,11 +1558,11 @@ export default function POSPage() {
             )}
             {/* View mode toggle */}
             <div className="flex rounded-xl p-1 gap-1 border shrink-0" style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}>
-              <button onClick={() => setViewMode('menu')} title="Menu View"
+              <button type="button" aria-label="Menu view" aria-pressed={viewMode === 'menu'} onClick={() => setViewMode('menu')} title="Menu View"
                 className={`p-2 rounded-lg transition-all ${viewMode === 'menu' ? 'tab-btn-active' : 'text-surface-400 hover:text-white'}`}>
                 <Utensils className="w-4 h-4" />
               </button>
-              <button onClick={() => setViewMode('tables')} title="Table View"
+              <button type="button" aria-label="Table view" aria-pressed={viewMode === 'tables'} onClick={() => setViewMode('tables')} title="Table View"
                 className={`p-2 rounded-lg transition-all ${viewMode === 'tables' ? 'tab-btn-active' : 'text-surface-400 hover:text-white'}`}>
                 <LayoutGrid className="w-4 h-4" />
               </button>
@@ -1807,10 +1810,10 @@ export default function POSPage() {
                    })} className="p-1.5 hover:text-white text-surface-400 disabled:opacity-50 disabled:cursor-not-allowed" title="Merge"><Combine className="w-4 h-4"/></button>
                  </>
                )}
-               <button onClick={() => setShowCovers(!showCovers)} className={`p-1.5 rounded-lg ${showCovers ? 'tab-btn-active' : 'text-surface-400 hover:text-white'}`}><Users className="w-4 h-4" /></button>
-               <button onClick={() => setShowNotes(!showNotes)} className={`p-1.5 rounded-lg ${showNotes || orderNotes ? 'tab-btn-active' : 'text-surface-400 hover:text-white'}`}><ClipboardList className="w-4 h-4" /></button>
-               <button onClick={() => setShowCustomerSearch(!showCustomerSearch)} className={`p-1.5 rounded-lg ${selectedCustomer ? 'bg-success-500 text-white' : 'text-surface-400 hover:text-white'}`}><UserPlus className="w-4 h-4" /></button>
-               <button onClick={() => {dispatch(clearCart()); setIsCompMode(false); setTempOrderId(null); setGratuity(0); setAppliedLoyaltyPoints(0); setAppliedLoyaltyDiscount(0);}} className="p-1.5 text-surface-400 hover:text-red-400"><Trash2 className="w-4 h-4"/></button>
+               <button type="button" aria-label="Set covers (guest count)" aria-expanded={showCovers} onClick={() => setShowCovers(!showCovers)} className={`p-1.5 rounded-lg ${showCovers ? 'tab-btn-active' : 'text-surface-400 hover:text-white'}`}><Users className="w-4 h-4" /></button>
+               <button type="button" aria-label="Order notes" aria-expanded={showNotes} onClick={() => setShowNotes(!showNotes)} className={`p-1.5 rounded-lg ${showNotes || orderNotes ? 'tab-btn-active' : 'text-surface-400 hover:text-white'}`}><ClipboardList className="w-4 h-4" /></button>
+               <button type="button" aria-label="Attach customer" aria-expanded={showCustomerSearch} onClick={() => setShowCustomerSearch(!showCustomerSearch)} className={`p-1.5 rounded-lg ${selectedCustomer ? 'bg-success-500 text-white' : 'text-surface-400 hover:text-white'}`}><UserPlus className="w-4 h-4" /></button>
+               <button type="button" aria-label="Clear cart" onClick={() => {dispatch(clearCart()); setIsCompMode(false); setTempOrderId(null); setGratuity(0); setAppliedLoyaltyPoints(0); setAppliedLoyaltyDiscount(0);}} className="p-1.5 text-surface-400 hover:text-red-400"><Trash2 className="w-4 h-4"/></button>
              </div>
            </div>
            
@@ -1917,9 +1920,9 @@ export default function POSPage() {
                 <p className="text-xs text-surface-500 mt-0.5">{symbol}{(Number(item.base_price) + (item.variant_price || 0)).toFixed(0)} × {item.quantity}</p>
               </div>
               <div className="flex items-center gap-1">
-                <button onClick={() => dispatch(updateCartQuantity({ index: i, quantity: item.quantity - 1 }))} className="w-6 h-6 rounded bg-surface-700 text-surface-300 hover:bg-surface-600 flex items-center justify-center"><Minus className="w-3 h-3" /></button>
+                <button aria-label={`Decrease quantity of ${item.name}`} onClick={() => dispatch(updateCartQuantity({ index: i, quantity: item.quantity - 1 }))} className="w-6 h-6 rounded bg-surface-700 text-surface-300 hover:bg-surface-600 flex items-center justify-center"><Minus className="w-3 h-3" /></button>
                 <span className="w-6 text-center text-sm font-bold">{item.quantity}</span>
-                <button onClick={() => dispatch(updateCartQuantity({ index: i, quantity: item.quantity + 1 }))} className="w-6 h-6 rounded bg-surface-700 text-surface-300 hover:bg-surface-600 flex items-center justify-center"><Plus className="w-3 h-3" /></button>
+                <button aria-label={`Increase quantity of ${item.name}`} onClick={() => dispatch(updateCartQuantity({ index: i, quantity: item.quantity + 1 }))} className="w-6 h-6 rounded bg-surface-700 text-surface-300 hover:bg-surface-600 flex items-center justify-center"><Plus className="w-3 h-3" /></button>
               </div>
               <p className={`text-sm font-semibold w-16 text-right ${isCompMode ? 'text-success-500 line-through' : 'text-white'}`}>
                 {symbol}{((Number(item.base_price || 0) + Number(item.variant_price || 0)) * item.quantity).toFixed(0)}
@@ -1980,7 +1983,7 @@ export default function POSPage() {
                        setTempOrderId(orderId);
                      }
                      setShowEbill(true);
-                   } catch (e) { toast.error(e.message || 'Failed to prepare eBill'); }
+                   } catch (e) { toast.error(errorMessage(e, 'Failed to prepare eBill')); }
                  })}
                  className="py-2 rounded-lg flex flex-col items-center justify-center gap-1 bg-surface-700 hover:bg-brand-500 hover:text-white text-surface-300 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                >

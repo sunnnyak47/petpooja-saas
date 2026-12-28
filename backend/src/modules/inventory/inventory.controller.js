@@ -36,15 +36,29 @@ async function recordWastage(req, res, next) {
 /** POST /api/inventory/recipes/:menuItemId */
 async function createRecipe(req, res, next) {
   try {
-    const recipe = await inventoryService.createRecipe(req.params.menuItemId, req.body);
+    const recipe = await inventoryService.createRecipe(req.params.menuItemId, req.body, req.user);
     sendCreated(res, recipe, 'Recipe created');
   } catch (error) { next(error); }
 }
 
 /** GET /api/inventory/recipes/:menuItemId/cost */
+async function createVariantRecipe(req, res, next) {
+  try {
+    const recipe = await inventoryService.createVariantRecipe(req.params.variantId, req.body, req.user);
+    sendCreated(res, recipe, 'Variant recipe created');
+  } catch (error) { next(error); }
+}
+
+async function createAddonRecipe(req, res, next) {
+  try {
+    const recipe = await inventoryService.createAddonRecipe(req.params.addonId, req.body, req.user);
+    sendCreated(res, recipe, 'Addon recipe created');
+  } catch (error) { next(error); }
+}
+
 async function getRecipeCost(req, res, next) {
   try {
-    const cost = await inventoryService.getRecipeCost(req.params.menuItemId);
+    const cost = await inventoryService.getRecipeCost(req.params.menuItemId, req.user);
     sendSuccess(res, cost, 'Recipe cost calculated');
   } catch (error) { next(error); }
 }
@@ -210,7 +224,7 @@ async function getSummary(req, res, next) {
 }
 
 module.exports = {
-  getStock, adjustStock, recordWastage, createRecipe, getRecipeCost,
+  getStock, adjustStock, recordWastage, createRecipe, createVariantRecipe, createAddonRecipe, getRecipeCost,
   listItems, createItem, updateItem, deleteItem,
   getItemTransactions,
   getLowStock, getWastageLogs, getConsumptionReport,

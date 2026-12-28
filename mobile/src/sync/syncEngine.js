@@ -1,5 +1,5 @@
 /**
- * PetPooja Sync Engine
+ * MSRM Sync Engine
  *
  * Orchestrates offline-first data synchronization between the mobile app
  * and the cloud backend. Handles pull (menu/tables download) and push

@@ -10,6 +10,7 @@ const { authenticate } = require('../../middleware/auth.middleware');
 const { hasPermission, enforceOutletScope } = require('../../middleware/rbac.middleware');
 const { sendSuccess, sendCreated } = require('../../utils/response');
 const logger = require('../../config/logger');
+const { isOwned } = require('../../utils/tenant-scope');
 
 const VIEW   = hasPermission('VIEW_REPORTS');
 const MANAGE = hasPermission('MANAGE_INVENTORY');   // closest existing permission
@@ -122,8 +123,8 @@ router.patch('/expenses/:id', authenticate, enforceOutletScope, MANAGE, async (r
       where: { id: req.params.id, is_deleted: false },
       select: { outlet_id: true },
     });
-    const privileged = ['super_admin', 'owner'].includes(req.user.role);
-    if (!existing || (!privileged && existing.outlet_id !== req.user.outlet_id)) {
+    // Owner = own head office only (Batch 3A); cross-chain id 404s like missing.
+    if (!(await isOwned(existing, req.user))) {
       return res.status(404).json({ success: false, message: 'Expense not found' });
     }
 
@@ -164,8 +165,8 @@ router.delete('/expenses/:id', authenticate, enforceOutletScope, MANAGE, async (
       where: { id: req.params.id, is_deleted: false },
       select: { outlet_id: true },
     });
-    const privileged = ['super_admin', 'owner'].includes(req.user.role);
-    if (!existing || (!privileged && existing.outlet_id !== req.user.outlet_id)) {
+    // Owner = own head office only (Batch 3A); cross-chain id 404s like missing.
+    if (!(await isOwned(existing, req.user))) {
       return res.status(404).json({ success: false, message: 'Expense not found' });
     }
 

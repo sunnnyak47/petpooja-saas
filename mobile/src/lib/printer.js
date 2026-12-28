@@ -1,5 +1,5 @@
 /**
- * Printer abstraction for PetPooja mobile.
+ * Printer abstraction for MSRM mobile.
  *
  * Strategy:
  *  - `expo-print` for PDF/HTML print (works on iOS & Android, no native rebuild)
@@ -151,7 +151,7 @@ export function buildReceiptHtml({
   <div class="footer">
     <div>Thank you for visiting!</div>
     <div>${new Date().toLocaleString(locale)}</div>
-    <div style="margin-top:4px">Powered by MS-RM</div>
+    <div style="margin-top:4px">Powered by MSRM</div>
   </div>
 </body>
 </html>`;

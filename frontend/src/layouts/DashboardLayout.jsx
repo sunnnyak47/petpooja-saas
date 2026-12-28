@@ -308,9 +308,9 @@ export default function DashboardLayout() {
     });
   })();
   const showWizard = user?.role === 'owner' && user?.head_office && !(user?.head_office?.setup_completed);
-  const outletName = user?.outlet?.name || 'MS-RM System';
+  const outletName = user?.outlet?.name || 'MSRM';
   // Sidebar branding: a chain's own name/logo for tenant users; platform default for super_admin.
-  const brandName = user?.role === 'super_admin' ? 'MS-RM System' : (user?.head_office?.name || 'MS-RM System');
+  const brandName = user?.role === 'super_admin' ? 'MSRM' : (user?.head_office?.name || 'MSRM');
   const brandLogo = user?.role === 'super_admin' ? '' : (user?.head_office?.logo_url || user?.logo_url || '');
 
   return (
