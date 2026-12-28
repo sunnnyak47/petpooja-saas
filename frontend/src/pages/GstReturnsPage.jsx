@@ -86,6 +86,26 @@ const TABS = [
 ];
 
 /* ═══════════════════════════════════════════════════════════════════════════ */
+/* Server GSTR-1 export in GSTN offline-tool shape (JSON) or flattened CSV.
+   CA-review file, not filing-ready — label says so in the UI. */
+async function downloadGstr1Export(format, outletId, from, to) {
+  const res = await api.get(
+    `/gst/gstr1/export?format=${format}&outlet_id=${outletId || ''}&from=${from}&to=${to}`,
+    { responseType: 'blob' }
+  );
+  const blob = new Blob([res?.data ?? res], {
+    type: format === 'csv' ? 'text/csv' : 'application/json',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `GSTR1-CA-REVIEW-${from}-to-${to}.${format}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 export default function GstReturnsPage() {
   const { user } = useSelector(s => s.auth);
   const outletId = user?.outlet_id;
@@ -384,9 +404,25 @@ export default function GstReturnsPage() {
             {' · '}
             {inr(docs.total_value)} total value
           </span>
-          <button onClick={() => downloadJson(data, fname)} className="btn-secondary btn-sm">
-            <Download className="w-3.5 h-3.5" /> Download GSTR-1 JSON
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button onClick={() => downloadJson(data, fname)} className="btn-secondary btn-sm">
+              <Download className="w-3.5 h-3.5" /> Download GSTR-1 JSON
+            </button>
+            <button
+              onClick={() => downloadGstr1Export('json', outletId, from, to).catch(() => {})}
+              className="btn-secondary btn-sm"
+              title="GSTN offline-tool shaped file for CA review — not filing-ready"
+            >
+              <Download className="w-3.5 h-3.5" /> GSTN JSON (CA review)
+            </button>
+            <button
+              onClick={() => downloadGstr1Export('csv', outletId, from, to).catch(() => {})}
+              className="btn-secondary btn-sm"
+              title="Flattened B2B/B2C/HSN tables for CA review in a spreadsheet"
+            >
+              <Download className="w-3.5 h-3.5" /> GSTR-1 CSV (CA review)
+            </button>
+          </div>
         </div>
       </>
     );

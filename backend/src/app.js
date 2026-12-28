@@ -1113,6 +1113,26 @@ async function startApp() {
     } catch (e) {
       logger.warn('customer_invoices e-invoice columns skipped:', { error: e.message.slice(0, 120) });
     }
+
+    // ── B2B buyer + HSN snapshot columns for GST invoice/GSTR-1 exports ─────
+    // Additive/nullable only; matches prisma/schema.prisma. The Prisma client
+    // is regenerated at build time (prisma generate), so these columns must
+    // exist before the new client serves order queries — hence boot-time
+    // ensures here, same pattern as customer_invoices above.
+    try {
+      for (const [tbl, col] of [
+        ['orders', 'buyer_gstin VARCHAR(20)'],
+        ['orders', 'buyer_state VARCHAR(100)'],
+        ['orders', 'place_of_supply VARCHAR(50)'],
+        ['customers', 'gstin VARCHAR(20)'],
+        ['order_items', 'hsn_code VARCHAR(10)'],
+      ]) {
+        await prisma.$executeRawUnsafe(`ALTER TABLE ${tbl} ADD COLUMN IF NOT EXISTS ${col}`);
+      }
+      logger.info('GST export buyer/HSN columns ensured.');
+    } catch (e) {
+      logger.warn('GST export columns skipped:', { error: e.message.slice(0, 120) });
+    }
     // ─────────────────────────────────────────────────────────────────────
   } catch (err) {
     logger.error('Failed to establish database connection during startup:', err.message);

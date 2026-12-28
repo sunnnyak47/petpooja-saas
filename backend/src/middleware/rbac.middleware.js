@@ -163,11 +163,21 @@ async function enforceOutletScope(req, res, next) {
 }
 
 /**
- * Middleware: Checks if the restaurant's subscription is active.
- * Super Admins are always exempt.
+ * Middleware: Checks if the restaurant's subscription allows POS writes.
+ * Mounted on order-mutation routes only — login/reads stay open so an
+ * expired-trial owner can still see their data and upgrade.
+ * Super Admins are always exempt. Fails OPEN on DB errors (never lock a
+ * trading outlet out because of an infrastructure blip).
+ *
+ * State rules live in planLimit.evaluateSubscription: suspended/cancelled
+ * block; trial blocks only after trial_ends_at (self-serve signups set it;
+ * legacy superadmin-onboarded trials without it keep working); past_due
+ * blocks after the dunning grace window; no subscription row = legacy, allow.
  */
 function checkLicense(req, res, next) {
   const { getDbClient } = require('../config/database');
+  const { evaluateSubscription } = require('./planLimit.middleware');
+  const logger = require('../config/logger');
   const prisma = getDbClient();
 
   try {
@@ -179,26 +189,36 @@ function checkLicense(req, res, next) {
 
     prisma.headOffice.findFirst({
         where: { id: hoId, is_deleted: false },
-        include: { subscriptions: { where: { status: 'active' }, orderBy: { expires_at: 'desc' }, take: 1 } }
+        select: {
+          id: true,
+          is_active: true,
+          subscriptions: {
+            where: { is_deleted: false },
+            orderBy: { created_at: 'desc' },
+            take: 1,
+            select: { status: true, trial_ends_at: true, grace_until: true, expires_at: true },
+          },
+        },
     }).then(ho => {
         if (!ho) return next();
         if (!ho.is_active) {
-            return res.status(403).json({ success: false, message: 'Account suspended. Contact support.' });
+            return res.status(403).json({ success: false, message: 'Account suspended. Contact support.', code: 'ACCOUNT_SUSPENDED' });
         }
-        
-        const activeSub = ho.subscriptions[0];
-        const isTrialValid = ho.plan === 'TRIAL' || (ho.subscription_status === 'active');
-        
-        if (!activeSub && !isTrialValid) {
-            return res.status(403).json({ 
-              success: false, 
-              message: 'Subscription expired. Access to POS is locked until payment.',
-              code: 'LICENSE_EXPIRED'
+
+        const verdict = evaluateSubscription(ho.subscriptions?.[0] || null);
+        if (verdict.blocked) {
+            return res.status(403).json({
+              success: false,
+              message: verdict.message,
+              code: verdict.code,
             });
         }
-        
+
         next();
-    }).catch(next);
+    }).catch((err) => {
+        logger.warn('checkLicense failed open', { error: err.message });
+        next();
+    });
   } catch (error) { next(error); }
 }
 

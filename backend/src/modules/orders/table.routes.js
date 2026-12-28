@@ -8,6 +8,7 @@ const router = express.Router();
 const tableController = require('./table.controller');
 const { authenticate } = require('../../middleware/auth.middleware');
 const { hasPermission, enforceOutletScope } = require('../../middleware/rbac.middleware');
+const { requireActiveSubscription, enforceTableLimit } = require('../../middleware/planLimit.middleware');
 const { validate } = require('../../middleware/validate.middleware');
 const {
   createTableSchema,
@@ -34,7 +35,7 @@ router.patch('/bulk-status', authenticate, hasPermission('MANAGE_POS'), validate
 
 /* ── Tables ── */
 router.get('/', authenticate, enforceOutletScope, tableController.listTables);
-router.post('/', authenticate, hasPermission('MANAGE_POS'), validate(createTableSchema), tableController.createTable);
+router.post('/', authenticate, hasPermission('MANAGE_POS'), validate(createTableSchema), requireActiveSubscription(), enforceTableLimit(), tableController.createTable);
 router.patch('/:id/auto-free', authenticate, validate(autoFreeActionSchema), tableController.autoFreeAction);
 router.patch('/:id/status', authenticate, hasPermission('MANAGE_POS'), validate(updateTableStatusSchema), tableController.updateTableStatus);
 router.patch('/:id', authenticate, hasPermission('MANAGE_POS'), validate(updateTableSchema), tableController.updateTable);

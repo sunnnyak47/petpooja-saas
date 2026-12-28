@@ -70,8 +70,25 @@ const rejectOrderSchema = Joi.object({
   reason: Joi.string().required().max(500),
 });
 
+/** POST /api/online-orders/guest/:token/pay/verify — PUBLIC, token-scoped.
+ *  No amount field: the amount is derived from the DB bill server-side. */
+const guestPayVerifySchema = Joi.object({
+  razorpay_order_id: Joi.string().max(100).required(),
+  razorpay_payment_id: Joi.string().max(100).required(),
+  razorpay_signature: Joi.string().max(200).required(),
+  amount: Joi.forbidden(),
+});
+
+/** POST /api/online-orders/:id/whatsapp-bill — STAFF. Phone optional:
+ *  defaults to the phone captured on the order. */
+const whatsappBillSchema = Joi.object({
+  phone: phoneOptional,
+});
+
 module.exports = {
   placePublicOrderSchema,
   acceptOrderSchema,
   rejectOrderSchema,
+  guestPayVerifySchema,
+  whatsappBillSchema,
 };

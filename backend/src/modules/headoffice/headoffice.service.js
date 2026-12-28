@@ -568,7 +568,75 @@ async function getOutletById(outletId, { headOfficeId = null, isSuperAdmin = fal
   }
 }
 
+/**
+ * Creates an additional outlet under the caller's OWN head office.
+ * Tenant is taken from the authenticated user, never from the body, so an
+ * owner cannot create outlets inside another chain. Plan-limit and
+ * trial-expiry guards run as route middleware before this.
+ * @param {object} data - Joi-validated outlet fields
+ * @param {object} ctx - { headOfficeId, userId }
+ * @returns {Promise<object>} Created outlet
+ */
+async function createOutlet(data, { headOfficeId, userId } = {}) {
+  const prisma = getDbClient();
+  if (!headOfficeId) {
+    throw new ForbiddenError('No head office linked to this account');
+  }
+  const { generateOutletCode } = require('../auth/signup.service');
+
+  // Inherit region defaults (currency/timezone/country) from the chain.
+  const headOffice = await prisma.headOffice.findFirst({
+    where: { id: headOfficeId, is_deleted: false },
+    select: { id: true, currency: true, timezone: true, country_code: true },
+  });
+  if (!headOffice) throw new NotFoundError('Head office not found');
+
+  let lastError;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const outlet = await prisma.outlet.create({
+        data: {
+          head_office_id: headOfficeId,
+          name: data.name,
+          code: generateOutletCode(data.name),
+          type: data.type || 'restaurant',
+          address_line1: data.address || null,
+          city: data.city || null,
+          state: data.state || null,
+          pincode: data.pincode || null,
+          country: headOffice.country_code === 'AU' ? 'Australia' : 'India',
+          phone: data.phone || null,
+          email: data.email || null,
+          gstin: data.gstin || null,
+          currency: headOffice.currency || 'INR',
+          timezone: headOffice.timezone || 'Asia/Kolkata',
+          is_active: true,
+        },
+      });
+      await prisma.auditLog.create({
+        data: {
+          user_id: userId || null,
+          outlet_id: outlet.id,
+          action: 'OUTLET_CREATED',
+          entity_type: 'outlet',
+          entity_id: outlet.id,
+          new_values: { name: outlet.name, code: outlet.code, head_office_id: headOfficeId },
+        },
+      }).catch(() => null);
+      return outlet;
+    } catch (error) {
+      lastError = error;
+      // Outlet.code is globally unique — retry with a fresh code on collision.
+      if (error.code === 'P2002' && attempt < 3) continue;
+      throw error;
+    }
+  }
+  throw lastError;
+}
+
 module.exports = {
   listOutlets, getEnterpriseDashboard, getOutletComparison,
   syncMenu, createIndent, registerRestaurant, listAllChains, getOutletById,
+  createOutlet,
 };

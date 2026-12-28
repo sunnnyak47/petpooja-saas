@@ -35,6 +35,7 @@ const CustomerMenu = () => {
   const [step, setStep] = useState('menu'); // 'menu', 'checkout', 'success'
   const [orderInfo, setOrderInfo] = useState({ name: '', phone: '' });
   const [placingOrder, setPlacingOrder] = useState(false);
+  const [guestStatusPath, setGuestStatusPath] = useState(null);
 
   // Initialize from URL
   useEffect(() => {
@@ -142,6 +143,8 @@ const CustomerMenu = () => {
       const data = await res.json();
       
       if (data.success) {
+        // Tokenised guest link: live status + bill + pay-at-table.
+        setGuestStatusPath(data.data?.guest_status_path || null);
         setStep('success');
         setCart([]);
         setIsCartOpen(false);
@@ -403,11 +406,20 @@ const CustomerMenu = () => {
               </div>
               <h2 className="mb-2 text-3xl font-extrabold text-gray-900">Order Sent! ⏳</h2>
               <p className="mb-4 text-gray-500">Waiting for the restaurant to confirm your order. Please stay seated.</p>
-              <p className="mb-8 rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-700">
-                This page does not show live order status and cannot take payment.
-                If staff have not confirmed within a few minutes, please ask them.
-                Payment is at the counter / with staff when your bill is ready.
-              </p>
+              {guestStatusPath ? (
+                <a
+                  href={guestStatusPath}
+                  className="mb-8 block rounded-2xl bg-primary-500 px-4 py-3 font-bold text-white shadow-md"
+                >
+                  Track order · View bill · Pay at table
+                </a>
+              ) : (
+                <p className="mb-8 rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-700">
+                  Live order tracking is not available for this order. If staff have not
+                  confirmed within a few minutes, please ask them. Payment is at the
+                  counter / with staff when your bill is ready.
+                </p>
+              )}
               
               <div className="space-y-4 rounded-3xl bg-gray-50 p-6">
                 <div className="flex items-center gap-4 text-left">
@@ -425,7 +437,7 @@ const CustomerMenu = () => {
                   </div>
                   <div>
                     <span className="block text-xs font-bold uppercase text-gray-400">Status</span>
-                    <span className="font-bold text-orange-600">⏳ Sent — confirmation is by staff, not shown live here</span>
+                    <span className="font-bold text-orange-600">⏳ Sent — track live status from the link above</span>
                   </div>
                 </div>
               </div>

@@ -8,9 +8,11 @@ const router = express.Router();
 const authController = require('./auth.controller');
 const { validate } = require('../../middleware/validate.middleware');
 const { authenticate, optionalAuth } = require('../../middleware/auth.middleware');
-const { authLimiter } = require('../../middleware/rateLimit.middleware');
+const { authLimiter, signupLimiter } = require('../../middleware/rateLimit.middleware');
+const { enforceUserLimit, requireActiveSubscription } = require('../../middleware/planLimit.middleware');
 const {
   registerSchema,
+  signupSchema,
   loginSchema,
   refreshTokenSchema,
   forgotPasswordSchema,
@@ -31,7 +33,14 @@ router.get('/branding', authController.getBranding);
  * POST /api/auth/register
  * Public (first run) or requires super_admin/owner role
  */
-router.post('/register', authLimiter, optionalAuth, validate(registerSchema), authController.register);
+router.post('/register', authLimiter, optionalAuth, validate(registerSchema), requireActiveSubscription(), enforceUserLimit(), authController.register);
+
+/**
+ * POST /api/auth/signup
+ * Public self-serve restaurant signup — 14-day trial, no card collected.
+ * Strict per-IP limiter (trial-farming guard) + Joi validation.
+ */
+router.post('/signup', signupLimiter, validate(signupSchema), authController.signup);
 
 /**
  * POST /api/auth/login

@@ -148,6 +148,52 @@ async function main() {
   //    rate_rules.channels keys the per-channel fee; `default` is the fallback.
   const billingPlans = [
     {
+      // Self-serve 14-day trial (Add Batch 1). Signup also upserts this row
+      // if missing, so these limits stay tunable as data either way.
+      code: 'IN_TRIAL',
+      name: 'India — 14-day Trial',
+      description: 'Self-serve 14-day trial. 1 outlet, 5 users, 20 tables. No card collected.',
+      region: 'IN',
+      currency: 'INR',
+      txn_fee_percent: 0,
+      flat_fee_per_txn: 0,
+      channels: [],
+      free_txns_monthly: 0,
+      base_monthly_fee: 0,
+      monthly_min_fee: 0,
+      monthly_cap_fee: null,
+      rate_rules: {},
+      tax_percent: 18,
+      tax_label: 'GST',
+      max_outlets: 1,
+      max_users: 5,
+      max_tables: 20,
+      features: { trial: true, trial_days: 14 },
+      sort_order: 1
+    },
+    {
+      code: 'AU_TRIAL',
+      name: 'Australia — 14-day Trial',
+      description: 'Self-serve 14-day trial. 1 outlet, 5 users, 20 tables. No card collected.',
+      region: 'AU',
+      currency: 'AUD',
+      txn_fee_percent: 0,
+      flat_fee_per_txn: 0,
+      channels: [],
+      free_txns_monthly: 0,
+      base_monthly_fee: 0,
+      monthly_min_fee: 0,
+      monthly_cap_fee: null,
+      rate_rules: {},
+      tax_percent: 10,
+      tax_label: 'GST',
+      max_outlets: 1,
+      max_users: 5,
+      max_tables: 20,
+      features: { trial: true, trial_days: 14 },
+      sort_order: 2
+    },
+    {
       code: 'IN_USAGE_STD',
       name: 'India — Usage Standard',
       description: 'Per-transaction software fee. 1.75% on online orders, flat ₹2/order dine-in. First 50 transactions/month free.',
@@ -212,7 +258,7 @@ async function main() {
       create: plan
     });
   }
-  console.log('✅ Default billing plans seeded (IN_USAGE_STD, AU_USAGE_STD).');
+  console.log('✅ Default billing plans seeded (IN_TRIAL, AU_TRIAL, IN_USAGE_STD, AU_USAGE_STD).');
 }
 
 main()
