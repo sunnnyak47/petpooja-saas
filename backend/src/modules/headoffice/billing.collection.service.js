@@ -112,7 +112,7 @@ async function markInvoicePaid(invoiceId, paymentRef = {}) {
   const now = new Date();
   return prisma.$transaction(async (tx) => {
     const updated = await tx.subscriptionInvoice.update({
-      where: { id: invoiceId },
+      where: { id: invoice.id },
       data: {
         status: 'paid',
         paid_at: now,

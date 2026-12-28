@@ -134,7 +134,7 @@ async function addItems(req, res, next) {
 /** POST /api/orders/:id/kot */
 async function generateKOT(req, res, next) {
   try {
-    const kots = await orderService.generateKOT(req.params.id);
+    const kots = await orderService.generateKOT(req.params.id, req.user);
     sendCreated(res, kots, `${kots.length} KOT(s) generated`);
   } catch (error) { next(error); }
 }
@@ -142,7 +142,7 @@ async function generateKOT(req, res, next) {
 /** PATCH /api/orders/:id/status */
 async function updateStatus(req, res, next) {
   try {
-    const order = await orderService.updateOrderStatus(req.params.id, req.body.status, req.user.id);
+    const order = await orderService.updateOrderStatus(req.params.id, req.body.status, req.user.id, req.user);
     // Broadcast real-time update to connected WebSocket clients in the same outlet
     if (typeof global.broadcastOrderUpdate === 'function') {
       global.broadcastOrderUpdate(order);
@@ -470,7 +470,7 @@ async function updateNotes(req, res, next) {
 
     const order = await prisma.order.findFirst({
       where: { id, is_deleted: false },
-      select: { id: true },
+      select: { id: true, outlet_id: true },
     });
     if (!(await isOwned(order, req.user))) return sendError(res, 404, 'Order not found');
 
@@ -494,7 +494,7 @@ async function addTip(req, res, next) {
   try {
     const { id } = req.params;
     const { amount } = req.body;
-    const updated = await orderService.addTip(id, amount, recomputeOrderWithDiscount);
+    const updated = await orderService.addTip(id, amount, recomputeOrderWithDiscount, req.user);
     sendSuccess(res, updated, 'Tip added to bill');
   } catch (error) { next(error); }
 }

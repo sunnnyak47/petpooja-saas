@@ -19,6 +19,7 @@ const { sendOrderReadySms } = require('../../utils/sms.service');
 const autoFreeService = require('./autofree.service');
 const { deductInventoryForOrder } = require('../inventory/inventory-deduction.service');
 const eodService = require('../reports/eod.service');
+const { assertOwned, actorFromOutletArg } = require('../../utils/tenant-scope');
 
 /**
  * Fetch the tax configuration for an outlet by reading its HeadOffice settings.
@@ -930,7 +931,7 @@ async function generateKOT(orderId, outletId = null) {
   const prisma = getDbClient();
   try {
     const kotWhere = { id: orderId, is_deleted: false };
-    if (outletId) kotWhere.outlet_id = outletId;
+    if (typeof outletId === 'string') kotWhere.outlet_id = outletId;
     const order = await prisma.order.findFirst({
       where: kotWhere,
       include: {
@@ -939,6 +940,8 @@ async function generateKOT(orderId, outletId = null) {
       },
     });
     if (!order) throw new NotFoundError('Order not found');
+    // Write-side IDOR (Batch 4A): actor object = verify chain ownership.
+    if (outletId && typeof outletId === 'object') await assertOwned(order, outletId, { label: 'Order' });
     if (order.status === 'pending') {
       throw new BadRequestError('Cannot generate KOT for a pending online order. Please accept the order first.');
     }
@@ -983,7 +986,7 @@ async function generateKOT(orderId, outletId = null) {
       }
 
       if (order.status === 'created') {
-        await tx.order.update({ where: { id: orderId }, data: { status: 'confirmed' } });
+        await tx.order.update({ where: { id: order.id }, data: { status: 'confirmed' } });
         await tx.orderStatusHistory.create({
           data: { order_id: orderId, from_status: 'created', to_status: 'confirmed' },
         });
@@ -1755,12 +1758,13 @@ async function updateOrderStatus(orderId, newStatus, staffId, outletId = null) {
   const prisma = getDbClient();
   try {
     const statusWhere = { id: orderId, is_deleted: false };
-    if (outletId) statusWhere.outlet_id = outletId;
+    if (typeof outletId === 'string') statusWhere.outlet_id = outletId;
     const order = await prisma.order.findFirst({
       where: statusWhere,
       include: { outlet: { select: { name: true } } },
     });
     if (!order) throw new NotFoundError('Order not found');
+    if (outletId && typeof outletId === 'object') await assertOwned(order, outletId, { label: 'Order' });
 
     // 'completed' is a terminal/closed state. Revenue, head-office, accounting and
     // payment-reconciliation queries all key settlement on is_paid (never on
@@ -1792,7 +1796,7 @@ async function updateOrderStatus(orderId, newStatus, staffId, outletId = null) {
         updateData.is_paid = true;
         updateData.paid_at = new Date();
       }
-      await tx.order.update({ where: { id: orderId }, data: updateData });
+      await tx.order.update({ where: { id: order.id }, data: updateData });
       await tx.orderStatusHistory.create({
         data: { order_id: orderId, from_status: order.status, to_status: newStatus, changed_by: staffId },
       });
@@ -3212,7 +3216,7 @@ async function punchKOT(data, staffId, actor = null) {
  *   and region-aware rounding (computeGrandTotal) remain the single source of truth.
  * @returns {Promise<object>} The updated order row.
  */
-async function addTip(orderId, tipAmount, recomputeBase) {
+async function addTip(orderId, tipAmount, recomputeBase, actor = null) {
   const prisma = getDbClient();
 
   const tip = round2(Math.max(Number(tipAmount) || 0, 0));
@@ -3227,6 +3231,7 @@ async function addTip(orderId, tipAmount, recomputeBase) {
       },
     });
     if (!order) throw new NotFoundError('Order not found');
+    if (actor) await assertOwned(order, actor, { label: 'Order' });
 
     // A tip only makes sense on a live or just-settled bill — never on a
     // cancelled/voided order.

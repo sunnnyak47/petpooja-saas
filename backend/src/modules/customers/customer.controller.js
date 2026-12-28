@@ -49,7 +49,7 @@ async function addAddress(req, res, next) {
 async function redeemPoints(req, res, next) {
   try {
     const result = await customerService.redeemPoints(
-      req.params.id, req.body.outlet_id, req.body.order_id, req.body.points
+      req.params.id, req.body.outlet_id || req.user.outlet_id, req.body.order_id, req.body.points, req.user
     );
     sendSuccess(res, result, 'Points redeemed');
   } catch (e) { next(e); }

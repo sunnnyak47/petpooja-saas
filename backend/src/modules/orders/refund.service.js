@@ -356,7 +356,7 @@ async function processRefund({ orderId, data, actor }, deps = {}) {
           await tx.refund.update({ where: { id: refund.id }, data: { status: 'failed' } });
           const current = await tx.order.findFirst({ where: { id: orderId } });
           await tx.order.update({
-            where: { id: orderId },
+            where: { id: current.id },
             data: {
               refunded_amount: round2(Math.max((Number(current.refunded_amount) || 0) - amount, 0)),
               ...(reservation.isFullRefund && current.status === 'refunded' ? { status: 'paid' } : {}),

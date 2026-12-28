@@ -247,8 +247,11 @@ async function createSupplier(outletId, data) {
 
 async function updateSupplier(id, outletId, data) {
   const prisma = getDbClient();
-  const s = await prisma.supplier.findFirst({ where: { id, outlet_id: outletId, is_deleted: false } });
-  if (!s) throw new NotFoundError('Supplier not found');
+  // outletId may be req.user (actor): owner = own chain only. A bare
+  // outlet string pins to that outlet. (Batch 4A: owner with no outlet_id
+  // previously scoped to outlet_id:undefined = any tenant.)
+  const s = await prisma.supplier.findFirst({ where: { id, is_deleted: false } });
+  await assertOwned(s, actorFromOutletArg(outletId), { label: 'Supplier' });
   const { outlet_id: _oid, id: _id, ...rest } = data;
   return prisma.supplier.update({ where: { id }, data: rest });
 }
@@ -298,20 +301,16 @@ async function createItemPreset(outletId, data) {
 
 async function updateItemPreset(id, outletId, data) {
   const prisma = getDbClient();
-  const p = await prisma.itemPreset.findFirst({ where: { id, outlet_id: outletId, is_deleted: false } });
-  if (!p) throw new NotFoundError('Item preset not found');
+  const p = await prisma.itemPreset.findFirst({ where: { id, is_deleted: false } });
+  await assertOwned(p, actorFromOutletArg(outletId), { label: 'Item preset' });
   const { outlet_id: _o, id: _i, ...rest } = data;
   return prisma.itemPreset.update({ where: { id }, data: rest });
 }
 
 async function deleteItemPreset(id, outletId) {
   const prisma = getDbClient();
-  // Scope by outlet_id when provided so managers can only delete their own
-  // outlet's preset; owners/super_admins (null outlet_id) retain cross-outlet access.
-  const where = { id };
-  if (outletId) where.outlet_id = outletId;
-  const p = await prisma.itemPreset.findFirst({ where });
-  if (!p) throw new NotFoundError('Item preset not found');
+  const p = await prisma.itemPreset.findFirst({ where: { id, is_deleted: false } });
+  await assertOwned(p, actorFromOutletArg(outletId), { label: 'Item preset' });
   return prisma.itemPreset.update({ where: { id }, data: { is_deleted: true } });
 }
 
@@ -422,8 +421,8 @@ async function createPurchaseOrder(outletId, data, userId) {
 
 async function updatePurchaseOrder(id, outletId, data) {
   const prisma = getDbClient();
-  const po = await prisma.purchaseOrder.findFirst({ where: { id, outlet_id: outletId, is_deleted: false } });
-  if (!po) throw new NotFoundError('Purchase Order not found');
+  const po = await prisma.purchaseOrder.findFirst({ where: { id, is_deleted: false } });
+  await assertOwned(po, actorFromOutletArg(outletId), { label: 'Purchase Order' });
   if (po.status === 'received') throw new BadRequestError('Cannot edit a received PO');
 
   const upd = {};
@@ -450,12 +449,8 @@ async function updatePurchaseOrder(id, outletId, data) {
 
 async function approvePurchaseOrder(id, userId, outletId) {
   const prisma = getDbClient();
-  // Scope by outlet_id when provided so a manager cannot approve another outlet's
-  // PO; owners/super_admins (null outlet_id) retain cross-outlet access.
-  const where = { id, is_deleted: false };
-  if (outletId) where.outlet_id = outletId;
-  const po = await prisma.purchaseOrder.findFirst({ where });
-  if (!po) throw new NotFoundError('Purchase Order not found');
+  const po = await prisma.purchaseOrder.findFirst({ where: { id, is_deleted: false } });
+  await assertOwned(po, actorFromOutletArg(outletId), { label: 'Purchase Order' });
   return prisma.purchaseOrder.update({
     where: { id },
     data: { status: 'approved', approved_at: new Date(), approved_by: userId },
@@ -465,10 +460,8 @@ async function approvePurchaseOrder(id, userId, outletId) {
 
 async function deletePurchaseOrder(id, outletId) {
   const prisma = getDbClient();
-  const where = { id, is_deleted: false };
-  if (outletId) where.outlet_id = outletId;
-  const po = await prisma.purchaseOrder.findFirst({ where });
-  if (!po) throw new NotFoundError('Purchase Order not found');
+  const po = await prisma.purchaseOrder.findFirst({ where: { id, is_deleted: false } });
+  await assertOwned(po, actorFromOutletArg(outletId), { label: 'Purchase Order' });
   if (po.status === 'received') throw new BadRequestError('Cannot delete a received PO');
   return prisma.purchaseOrder.update({ where: { id }, data: { is_deleted: true } });
 }
@@ -641,10 +634,8 @@ async function receivePurchaseOrder(outletId, poId, data, userId) {
 
 async function deleteSupplier(id, outletId) {
   const prisma = getDbClient();
-  // Scope by outlet_id (mirrors updateSupplier) so a manager cannot soft-delete
-  // another outlet's supplier by id (tenant IDOR).
-  const s = await prisma.supplier.findFirst({ where: { id, outlet_id: outletId, is_deleted: false } });
-  if (!s) throw new NotFoundError('Supplier not found');
+  const s = await prisma.supplier.findFirst({ where: { id, is_deleted: false } });
+  await assertOwned(s, actorFromOutletArg(outletId), { label: 'Supplier' });
   return prisma.supplier.update({ where: { id }, data: { is_deleted: true, updated_at: new Date() } });
 }
 

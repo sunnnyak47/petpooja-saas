@@ -1,5 +1,5 @@
 /**
- * Petpooja ERP — Electron Preload Script
+ * MSRM — Electron Preload Script
  * 
  * Exposes a safe, locked-down window.electron API to the React
  * renderer process via contextBridge. The renderer has NO direct

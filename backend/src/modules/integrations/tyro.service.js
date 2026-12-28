@@ -20,6 +20,7 @@
 
 const { getDbClient } = require('../../config/database');
 const logger = require('../../config/logger');
+const { assertOwned } = require('../../utils/tenant-scope');
 
 const TYRO_HOSTS = {
   sandbox: 'https://iclient-simulator.test.tyro.com',
@@ -311,13 +312,17 @@ async function startTransaction(outletId, {
  * argument is the entire response object as it came from the terminal — we
  * persist the whole thing plus extract the fields we care about for reporting.
  */
-async function finaliseTransaction(id, raw = {}) {
+async function finaliseTransaction(id, raw = {}, user = null) {
   const prisma = getDbClient();
   const row = await prisma.terminalTransaction.findUnique({ where: { id } });
   if (!row) {
     const e = new Error('Terminal transaction not found');
     e.status = 404; throw e;
   }
+  // Write-side IDOR (Batch 4A): finalising is a money-state write by UUID;
+  // a caller from another tenant gets 404, same as the GET/mock routes.
+  // user=null only for trusted internal callers that already verified.
+  if (user) await assertOwned(row, user, { label: 'Terminal transaction' });
   const status = mapTyroResult(raw.result);
   if (!TERMINAL_STATUSES.has(status)) {
     const e = new Error(`Unknown terminal status "${status}"`);
@@ -332,7 +337,7 @@ async function finaliseTransaction(id, raw = {}) {
   };
 
   return prisma.terminalTransaction.update({
-    where: { id },
+    where: { id: row.id },
     data: {
       status,
       tyro_reference: raw.transactionReference || raw.transactionReferenceNumber || null,

@@ -27,6 +27,8 @@ router.get('/orders/:orderId/invoice.pdf', authenticate, enforceOutletScope, has
  * action, same as executing a split); read/PDF = VIEW_REPORTS. Tenant check
  * per order inside the service (assertOrderAccess). */
 router.post('/orders/:orderId/split-invoices', authenticate, enforceOutletScope, hasPermission('MANAGE_PAYMENTS'), gstExports.createSplitInvoices);
+router.post('/orders/:orderId/split-invoices/void', authenticate, enforceOutletScope, hasPermission('MANAGE_PAYMENTS'), gstExports.voidSplitInvoices);
+router.post('/orders/:orderId/split-invoices/reissue', authenticate, enforceOutletScope, hasPermission('MANAGE_PAYMENTS'), gstExports.reissueSplitInvoices);
 router.get('/orders/:orderId/split-invoices', authenticate, enforceOutletScope, hasPermission('VIEW_REPORTS'), gstExports.listSplitInvoices);
 router.get('/orders/:orderId/split-invoices/:guestIndex/invoice.pdf', authenticate, enforceOutletScope, hasPermission('VIEW_REPORTS'), gstExports.downloadGuestInvoicePdf);
 

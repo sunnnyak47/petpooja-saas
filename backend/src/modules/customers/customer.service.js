@@ -387,8 +387,18 @@ async function earnPoints(customerId, outletId, orderId, orderAmount) {
   return { points_earned: pointsEarned, new_balance: result.current_balance };
 }
 
-async function redeemPoints(customerId, outletId, orderId, points) {
+async function redeemPoints(customerId, outletId, orderId, points, caller = null) {
   const prisma = getDbClient();
+  // Write-side IDOR (Batch 4A): redeeming mutates another tenant's loyalty
+  // balance by UUID. When a caller is present (HTTP route), the customer
+  // must belong to the caller's tenant or the id 404s — same filter as
+  // adjustPoints/getLoyaltyHistory. caller=null = trusted internal flow.
+  if (caller) {
+    const customer = await prisma.customer.findFirst({
+      where: { id: customerId, is_deleted: false, ...(await tenantScopeFilter(caller)) },
+    });
+    if (!customer) throw new NotFoundError('Customer not found');
+  }
   const loyalty = await prisma.loyaltyPoints.findFirst({ where: { customer_id: customerId } });
   if (!loyalty || loyalty.current_balance < points) {
     throw new BadRequestError(`Insufficient points. Available: ${loyalty?.current_balance || 0}`);

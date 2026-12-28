@@ -330,66 +330,100 @@ async function createRecipe(menuItemId, data, actor = null) {
 }
 
 /**
- * Creates a variant delta recipe (Batch 3A): extra ingredients deducted on
- * top of the base recipe when that variant is ordered.
+ * Ingredients must be inventory items of the same outlet as the parent
+ * menu item — otherwise a recipe could deduct (or reference) another
+ * tenant's stock. Unknown/foreign ingredient id -> 404-style error.
  */
-async function createVariantRecipe(variantId, data, actor = null) {
-  const prisma = getDbClient();
-  if (actor) {
-    const variant = await prisma.itemVariant.findFirst({
-      where: { id: variantId, is_deleted: false },
-      include: { menu_item: { select: { outlet_id: true } } },
-    });
-    await assertOwned(variant, actor, { label: 'Variant' });
-  }
-  return prisma.recipe.create({
-    data: {
-      variant_id: variantId,
-      name: data.name,
-      yield_quantity: data.yield_quantity || 1,
-      yield_unit: data.yield_unit || 'pcs',
-      instructions: data.instructions,
-      ingredients: {
-        create: data.ingredients.map((ing) => ({
-          inventory_item_id: ing.inventory_item_id,
-          quantity: ing.quantity,
-          unit: ing.unit,
-        })),
-      },
-    },
-    include: { ingredients: { include: { inventory_item: true } } },
+async function assertIngredientsInOutlet(prisma, ingredients, outletId) {
+  const ids = [...new Set((ingredients || []).map((i) => i.inventory_item_id))];
+  if (!ids.length) throw new BadRequestError('At least one ingredient is required');
+  const found = await prisma.inventoryItem.findMany({
+    where: { id: { in: ids }, outlet_id: outletId, is_deleted: false },
+    select: { id: true },
   });
+  if (found.length !== ids.length) {
+    throw new NotFoundError('One or more ingredients were not found in this outlet');
+  }
 }
 
 /**
- * Creates an addon recipe (Batch 3A): ingredients deducted per addon unit.
+ * Create-or-replace a variant/addon recipe (Batch 4A UI wiring): saving
+ * from the UI replaces the ingredient list atomically instead of hitting
+ * the unique variant_id/addon_id constraint. Exactly one recipe per
+ * variant/addon is preserved.
+ */
+async function upsertScopedRecipe(prisma, scopeField, scopeId, data) {
+  const ingredientRows = data.ingredients.map((ing) => ({
+    inventory_item_id: ing.inventory_item_id,
+    quantity: ing.quantity,
+    unit: ing.unit,
+  }));
+  const run = async (tx) => {
+    const existing = await tx.recipe.findFirst({
+      where: { [scopeField]: scopeId, is_deleted: false },
+      select: { id: true },
+    });
+    if (existing) {
+      await tx.recipeIngredient.deleteMany({ where: { recipe_id: existing.id } });
+      return tx.recipe.update({
+        where: { id: existing.id },
+        data: {
+          name: data.name,
+          yield_quantity: data.yield_quantity || 1,
+          yield_unit: data.yield_unit || 'pcs',
+          instructions: data.instructions,
+          ingredients: { create: ingredientRows },
+        },
+        include: { ingredients: { include: { inventory_item: true } } },
+      });
+    }
+    return tx.recipe.create({
+      data: {
+        [scopeField]: scopeId,
+        name: data.name,
+        yield_quantity: data.yield_quantity || 1,
+        yield_unit: data.yield_unit || 'pcs',
+        instructions: data.instructions,
+        ingredients: { create: ingredientRows },
+      },
+      include: { ingredients: { include: { inventory_item: true } } },
+    });
+  };
+  return typeof prisma.$transaction === 'function' ? prisma.$transaction(run) : run(prisma);
+}
+
+/**
+ * Creates/replaces a variant delta recipe (Batch 3A): extra ingredients
+ * deducted on top of the base recipe when that variant is ordered.
+ * NOTE delta semantics: quantities are the EXTRA amount for this variant,
+ * not the variant's total recipe (Sunny to confirm before data entry).
+ */
+async function createVariantRecipe(variantId, data, actor = null) {
+  const prisma = getDbClient();
+  const variant = await prisma.itemVariant.findFirst({
+    where: { id: variantId, is_deleted: false },
+    include: { menu_item: { select: { outlet_id: true } } },
+  });
+  if (actor) await assertOwned(variant, actor, { label: 'Variant' });
+  if (!variant) throw new NotFoundError('Variant not found');
+  await assertIngredientsInOutlet(prisma, data.ingredients, variant.menu_item.outlet_id);
+  return upsertScopedRecipe(prisma, 'variant_id', variantId, data);
+}
+
+/**
+ * Creates/replaces an addon recipe (Batch 3A): ingredients deducted per
+ * addon unit ordered.
  */
 async function createAddonRecipe(addonId, data, actor = null) {
   const prisma = getDbClient();
-  if (actor) {
-    const addon = await prisma.itemAddon.findFirst({
-      where: { id: addonId, is_deleted: false },
-      include: { menu_item: { select: { outlet_id: true } } },
-    });
-    await assertOwned(addon, actor, { label: 'Addon' });
-  }
-  return prisma.recipe.create({
-    data: {
-      addon_id: addonId,
-      name: data.name,
-      yield_quantity: data.yield_quantity || 1,
-      yield_unit: data.yield_unit || 'pcs',
-      instructions: data.instructions,
-      ingredients: {
-        create: data.ingredients.map((ing) => ({
-          inventory_item_id: ing.inventory_item_id,
-          quantity: ing.quantity,
-          unit: ing.unit,
-        })),
-      },
-    },
-    include: { ingredients: { include: { inventory_item: true } } },
+  const addon = await prisma.itemAddon.findFirst({
+    where: { id: addonId, is_deleted: false },
+    include: { menu_item: { select: { outlet_id: true } } },
   });
+  if (actor) await assertOwned(addon, actor, { label: 'Addon' });
+  if (!addon) throw new NotFoundError('Addon not found');
+  await assertIngredientsInOutlet(prisma, data.ingredients, addon.menu_item.outlet_id);
+  return upsertScopedRecipe(prisma, 'addon_id', addonId, data);
 }
 
 /**

@@ -11,11 +11,18 @@
  * (gst-invoice.service) via a synthetic per-guest order.
  *
  * Numbering: `<base invoice number>-G<n>` (base = order.invoice_number ||
- * order_number), unique per outlet (DB unique). One active set per order:
+ * order_number), unique per outlet (DB unique). One ACTIVE set per order:
  * re-issuing with the same split_key (or identical split) returns the
- * existing set; a different split after issuance is a 409 — issuing a
- * second set would double-count the supply in GST reporting. Void/re-issue
- * workflow is deliberately NOT built here (CA-review item).
+ * existing set; a different split while a set is active is a 409 — issuing
+ * a second active set would double-count the supply in GST reporting.
+ *
+ * Void/re-issue (Batch 4A): voidGuestInvoices marks the active set
+ * `voided` with a mandatory reason + audit row (rows are never deleted,
+ * numbers never reused); reissueGuestInvoices voids (reason required)
+ * then issues a new generation numbered `<base>-G<n>-R<generation>`.
+ * Only the active generation counts toward the bill; every generation
+ * reconciles paise-exact to the original order totals. CA review still
+ * applies to how voided invoices are treated in GSTR filings.
  *
  * CA-review caveats: not e-invoices (no IRN/QR); equal/amount splits show
  * a single "share of bill" line (HSN from the order's dominant line,
@@ -86,7 +93,7 @@ function splitFingerprint(orderId, spec) {
  *   [{name?, gstin?, phone?, state?}]}
  * @returns {{guests: object[], reconciliation: object, mode: string}}
  */
-function buildGuestInvoices(order, spec = {}) {
+function buildGuestInvoices(order, spec = {}, generation = 1) {
   const mode = spec.mode || 'equal';
   const grandTotal = round2(order.grand_total);
   if (!(grandTotal > 0)) throw new BadRequestError('Order total must be positive to split into guest invoices');
@@ -195,8 +202,10 @@ function buildGuestInvoices(order, spec = {}) {
       buyer_gstin: normaliseGstin(meta.gstin),
       buyer_phone: meta.phone || null,
       buyer_state: meta.state || null,
-      invoice_number: `${baseNumber}-G${idx + 1}`,
+      invoice_number: generation > 1 ? `${baseNumber}-G${idx + 1}-R${generation}` : `${baseNumber}-G${idx + 1}`,
       mode,
+      generation,
+      status: 'issued',
       subtotal: alloc.subtotal[idx],
       discount_amount: alloc.discount[idx],
       taxable_amount: alloc.taxable[idx],
@@ -277,13 +286,61 @@ async function loadOrderForGuestInvoices(prisma, orderId, user) {
     },
   });
   if (!order) throw new NotFoundError('Order not found');
-  assertOrderAccess(user, order);
+  await assertOrderAccess(user, order); // Batch 4A: was un-awaited (tenant check no-op + unhandled rejection)
   return order;
+}
+
+const isActive = (row) => !row.status || row.status === 'issued';
+
+async function runTx(prisma, fn) {
+  return typeof prisma.$transaction === 'function' ? prisma.$transaction(fn) : fn(prisma);
+}
+
+async function writeAudit(tx, order, user, action, values) {
+  if (!tx.auditLog?.create) return;
+  await tx.auditLog.create({
+    data: {
+      user_id: user?.id || null,
+      outlet_id: order.outlet_id,
+      action,
+      entity_type: 'order',
+      entity_id: order.id,
+      new_values: values,
+    },
+  });
+}
+
+/** All guest-invoice rows for an order (active + voided), tenant-checked order. */
+async function loadAllGuestInvoices(prisma, order) {
+  const rows = await prisma.guestInvoice.findMany({
+    where: { order_id: order.id, outlet_id: order.outlet_id, is_deleted: false },
+    orderBy: [{ generation: 'asc' }, { guest_index: 'asc' }],
+  });
+  // Legacy rows / mocks may lack generation; normalise for grouping.
+  return rows.map((r) => ({ generation: 1, status: 'issued', ...r }));
+}
+
+/** Reconciliation of a persisted set against the original bill totals. */
+function reconcilePersisted(order, rows) {
+  const sum = (key) => round2(rows.reduce((acc, r) => acc + (Number(r[key]) || 0), 0));
+  const guestsTotal = {
+    subtotal: sum('subtotal'), discount: sum('discount_amount'),
+    taxable: sum('taxable_amount'), cgst: sum('cgst'), sgst: sum('sgst'),
+    igst: sum('igst'), total_tax: sum('total_tax'), grand_total: sum('grand_total'),
+    round_off: sum('round_off'),
+  };
+  const originalGrand = round2(order.grand_total);
+  return {
+    original: { grand_total: originalGrand, taxable: round2(order.taxable_amount), total_tax: round2(order.total_tax) },
+    guests_total: guestsTotal,
+    reconciles: guestsTotal.grand_total === originalGrand,
+  };
 }
 
 /**
  * Issues (or returns the already-issued) per-guest invoice set for an order.
- * @returns {Promise<{invoices:object[], reconciliation:object, already_issued:boolean}>}
+ * After a void, issuing creates the next generation (-R<n> numbers).
+ * @returns {Promise<{invoices:object[], reconciliation:object, already_issued:boolean, generation:number}>}
  */
 async function issueGuestInvoices(prisma, orderId, spec, user) {
   const order = await loadOrderForGuestInvoices(prisma, orderId, user);
@@ -294,62 +351,156 @@ async function issueGuestInvoices(prisma, orderId, spec, user) {
     ? String(spec.split_key).slice(0, 100)
     : splitFingerprint(orderId, spec);
 
-  const existing = await prisma.guestInvoice.findMany({
-    where: { order_id: orderId, outlet_id: order.outlet_id, is_deleted: false },
-    orderBy: { guest_index: 'asc' },
-  });
-  if (existing.length) {
-    if (existing[0].split_key === splitKey) {
-      const { reconciliation } = buildGuestInvoices(order, spec);
-      return { invoices: existing, reconciliation, already_issued: true };
+  const all = await loadAllGuestInvoices(prisma, order);
+  const active = all.filter(isActive);
+  if (active.length) {
+    if (active[0].split_key === splitKey) {
+      const { reconciliation } = buildGuestInvoices(order, spec, active[0].generation);
+      return { invoices: active, reconciliation, already_issued: true, generation: active[0].generation };
     }
     throw new ConflictError(
       'Guest invoices were already issued for this order with a different split. '
-      + 'Voiding/re-issuing is not supported yet — contact your CA before re-issuing.'
+      + 'Void the active set (with a reason) before re-issuing a different split.'
     );
   }
 
-  const { guests, reconciliation } = buildGuestInvoices(order, spec);
-  const created = [];
-  for (const guest of guests) {
-    created.push(await prisma.guestInvoice.create({
-      data: {
-        outlet_id: order.outlet_id,
-        order_id: orderId,
-        guest_index: guest.guest_index,
-        guest_label: guest.guest_label,
-        buyer_name: guest.buyer_name,
-        buyer_gstin: guest.buyer_gstin,
-        buyer_phone: guest.buyer_phone,
-        buyer_state: guest.buyer_state,
-        invoice_number: guest.invoice_number,
-        mode: guest.mode,
-        split_key: splitKey,
-        subtotal: guest.subtotal,
-        discount_amount: guest.discount_amount,
-        taxable_amount: guest.taxable_amount,
-        cgst: guest.cgst,
-        sgst: guest.sgst,
-        igst: guest.igst,
-        total_tax: guest.total_tax,
-        round_off: guest.round_off,
-        grand_total: guest.grand_total,
-        items: guest.items,
-        created_by: user?.id || null,
-      },
-    }));
-  }
-  return { invoices: created, reconciliation, already_issued: false };
+  const generation = all.length ? Math.max(...all.map((r) => r.generation || 1)) + 1 : 1;
+  const { guests, reconciliation } = buildGuestInvoices(order, spec, generation);
+  const created = await runTx(prisma, async (tx) => {
+    const rows = [];
+    for (const guest of guests) {
+      rows.push(await tx.guestInvoice.create({
+        data: {
+          outlet_id: order.outlet_id,
+          order_id: orderId,
+          guest_index: guest.guest_index,
+          guest_label: guest.guest_label,
+          buyer_name: guest.buyer_name,
+          buyer_gstin: guest.buyer_gstin,
+          buyer_phone: guest.buyer_phone,
+          buyer_state: guest.buyer_state,
+          invoice_number: guest.invoice_number,
+          mode: guest.mode,
+          split_key: splitKey,
+          status: 'issued',
+          generation,
+          subtotal: guest.subtotal,
+          discount_amount: guest.discount_amount,
+          taxable_amount: guest.taxable_amount,
+          cgst: guest.cgst,
+          sgst: guest.sgst,
+          igst: guest.igst,
+          total_tax: guest.total_tax,
+          round_off: guest.round_off,
+          grand_total: guest.grand_total,
+          items: guest.items,
+          created_by: user?.id || null,
+        },
+      }));
+    }
+    if (generation > 1) {
+      await writeAudit(tx, order, user, 'GUEST_INVOICES_REISSUED', {
+        generation, split_key: splitKey,
+        invoice_numbers: rows.map((r) => r.invoice_number),
+        grand_total: reconciliation.guests_total.grand_total,
+      });
+    }
+    return rows;
+  });
+  return { invoices: created, reconciliation, already_issued: false, generation };
 }
 
-/** Lists the issued guest-invoice set for an order (tenant-checked). */
-async function listGuestInvoices(prisma, orderId, user) {
+/**
+ * Voids the active guest-invoice set for an order. Reason is mandatory;
+ * rows keep their numbers and totals (audit trail), only status flips.
+ * Idempotent: voiding again returns the already-voided latest set with
+ * its original reason instead of overwriting it.
+ */
+async function voidGuestInvoices(prisma, orderId, { reason } = {}, user) {
+  const cleanReason = String(reason || '').trim();
+  if (cleanReason.length < 3) {
+    throw new BadRequestError('A void reason (at least 3 characters) is required');
+  }
   const order = await loadOrderForGuestInvoices(prisma, orderId, user);
-  const invoices = await prisma.guestInvoice.findMany({
-    where: { order_id: orderId, outlet_id: order.outlet_id, is_deleted: false },
-    orderBy: { guest_index: 'asc' },
+  const all = await loadAllGuestInvoices(prisma, order);
+  const active = all.filter(isActive);
+  if (!active.length) {
+    const voided = all.filter((r) => !isActive(r));
+    if (!voided.length) throw new NotFoundError('No guest invoices issued for this order');
+    const latestGen = Math.max(...voided.map((r) => r.generation || 1));
+    const latest = voided.filter((r) => (r.generation || 1) === latestGen);
+    return {
+      voided: latest, already_voided: true, generation: latestGen,
+      reason: latest[0].void_reason || null,
+      reconciliation: reconcilePersisted(order, latest),
+    };
+  }
+  const generation = active[0].generation || 1;
+  const voidedAt = new Date();
+  const voided = await runTx(prisma, async (tx) => {
+    const rows = [];
+    for (const row of active) {
+      rows.push(await tx.guestInvoice.update({
+        where: { id: row.id },
+        data: {
+          status: 'voided',
+          void_reason: cleanReason.slice(0, 500),
+          voided_at: voidedAt,
+          voided_by: user?.id || null,
+        },
+      }));
+    }
+    await writeAudit(tx, order, user, 'GUEST_INVOICES_VOIDED', {
+      generation, reason: cleanReason.slice(0, 500),
+      invoice_numbers: active.map((r) => r.invoice_number),
+      grand_total: reconcilePersisted(order, active).guests_total.grand_total,
+    });
+    return rows;
   });
-  return { order, invoices };
+  return {
+    voided, already_voided: false, generation, reason: cleanReason,
+    reconciliation: reconcilePersisted(order, voided),
+  };
+}
+
+/**
+ * Re-issues guest invoices with a new split: voids the active set first
+ * (reason required when a different split is active), then issues the
+ * next generation. Idempotent for the same split_key: a repeat call
+ * returns the active set without voiding it.
+ */
+async function reissueGuestInvoices(prisma, orderId, spec = {}, user) {
+  const order = await loadOrderForGuestInvoices(prisma, orderId, user);
+  const all = await loadAllGuestInvoices(prisma, order);
+  const active = all.filter(isActive);
+  const splitKey = spec.split_key
+    ? String(spec.split_key).slice(0, 100)
+    : splitFingerprint(orderId, spec);
+  if (active.length && active[0].split_key === splitKey) {
+    const { reconciliation } = buildGuestInvoices(order, spec, active[0].generation);
+    return {
+      invoices: active, reconciliation, already_issued: true,
+      generation: active[0].generation, voided: [],
+    };
+  }
+  let voided = [];
+  if (active.length) {
+    const result = await voidGuestInvoices(prisma, orderId, { reason: spec.reason }, user);
+    voided = result.voided;
+  }
+  const issued = await issueGuestInvoices(prisma, orderId, spec, user);
+  return { ...issued, voided };
+}
+
+/**
+ * Lists guest invoices for an order (tenant-checked). Active set by
+ * default; includeVoided returns every generation for audit/history.
+ */
+async function listGuestInvoices(prisma, orderId, user, { includeVoided = false } = {}) {
+  const order = await loadOrderForGuestInvoices(prisma, orderId, user);
+  const all = await loadAllGuestInvoices(prisma, order);
+  const invoices = includeVoided ? all : all.filter(isActive);
+  return { order, invoices, voided_invoices: all.filter((r) => !isActive(r)) };
 }
 
 /** Invoice model for one guest (by 1-based guest_index), tenant-checked. */
@@ -376,6 +527,9 @@ module.exports = {
   buildGuestInvoices,
   guestInvoiceModel,
   issueGuestInvoices,
+  voidGuestInvoices,
+  reissueGuestInvoices,
+  reconcilePersisted,
   listGuestInvoices,
   getGuestInvoiceModel,
 };

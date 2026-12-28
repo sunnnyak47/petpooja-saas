@@ -582,6 +582,11 @@ model GuestInvoice {
   round_off       Decimal  @default(0) @db.Decimal(12, 2)
   grand_total     Decimal  @default(0) @db.Decimal(12, 2)
   items           Json?
+  status          String   @default("issued") @db.VarChar(20) // issued | voided (Batch 4A)
+  generation      Int      @default(1) // 1 = first issue, +1 per void/re-issue
+  void_reason     String?  @db.VarChar(500)
+  voided_at       DateTime? @db.Timestamptz(6)
+  voided_by       String?  @db.Uuid
   created_by      String?  @db.Uuid
   created_at      DateTime @default(now()) @db.Timestamptz(6)
   updated_at      DateTime @default(now()) @updatedAt @db.Timestamptz(6)
@@ -590,7 +595,7 @@ model GuestInvoice {
   outlet          Outlet   @relation(fields: [outlet_id], references: [id])
 
   @@unique([outlet_id, invoice_number])
-  @@unique([order_id, guest_index])
+  @@unique([order_id, generation, guest_index])
   @@index([outlet_id, created_at])
   @@index([order_id])
   @@map("guest_invoices")
@@ -834,6 +839,7 @@ model MenuCategory {
   children      MenuCategory[] @relation("category_parent")
   menu_items    MenuItem[]
 
+  @@index([outlet_id])
   @@map("menu_categories")
 }
 
@@ -897,6 +903,7 @@ model ItemVariant {
   order_items    OrderItem[]
   recipe         Recipe?
 
+  @@index([menu_item_id])
   @@map("item_variants")
 }
 
@@ -934,6 +941,8 @@ model ItemAddon {
   order_item_addons OrderItemAddon[]
   recipe            Recipe?
 
+  @@index([menu_item_id])
+  @@index([addon_group_id])
   @@map("item_addons")
 }
 
@@ -966,6 +975,7 @@ model ComboItem {
   combo        ItemCombo @relation(fields: [combo_id], references: [id])
   menu_item    MenuItem  @relation(fields: [menu_item_id], references: [id])
 
+  @@index([combo_id])
   @@map("combo_items")
 }
 
@@ -1181,6 +1191,7 @@ model OrderItemAddon {
   addon         ItemAddon @relation(fields: [addon_id], references: [id])
   order_item    OrderItem @relation(fields: [order_item_id], references: [id])
 
+  @@index([order_item_id])
   @@map("order_item_addons")
 }
 
@@ -1196,6 +1207,7 @@ model OrderStatusHistory {
   updated_at  DateTime @default(now()) @updatedAt @db.Timestamptz(6)
   order       Order    @relation(fields: [order_id], references: [id])
 
+  @@index([order_id, created_at])
   @@map("order_status_history")
 }
 
@@ -1258,6 +1270,7 @@ model TableReservation {
   outlet           Outlet   @relation(fields: [outlet_id], references: [id])
   table            Table    @relation(fields: [table_id], references: [id])
 
+  @@index([outlet_id, reservation_date])
   @@map("table_reservations")
 }
 
@@ -1288,6 +1301,7 @@ model InventoryItem {
   stock_transactions    StockTransaction[]
   wastage_logs          WastageLog[]
 
+  @@index([outlet_id])
   @@map("inventory_items")
 }
 
@@ -1367,6 +1381,7 @@ model Supplier {
   preset_items       ItemPreset[]    @relation("preset_supplier")
   outlet             Outlet          @relation(fields: [outlet_id], references: [id])
 
+  @@index([outlet_id])
   @@map("suppliers")
 }
 
@@ -1634,6 +1649,7 @@ model LoyaltyTransaction {
   order         Order?    @relation(fields: [order_id], references: [id])
   outlet        Outlet    @relation(fields: [outlet_id], references: [id])
 
+  @@index([customer_id, created_at(sort: Desc)])
   @@map("loyalty_transactions")
 }
 
@@ -1741,6 +1757,7 @@ model StaffProfile {
   user       User     @relation(fields: [user_id], references: [id])
 
   @@unique([user_id, outlet_id])
+  @@index([outlet_id])
   @@map("staff_profiles")
 }
 
@@ -1781,6 +1798,7 @@ model AttendanceLog {
   shift          StaffShift? @relation(fields: [shift_id], references: [id])
   user           User        @relation(fields: [user_id], references: [id])
 
+  @@index([outlet_id, created_at(sort: Desc)])
   @@map("attendance_log")
 }
 

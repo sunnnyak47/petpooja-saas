@@ -157,16 +157,27 @@ async function listRecipes(req, res, next) {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     const prisma = require('../../config/database').getDbClient();
+    // Batch 4A: include variant-delta and addon recipes (menu_item_id is
+    // null for those) so the UI can show/edit what is configured.
     const recipes = await prisma.recipe.findMany({
-      where: { menu_item: { outlet_id: outletId }, is_deleted: false },
+      where: {
+        is_deleted: false,
+        OR: [
+          { menu_item: { outlet_id: outletId } },
+          { variant: { menu_item: { outlet_id: outletId } } },
+          { addon: { menu_item: { outlet_id: outletId } } },
+        ],
+      },
       include: {
         menu_item: { select: { id: true, name: true, base_price: true } },
+        variant: { select: { id: true, name: true, menu_item: { select: { id: true, name: true } } } },
+        addon: { select: { id: true, name: true, menu_item: { select: { id: true, name: true } } } },
         ingredients: {
           where: { is_deleted: false },
           include: { inventory_item: { select: { id: true, name: true, unit: true, cost_per_unit: true } } },
         },
       },
-      orderBy: { menu_item: { name: 'asc' } },
+      orderBy: { created_at: 'asc' },
     });
     sendSuccess(res, recipes, 'Recipes retrieved');
   } catch (error) { next(error); }
