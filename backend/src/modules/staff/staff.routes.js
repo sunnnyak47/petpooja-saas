@@ -6,6 +6,7 @@
 const express = require('express');
 const router = express.Router();
 const staffService = require('./staff.service');
+const sessionService = require('../auth/session.service');
 const { authenticate } = require('../../middleware/auth.middleware');
 const { hasPermission, enforceOutletScope } = require('../../middleware/rbac.middleware');
 const { requireActiveSubscription, enforceUserLimit } = require('../../middleware/planLimit.middleware');
@@ -33,7 +34,7 @@ router.post('/', authenticate, hasPermission('MANAGE_STAFF'), validate(createSta
 });
 
 /** GET /api/staff/:userId/profile — Get full staff profile */
-router.get('/:userId/profile', authenticate, hasPermission('VIEW_STAFF'), async (req, res, next) => {
+router.get('/:userId/profile', authenticate, enforceOutletScope, hasPermission('VIEW_STAFF'), async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     await staffService.assertOutletInTenant(outletId, req.user);
@@ -43,7 +44,7 @@ router.get('/:userId/profile', authenticate, hasPermission('VIEW_STAFF'), async 
 });
 
 /** PATCH /api/staff/:userId/profile — Update full staff profile */
-router.patch('/:userId/profile', authenticate, hasPermission('MANAGE_STAFF'), validate(updateStaffSchema), async (req, res, next) => {
+router.patch('/:userId/profile', authenticate, enforceOutletScope, hasPermission('MANAGE_STAFF'), validate(updateStaffSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     await staffService.assertOutletInTenant(outletId, req.user);
@@ -53,7 +54,7 @@ router.patch('/:userId/profile', authenticate, hasPermission('MANAGE_STAFF'), va
 });
 
 /** PATCH /api/staff/:id — Update profile (legacy) */
-router.patch('/:id', authenticate, hasPermission('MANAGE_STAFF'), validate(updateStaffSchema), async (req, res, next) => {
+router.patch('/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_STAFF'), validate(updateStaffSchema), async (req, res, next) => {
   try {
     const userId = req.body.user_id || req.params.id;
     const outletId = req.body.outlet_id || req.user.outlet_id;
@@ -64,7 +65,7 @@ router.patch('/:id', authenticate, hasPermission('MANAGE_STAFF'), validate(updat
 });
 
 /** GET /api/staff/:userId/certifications — List certifications */
-router.get('/:userId/certifications', authenticate, hasPermission('VIEW_STAFF'), async (req, res, next) => {
+router.get('/:userId/certifications', authenticate, enforceOutletScope, hasPermission('VIEW_STAFF'), async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     await staffService.assertOutletInTenant(outletId, req.user);
@@ -74,7 +75,7 @@ router.get('/:userId/certifications', authenticate, hasPermission('VIEW_STAFF'),
 });
 
 /** POST /api/staff/:userId/certifications — Add certification */
-router.post('/:userId/certifications', authenticate, hasPermission('MANAGE_STAFF'), validate(addCertificationSchema), async (req, res, next) => {
+router.post('/:userId/certifications', authenticate, enforceOutletScope, hasPermission('MANAGE_STAFF'), validate(addCertificationSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     await staffService.assertOutletInTenant(outletId, req.user);
@@ -84,7 +85,7 @@ router.post('/:userId/certifications', authenticate, hasPermission('MANAGE_STAFF
 });
 
 /** DELETE /api/staff/certifications/:certId — Remove certification */
-router.delete('/certifications/:certId', authenticate, hasPermission('MANAGE_STAFF'), async (req, res, next) => {
+router.delete('/certifications/:certId', authenticate, enforceOutletScope, hasPermission('MANAGE_STAFF'), async (req, res, next) => {
   try {
     // Pass req.user so the service can assert the cert's outlet is in the caller's tenant.
     await staffService.deleteCertification(req.params.certId, req.user);
@@ -93,7 +94,7 @@ router.delete('/certifications/:certId', authenticate, hasPermission('MANAGE_STA
 });
 
 /** GET /api/staff/:userId/availability — Get weekly availability */
-router.get('/:userId/availability', authenticate, hasPermission('VIEW_STAFF'), async (req, res, next) => {
+router.get('/:userId/availability', authenticate, enforceOutletScope, hasPermission('VIEW_STAFF'), async (req, res, next) => {
   try {
     const slots = await staffService.getAvailability(req.params.userId, req.user);
     sendSuccess(res, slots, 'Availability retrieved');
@@ -101,7 +102,7 @@ router.get('/:userId/availability', authenticate, hasPermission('VIEW_STAFF'), a
 });
 
 /** PUT /api/staff/:userId/availability — Set weekly availability */
-router.put('/:userId/availability', authenticate, hasPermission('MANAGE_STAFF'), validate(setAvailabilitySchema), async (req, res, next) => {
+router.put('/:userId/availability', authenticate, enforceOutletScope, hasPermission('MANAGE_STAFF'), validate(setAvailabilitySchema), async (req, res, next) => {
   try {
     const slots = await staffService.setAvailability(req.params.userId, req.body.slots, req.user);
     sendSuccess(res, slots, 'Availability updated');
@@ -109,7 +110,7 @@ router.put('/:userId/availability', authenticate, hasPermission('MANAGE_STAFF'),
 });
 
 /** POST /api/staff/verify-pin */
-router.post('/verify-pin', authenticate, validate(verifyPinSchema), async (req, res, next) => {
+router.post('/verify-pin', authenticate, enforceOutletScope, validate(verifyPinSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     // Tenant guard: verifyManagerPIN queries by {outlet_id, manager_pin} with no
@@ -122,7 +123,7 @@ router.post('/verify-pin', authenticate, validate(verifyPinSchema), async (req, 
 });
 
 /** POST /api/staff/clock-in — Clock in */
-router.post('/clock-in', authenticate, validate(clockInSchema), async (req, res, next) => {
+router.post('/clock-in', authenticate, enforceOutletScope, validate(clockInSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     // Tenant guard: attacker-controlled outlet_id would otherwise write attendance to a foreign outlet.
@@ -133,7 +134,7 @@ router.post('/clock-in', authenticate, validate(clockInSchema), async (req, res,
 });
 
 /** POST /api/staff/clock-out — Clock out */
-router.post('/clock-out', authenticate, validate(clockOutSchema), async (req, res, next) => {
+router.post('/clock-out', authenticate, enforceOutletScope, validate(clockOutSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     // Tenant guard: attacker-controlled outlet_id would otherwise write attendance to a foreign outlet.
@@ -162,7 +163,7 @@ router.get('/shifts', authenticate, enforceOutletScope, async (req, res, next) =
 });
 
 /** POST /api/staff/shifts — Create shift */
-router.post('/shifts', authenticate, hasPermission('MANAGE_STAFF'), validate(createShiftSchema), async (req, res, next) => {
+router.post('/shifts', authenticate, enforceOutletScope, hasPermission('MANAGE_STAFF'), validate(createShiftSchema), async (req, res, next) => {
   try {
     const shift = await staffService.createShift(req.body);
     sendCreated(res, shift, 'Shift created');
@@ -179,7 +180,7 @@ router.get('/performance', authenticate, hasPermission('VIEW_REPORTS'), enforceO
 });
 
 /** POST /api/staff/otp/generate — Generate clock-in/out OTP */
-router.post('/otp/generate', authenticate, validate(generateOTPSchema), async (req, res, next) => {
+router.post('/otp/generate', authenticate, enforceOutletScope, validate(generateOTPSchema), async (req, res, next) => {
   try {
     const { action } = req.body; // clock_in | clock_out
     const outletId = req.body.outlet_id || req.user.outlet_id;
@@ -191,7 +192,7 @@ router.post('/otp/generate', authenticate, validate(generateOTPSchema), async (r
 });
 
 /** POST /api/staff/otp/verify — Verify OTP and clock in/out */
-router.post('/otp/verify', authenticate, validate(verifyOTPSchema), async (req, res, next) => {
+router.post('/otp/verify', authenticate, enforceOutletScope, validate(verifyOTPSchema), async (req, res, next) => {
   try {
     const { otp, action } = req.body;
     const outletId = req.body.outlet_id || req.user.outlet_id;
@@ -224,7 +225,7 @@ router.get('/salary', authenticate, hasPermission('MANAGE_STAFF'), enforceOutlet
 });
 
 /** POST /api/staff/salary/calculate — Calculate salary for one staff */
-router.post('/salary/calculate', authenticate, hasPermission('MANAGE_STAFF'), validate(calculateSalarySchema), async (req, res, next) => {
+router.post('/salary/calculate', authenticate, enforceOutletScope, hasPermission('MANAGE_STAFF'), validate(calculateSalarySchema), async (req, res, next) => {
   try {
     const { user_id, month, year } = req.body;
     const outletId = req.body.outlet_id || req.user.outlet_id;
@@ -234,7 +235,7 @@ router.post('/salary/calculate', authenticate, hasPermission('MANAGE_STAFF'), va
 });
 
 /** POST /api/staff/salary/bulk-calculate — Calculate salary for all staff */
-router.post('/salary/bulk-calculate', authenticate, hasPermission('MANAGE_STAFF'), validate(bulkCalculateSalarySchema), async (req, res, next) => {
+router.post('/salary/bulk-calculate', authenticate, enforceOutletScope, hasPermission('MANAGE_STAFF'), validate(bulkCalculateSalarySchema), async (req, res, next) => {
   try {
     const { month, year } = req.body;
     const outletId = req.body.outlet_id || req.user.outlet_id;
@@ -244,10 +245,24 @@ router.post('/salary/bulk-calculate', authenticate, hasPermission('MANAGE_STAFF'
 });
 
 /** PATCH /api/staff/salary/:id/pay — Mark salary as paid */
-router.patch('/salary/:id/pay', authenticate, hasPermission('MANAGE_STAFF'), validate(markSalaryPaidSchema), async (req, res, next) => {
+router.patch('/salary/:id/pay', authenticate, enforceOutletScope, hasPermission('MANAGE_STAFF'), validate(markSalaryPaidSchema), async (req, res, next) => {
   try {
     const record = await staffService.markSalaryPaid(req.params.id, req.user, req.body.bonus || 0);
     sendSuccess(res, record, 'Salary marked as paid');
+  } catch (error) { next(error); }
+});
+
+/** POST /api/staff/:userId/revoke-sessions — admin sign-out of a staff member
+ *  on every device (lost phone / exit). Tenant-checked + audit-logged. */
+router.post('/:userId/revoke-sessions', authenticate, enforceOutletScope, hasPermission('MANAGE_STAFF'), async (req, res, next) => {
+  try {
+    await staffService.assertUserInTenant(req.params.userId, req.user);
+    const result = await sessionService.revokeAllSessions(req.params.userId, {
+      reason: 'admin_revoke',
+      actorId: req.user.id,
+      auditInfo: { ip: req.ip, user_agent: req.get('User-Agent') },
+    });
+    sendSuccess(res, result, `Signed out ${result.count} session(s)`);
   } catch (error) { next(error); }
 });
 

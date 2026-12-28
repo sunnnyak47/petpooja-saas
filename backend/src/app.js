@@ -370,6 +370,7 @@ app.use('/api/integrations/au', auIntegrationsRoutes);
 app.use('/api/integrations/tyro', require('./modules/integrations/tyro.routes'));
 const whatsappRoutes = require('./modules/integrations/whatsapp.routes');
 app.use('/api/whatsapp', whatsappRoutes);
+app.use('/api/analytics', require('./modules/analytics/analytics.routes'));
 const reservationRoutes = require('./modules/reservations/reservations.routes');
 app.use('/api/reservations', reservationRoutes);
 const dashboardRoutes = require('./modules/dashboard/dashboard.routes');
@@ -449,6 +450,20 @@ async function startApp() {
           ADD COLUMN IF NOT EXISTS setup_completed    BOOLEAN NOT NULL DEFAULT false,
           ADD COLUMN IF NOT EXISTS plan               VARCHAR(50) NOT NULL DEFAULT 'TRIAL',
           ADD COLUMN IF NOT EXISTS metadata           JSONB DEFAULT '{}';
+      `);
+      // Batch 2A: subscription invoice kind (usage vs upgrade) + widened
+      // unique so a trial->paid upgrade invoice can coexist with the same
+      // month's usage invoice. Idempotent.
+      await prisma.$executeRawUnsafe(`
+        ALTER TABLE subscription_invoices
+          ADD COLUMN IF NOT EXISTS invoice_kind VARCHAR(20) NOT NULL DEFAULT 'usage';
+      `);
+      await prisma.$executeRawUnsafe(`
+        DROP INDEX IF EXISTS subscription_invoices_head_office_id_billing_period_key;
+      `);
+      await prisma.$executeRawUnsafe(`
+        CREATE UNIQUE INDEX IF NOT EXISTS subscription_invoices_ho_period_kind_key
+          ON subscription_invoices (head_office_id, billing_period, invoice_kind);
       `);
       logger.info('Schema drift migration applied successfully.');
     } catch (migErr) {
@@ -552,6 +567,16 @@ async function startApp() {
       // customers leaked into every tenant's list (they belong to a tenant only
       // via their orders, and a fresh customer has none yet).
       ['customers', `ADD COLUMN IF NOT EXISTS head_office_id UUID`],
+      // Batch 2 money: covers/discount identity/refund tracking/split parent.
+      ['orders', `ADD COLUMN IF NOT EXISTS discount_id UUID,
+                  ADD COLUMN IF NOT EXISTS covers INTEGER NOT NULL DEFAULT 0,
+                  ADD COLUMN IF NOT EXISTS refunded_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+                  ADD COLUMN IF NOT EXISTS split_parent_id UUID`],
+      ['payments', `ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(100)`],
+      ['tables', `ADD COLUMN IF NOT EXISTS covers INTEGER NOT NULL DEFAULT 0,
+                  ADD COLUMN IF NOT EXISTS waiter_id UUID,
+                  ADD COLUMN IF NOT EXISTS merged_into_table_id UUID,
+                  ADD COLUMN IF NOT EXISTS merged_table_ids JSONB NOT NULL DEFAULT '[]'`],
     ];
     for (const [tbl, sql] of driftFixes) {
       try {
@@ -565,6 +590,47 @@ async function startApp() {
       await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS idx_customers_head_office ON customers(head_office_id)`);
     } catch (e) {
       logger.warn('customers head_office index skipped:', { error: e.message });
+    }
+
+    // ── Batch 2 money: refunds table + idempotency/coupon unique indexes ──
+    // Additive only. Unique indexes are best-effort at boot: if legacy
+    // duplicate rows exist the index creation is skipped with a warning and
+    // must be applied by the migration after de-duplication (see
+    // src/modules/orders/MONEY_BATCH2.md).
+    try {
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS refunds (
+          id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          outlet_id         UUID NOT NULL,
+          order_id          UUID NOT NULL,
+          payment_id        UUID,
+          amount            DECIMAL(12,2) NOT NULL,
+          method            VARCHAR(30) NOT NULL,
+          status            VARCHAR(20) NOT NULL DEFAULT 'processed',
+          gateway_refund_id VARCHAR(100),
+          reason            TEXT,
+          idempotency_key   VARCHAR(100),
+          processed_by      UUID,
+          authorized_by     UUID,
+          created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+          updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+          is_deleted        BOOLEAN NOT NULL DEFAULT false
+        )`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS idx_refunds_order ON refunds(order_id)`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS idx_refunds_outlet_created ON refunds(outlet_id, created_at DESC)`);
+    } catch (e) {
+      logger.warn('refunds table ensure skipped:', { error: e.message });
+    }
+    for (const [name, sql] of [
+      ['payments idempotency', `CREATE UNIQUE INDEX IF NOT EXISTS payments_outlet_id_idempotency_key_key ON payments(outlet_id, idempotency_key)`],
+      ['refunds idempotency', `CREATE UNIQUE INDEX IF NOT EXISTS refunds_outlet_id_idempotency_key_key ON refunds(outlet_id, idempotency_key)`],
+      ['discount usage per order', `CREATE UNIQUE INDEX IF NOT EXISTS discount_usages_discount_id_order_id_key ON discount_usages(discount_id, order_id)`],
+    ]) {
+      try {
+        await prisma.$executeRawUnsafe(sql);
+      } catch (e) {
+        logger.warn(`${name} unique index skipped (apply via migration):`, { error: e.message });
+      }
     }
 
     // ── Create procurement tables if missing ────────────────────────────────
@@ -636,6 +702,52 @@ async function startApp() {
       logger.info('Procurement tables ensured.');
     } catch (e) {
       logger.warn('Procurement table creation skipped (non-fatal):', { error: e.message });
+    }
+
+    // ── Batch 2C additive schema ensures (EOD reopen/due, deduction claims,
+    // analytics events). Additive only; see docs/batch2c-migration-notes.md.
+    try {
+      await prisma.$executeRawUnsafe(`
+        ALTER TABLE eod_reports
+          ADD COLUMN IF NOT EXISTS due_system DECIMAL(12,2) NOT NULL DEFAULT 0,
+          ADD COLUMN IF NOT EXISTS reopened_by UUID,
+          ADD COLUMN IF NOT EXISTS reopened_at TIMESTAMPTZ,
+          ADD COLUMN IF NOT EXISTS reopen_reason TEXT,
+          ADD COLUMN IF NOT EXISTS reopen_count INTEGER NOT NULL DEFAULT 0`);
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS inventory_deductions (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          outlet_id UUID NOT NULL,
+          order_id UUID NOT NULL,
+          order_item_id UUID NOT NULL UNIQUE,
+          channel VARCHAR(30) NOT NULL DEFAULT 'pos',
+          status VARCHAR(20) NOT NULL DEFAULT 'deducted',
+          deducted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          reversed_at TIMESTAMPTZ,
+          reversal_reason TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          is_deleted BOOLEAN NOT NULL DEFAULT false
+        )`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS idx_inventory_deductions_outlet_order ON inventory_deductions(outlet_id, order_id)`);
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS analytics_events (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          outlet_id UUID,
+          head_office_id UUID,
+          user_id UUID,
+          event_name VARCHAR(100) NOT NULL,
+          properties JSONB,
+          session_duration INTEGER,
+          client_timestamp TIMESTAMPTZ,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          is_deleted BOOLEAN NOT NULL DEFAULT false
+        )`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS idx_analytics_events_outlet_created ON analytics_events(outlet_id, created_at DESC)`);
+      logger.info('Batch 2C tables ensured.');
+    } catch (e) {
+      logger.warn('Batch 2C table creation skipped (non-fatal):', { error: e.message });
     }
 
     // ── Create native accounting ledger tables if missing ───────────────────

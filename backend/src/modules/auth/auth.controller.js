@@ -208,7 +208,7 @@ async function resetPasswordToken(req, res, next) {
 async function changePassword(req, res, next) {
   try {
     const { current_password, new_password } = req.body;
-    const result = await authService.changeOwnPassword(req.user.id, current_password, new_password);
+    const result = await authService.changeOwnPassword(req.user.id, current_password, new_password, req.user.sid || null);
     sendSuccess(res, result, result.message);
   } catch (error) {
     next(error);

@@ -40,8 +40,10 @@ const verifyRazorpayPaymentSchema = Joi.object({
 /** POST /api/integrations/razorpay/refund */
 const razorpayRefundSchema = Joi.object({
   payment_id: Joi.string().required(),
-  amount: Joi.number().min(1).required(),
-  reason: Joi.string().max(255).allow('', null),
+  amount: Joi.number().precision(2).greater(0).required(),
+  reason: Joi.string().min(3).max(255).required(),
+  manager_pin: Joi.string().max(10).allow('', null),
+  idempotency_key: Joi.string().max(100).allow('', null),
 });
 
 /** POST /api/integrations/notify/sms */

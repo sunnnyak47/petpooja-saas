@@ -218,86 +218,34 @@ async function adjustStock(outletId, itemId, quantity, reason, userId) {
 
 /**
  * Auto-deducts inventory based on recipe when an order is paid.
+ * Delegates to the shared exactly-once deduction service — calling this
+ * twice (or after POS/QR/offline already deducted) is a no-op.
  * @param {string} orderId - Order UUID
- * @returns {Promise<{deducted: number, alerts: object[]}>}
+ * @param {object} [opts] - {channel, forceAllowNegative, performedBy}
+ * @returns {Promise<{deducted: number, alerts: object[], warnings: object[]}>}
  */
-async function deductByRecipe(orderId) {
+async function deductByRecipe(orderId, opts = {}) {
   const prisma = getDbClient();
-  try {
-    const order = await prisma.order.findFirst({
-      where: { id: orderId, is_deleted: false },
-      include: { order_items: { where: { is_deleted: false } } },
-    });
-    if (!order) throw new NotFoundError('Order not found');
-
-    const alerts = [];
-    let deducted = 0;
-
-    await prisma.$transaction(async (tx) => {
-      for (const orderItem of order.order_items) {
-        const recipe = await tx.recipe.findFirst({
-          where: { menu_item_id: orderItem.menu_item_id, is_deleted: false },
-          include: { ingredients: { include: { inventory_item: true } } },
-        });
-
-        if (!recipe) continue;
-
-        for (const ingredient of recipe.ingredients) {
-          const consumeQty = Number(ingredient.quantity) * orderItem.quantity;
-
-          const stock = await tx.inventoryStock.upsert({
-            where: {
-              outlet_id_inventory_item_id: {
-                outlet_id: order.outlet_id,
-                inventory_item_id: ingredient.inventory_item_id,
-              },
-            },
-            create: {
-              outlet_id: order.outlet_id, inventory_item_id: ingredient.inventory_item_id,
-              current_stock: -consumeQty,
-            },
-            update: { current_stock: { decrement: consumeQty } },
-          });
-
-          await tx.stockTransaction.create({
-            data: {
-              outlet_id: order.outlet_id, inventory_item_id: ingredient.inventory_item_id,
-              transaction_type: 'consumption', quantity: -consumeQty,
-              reference_type: 'order', reference_id: orderId,
-            },
-          });
-
-          deducted++;
-          const newStock = Number(stock.current_stock);
-          const minThreshold = Number(ingredient.inventory_item.min_threshold);
-
-          if (newStock <= minThreshold) {
-            alerts.push({
-              item_name: ingredient.inventory_item.name,
-              current_stock: newStock,
-              min_threshold: minThreshold,
-              unit: ingredient.inventory_item.unit,
-            });
-          }
-        }
-      }
-    });
-
-    if (alerts.length > 0) {
-      const io = getIO();
-      if (io) {
-        for (const alert of alerts) {
-          io.of('/orders').to(`outlet:${order.outlet_id}`).emit('low_stock_alert', alert);
-        }
+  const order = await prisma.order.findFirst({
+    where: { id: orderId, is_deleted: false },
+    select: { id: true, outlet_id: true },
+  });
+  if (!order) throw new NotFoundError('Order not found');
+  const { ensureInventoryDeducted } = require('./inventory-deduction.service');
+  const result = await ensureInventoryDeducted(prisma, orderId, order.outlet_id, {
+    channel: opts.channel || 'pos',
+    forceAllowNegative: opts.forceAllowNegative,
+    performedBy: opts.performedBy,
+  });
+  if (result.alerts?.length > 0) {
+    const io = getIO();
+    if (io) {
+      for (const alert of result.alerts) {
+        io.of('/orders').to(`outlet:${order.outlet_id}`).emit('low_stock_alert', alert);
       }
     }
-
-    logger.info('Recipe deduction completed', { orderId, deducted, alerts: alerts.length });
-    return { deducted, alerts };
-  } catch (error) {
-    if (error instanceof NotFoundError) throw error;
-    throw error;
   }
+  return result;
 }
 
 /**
@@ -583,58 +531,20 @@ async function checkAndAutoOrder(outletId) {
 }
 
 /**
- * Restock raw materials when an order is cancelled (reverse the recipe deduction).
+ * Restock raw materials when an order is cancelled/voided/refunded
+ * (reverse the recipe deduction exactly once — see
+ * inventory-deduction.service.reverseInventoryForOrder).
  * @param {string} orderId
+ * @param {object} [opts] - {reason, performedBy}
  * @returns {Promise<{restocked: number}>}
  */
-async function restockFromCancelledOrder(orderId) {
+async function restockFromCancelledOrder(orderId, opts = {}) {
   const prisma = getDbClient();
-
-  // Get all stock transactions caused by this order
-  const transactions = await prisma.stockTransaction.findMany({
-    where: { reference_id: orderId, reference_type: 'order', transaction_type: 'consumption', is_deleted: false },
-    include: { inventory_item: { include: { stock: true } } },
+  const { reverseInventoryForOrder } = require('./inventory-deduction.service');
+  return reverseInventoryForOrder(prisma, orderId, {
+    reason: opts.reason || 'Order cancelled — restocked',
+    performedBy: opts.performedBy,
   });
-
-  if (!transactions.length) return { restocked: 0 };
-
-  // All-or-nothing: stock restores, reversal rows, and is_deleted flips must
-  // commit together so a mid-loop failure can't leave a partial restock.
-  await prisma.$transaction(async (txc) => {
-    for (const tx of transactions) {
-      const outletId = tx.outlet_id;
-      const qty      = Math.abs(Number(tx.quantity)); // restore this much
-
-      // Add back stock
-      await txc.inventoryStock.upsert({
-        where: { outlet_id_inventory_item_id: { outlet_id: outletId, inventory_item_id: tx.inventory_item_id } },
-        create: { outlet_id: outletId, inventory_item_id: tx.inventory_item_id, current_stock: qty },
-        update: { current_stock: { increment: qty } },
-      });
-
-      // Log reversal transaction
-      await txc.stockTransaction.create({
-        data: {
-          outlet_id: outletId,
-          inventory_item_id: tx.inventory_item_id,
-          transaction_type: 'restock',
-          quantity: qty,
-          reference_type: 'order_cancel',
-          reference_id: orderId,
-          reason: `Order cancelled — restocked ${qty} ${tx.inventory_item?.unit}`,
-        },
-      });
-
-      // Mark original transaction as reversed
-      await txc.stockTransaction.update({
-        where: { id: tx.id },
-        data: { is_deleted: true },
-      });
-    }
-  });
-
-  logger.info(`Restocked ${transactions.length} items from cancelled order ${orderId}`);
-  return { restocked: transactions.length };
 }
 
 // NOTE: Supplier CRUD lives exclusively in modules/inventory/procurement.service.js

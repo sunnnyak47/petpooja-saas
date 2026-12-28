@@ -77,90 +77,12 @@ function hasPermission(requiredPermission) {
 }
 
 /**
- * Middleware: ensures the user can only access data for their own outlet.
- * super_admin bypasses. Owners may access any outlet IN THEIR OWN head
- * office (verified against the DB — previously owner bypassed scope
- * globally, so chain A's owner could reach chain B). Other roles are
- * restricted to their assigned outlet_id. Fail-closed: a caller with no
- * resolvable scope is denied rather than waved through.
- * @param {import('express').Request} req
- * @param {import('express').Response} res
- * @param {import('express').NextFunction} next
+ * Outlet-scope enforcement lives in outlet-scope.middleware.js (Batch 2A):
+ * `verifyOutletScope` runs inside authenticate on every authenticated
+ * request; `enforceOutletScope` is the strict per-route variant. Re-exported
+ * here so existing route imports keep working.
  */
-// outlet_id -> { head_office_id, expires } — outlet ownership changes rarely;
-// a short cache keeps the owner check off the DB hot path.
-const outletHeadOfficeCache = new Map();
-
-async function lookupOutletHeadOffice(outletId) {
-  const cached = outletHeadOfficeCache.get(outletId);
-  if (cached && cached.expires > Date.now()) return cached.head_office_id;
-  const { getDbClient } = require('../config/database');
-  const outlet = await getDbClient().outlet.findFirst({
-    where: { id: outletId, is_deleted: false },
-    select: { head_office_id: true },
-  });
-  const headOfficeId = outlet ? outlet.head_office_id : null;
-  outletHeadOfficeCache.set(outletId, { head_office_id: headOfficeId, expires: Date.now() + 60000 });
-  return headOfficeId;
-}
-
-async function enforceOutletScope(req, res, next) {
-  try {
-    if (!req.user) {
-      throw new ForbiddenError('Authentication required');
-    }
-    if (req.user.role === 'super_admin') {
-      return next();
-    }
-
-    const requestedOutletId = req.params?.outletId || req.params?.outlet_id
-      || req.query?.outlet_id || req.body?.outlet_id;
-
-    if (req.user.role === 'owner') {
-      if (!requestedOutletId) {
-        // Default to the owner's own outlet when the token carries one.
-        if (req.user.outlet_id) {
-          req.query = req.query || {};
-          req.query.outlet_id = req.user.outlet_id;
-          if (req.body && typeof req.body === 'object') req.body.outlet_id = req.user.outlet_id;
-        }
-        return next();
-      }
-      if (requestedOutletId === req.user.outlet_id) return next();
-      // Verify the requested outlet belongs to the owner's head office.
-      // Legacy owner tokens may lack head_office_id — derive it from the
-      // owner's own outlet; if neither resolves, fail closed.
-      let ownerHeadOfficeId = req.user.head_office_id || null;
-      if (!ownerHeadOfficeId && req.user.outlet_id) {
-        ownerHeadOfficeId = await lookupOutletHeadOffice(req.user.outlet_id);
-      }
-      const outletHeadOfficeId = await lookupOutletHeadOffice(requestedOutletId);
-      if (!ownerHeadOfficeId || !outletHeadOfficeId
-          || outletHeadOfficeId !== ownerHeadOfficeId) {
-        throw new ForbiddenError('Access denied: cannot access data from another outlet');
-      }
-      return next();
-    }
-
-    // Staff roles: pinned to their assigned outlet, fail-closed without one.
-    if (!req.user.outlet_id) {
-      throw new ForbiddenError('Access denied: no outlet assigned to this session');
-    }
-    if (requestedOutletId && requestedOutletId !== req.user.outlet_id) {
-      throw new ForbiddenError('Access denied: cannot access data from another outlet');
-    }
-    if (!requestedOutletId) {
-      req.query = req.query || {};
-      req.query.outlet_id = req.user.outlet_id;
-      if (req.body && typeof req.body === 'object') {
-        req.body.outlet_id = req.user.outlet_id;
-      }
-    }
-    next();
-  } catch (error) {
-    next(error);
-  }
-}
+const { enforceOutletScope } = require('./outlet-scope.middleware');
 
 /**
  * Middleware: Checks if the restaurant's subscription allows POS writes.

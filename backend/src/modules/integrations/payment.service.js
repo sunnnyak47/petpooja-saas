@@ -155,26 +155,35 @@ function verifyRazorpayWebhook(signature, payload) {
  * @param {string} reason - Refund reason
  * @returns {Promise<object>} Refund details
  */
-async function initiateRazorpayRefund(paymentId, amount, reason) {
-  try {
-    assertRazorpayConfigured();
-    const auth = razorpayAuthHeader().replace(/^Basic /, '');
-    const response = await fetch(`https://api.razorpay.com/v1/payments/${paymentId}/refund`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Basic ${auth}` },
-      body: JSON.stringify({
-        amount: Math.round(amount * 100),
-        notes: { reason, source: 'msrm_erp' },
-      }),
-    });
-
-    const data = await response.json();
-    logger.info('Razorpay refund initiated', { refundId: data.id, paymentId, amount });
-    return data;
-  } catch (error) {
-    logger.error('Razorpay refund failed', { error: error.message });
-    throw error;
+async function initiateRazorpayRefund(paymentId, amount, reason, { idempotencyKey, fetchImpl = fetch } = {}) {
+  // Throws 503 when unconfigured — a refund must never be faked.
+  assertRazorpayConfigured();
+  const response = await fetchImpl(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/refund`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: razorpayAuthHeader(),
+      ...(idempotencyKey ? { 'X-Refund-Idempotency': String(idempotencyKey).slice(0, 100) } : {}),
+    },
+    body: JSON.stringify({
+      amount: Math.round(amount * 100),
+      notes: { reason: reason || '', source: 'msrm_erp' },
+    }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.id) {
+    throw new BadRequestError(
+      `Razorpay refund failed: ${data.error?.description || `HTTP ${response.status}`}`,
+    );
   }
+  if (Number(data.amount) !== Math.round(amount * 100)) {
+    throw new BadRequestError('Razorpay refund amount does not match the requested amount');
+  }
+  if (data.payment_id && data.payment_id !== paymentId) {
+    throw new BadRequestError('Razorpay refund does not belong to the stated payment');
+  }
+  logger.info('Razorpay refund initiated', { refundId: data.id, paymentId, amount });
+  return data;
 }
 
 
@@ -204,11 +213,8 @@ async function resolveOrderAmountOwed(orderId, caller) {
   if (['cancelled', 'voided'].includes(order.status)) {
     throw new BadRequestError(`Cannot pay for ${order.status} order`);
   }
-  const priorAgg = await prisma.payment.aggregate({
-    where: { order_id: orderId, status: 'success', is_deleted: false },
-    _sum: { amount: true },
-  });
-  const alreadyPaid = Number(priorAgg._sum.amount) || 0;
+  const { getPaymentTotals } = require('../orders/payment-totals');
+  const alreadyPaid = (await getPaymentTotals(prisma, orderId)).net;
   const amountOwed = Math.round((Number(order.grand_total) - alreadyPaid) * 100) / 100;
   if (!(amountOwed > 0)) throw new BadRequestError('Nothing is owed on this order');
   return { order, amountOwed };

@@ -1,9 +1,8 @@
 /**
  * @fileoverview WhatsApp bill — server send via the official Meta WhatsApp
- * Business (Cloud) API. Deliberately separate from whatsapp.service.js,
- * which is the unofficial Baileys/WhatsApp-Web path used only for PO PDFs:
- * customer bills must never go through Baileys (ToS/ban risk, single global
- * number). This module never imports it.
+ * Business (Cloud) API. The legacy unofficial Baileys/WhatsApp-Web PO path
+ * was removed in Batch 2C (ToS/ban risk, single global number); all
+ * WhatsApp sending is Meta API or an honest wa.me manual link.
  *
  * Config (read at call time, never logged):
  *   WHATSAPP_META_TOKEN       Meta access token (fallback: WHATSAPP_TOKEN)

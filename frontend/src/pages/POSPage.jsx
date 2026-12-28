@@ -628,6 +628,8 @@ export default function POSPage() {
       discount_type: discount?.type || null,
       discount_value: discount?.value || 0,
       discount_reason: discount?.reason || null,
+      coupon_code: discount?.coupon_code || null,
+      manager_pin: discount?.manager_pin || null,
     };
 
     if (IS_ELECTRON && !isOnline) {
@@ -743,6 +745,8 @@ export default function POSPage() {
         discount_type: discount?.type || null,
         discount_value: discount?.value || 0,
         discount_reason: discount?.reason || null,
+        coupon_code: discount?.coupon_code || null,
+        manager_pin: discount?.manager_pin || null,
       };
 
       // Shared post-success cleanup. Used by BOTH the online success path and the

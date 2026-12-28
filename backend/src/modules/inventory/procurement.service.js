@@ -485,9 +485,18 @@ async function generateAndSavePdf(id, outletId) {
 
 // ─── WHATSAPP ─────────────────────────────────────────────
 
-const WA_URL    = process.env.WHATSAPP_API_URL  || 'https://graph.facebook.com/v18.0';
-const WA_TOKEN  = process.env.WHATSAPP_TOKEN    || '';
-const WA_PHONE  = process.env.WHATSAPP_PHONE_ID || '';
+// Official Meta WhatsApp Cloud API config, read at call time (never logged).
+// Same env names as whatsapp-bill.service; legacy WHATSAPP_TOKEN /
+// WHATSAPP_PHONE_ID still accepted. Unconfigured -> wa.me fallback link.
+function waConfig() {
+  const apiBase = (process.env.WHATSAPP_API_URL || 'https://graph.facebook.com')
+    .replace(/\/v\d+\.\d+\/?$/, '');
+  return {
+    url: `${apiBase}/${process.env.WHATSAPP_API_VERSION || 'v21.0'}`,
+    token: process.env.WHATSAPP_META_TOKEN || process.env.WHATSAPP_TOKEN || '',
+    phoneId: process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.WHATSAPP_PHONE_ID || '',
+  };
+}
 const BASE_URL  = process.env.APP_BASE_URL || process.env.RENDER_EXTERNAL_URL || 'https://petpooja-saas.onrender.com';
 
 async function sendPOWhatsApp(id, outletId, phone, message) {
@@ -511,11 +520,12 @@ async function sendPOWhatsApp(id, outletId, phone, message) {
   let error  = null;
   let waLink = null;
 
-  if (WA_TOKEN && WA_PHONE) {
+  const wa = waConfig();
+  if (wa.token && wa.phoneId) {
     try {
-      const resp = await fetch(`${WA_URL}/${WA_PHONE}/messages`, {
+      const resp = await fetch(`${wa.url}/${wa.phoneId}/messages`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${WA_TOKEN}` },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${wa.token}` },
         body: JSON.stringify({
           messaging_product: 'whatsapp', to: fullPhone, type: 'document',
           document: { link: pdfUrl, caption: text, filename: `${po.po_number}.pdf` },
@@ -543,7 +553,7 @@ async function sendPOWhatsApp(id, outletId, phone, message) {
     await prisma.purchaseOrder.update({ where: { id }, data: { status: 'sent', sent_at: new Date() } });
   }
 
-  return { status, waMessageId, pdfUrl, waLink, message: text };
+  return { status, sent: status === 'sent', configured: Boolean(wa.token && wa.phoneId), waMessageId, pdfUrl, waLink, message: text };
 }
 
 // ─── GRN ─────────────────────────────────────────────────

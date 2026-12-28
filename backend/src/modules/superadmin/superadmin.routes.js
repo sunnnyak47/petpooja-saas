@@ -191,4 +191,8 @@ router.patch('/staff/:id', P('sa.staff.manage'), validate(updateStaffSchema), su
 router.post('/staff/:id/reset-password', P('sa.staff.manage'), superadminController.resetStaffPassword);
 router.delete('/staff/:id', P('sa.staff.manage'), superadminController.deactivateStaff);
 
+/** POST /api/superadmin/users/:id/revoke-sessions — platform sign-out of any
+ *  user on every device (compromise response). Audit-logged. */
+router.post('/users/:id/revoke-sessions', P('sa.chains.manage'), superadminController.revokeUserSessions);
+
 module.exports = router;

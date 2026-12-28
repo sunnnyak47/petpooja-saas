@@ -480,6 +480,7 @@ async function getStaffPerformance(outletId, from, to) {
 
 module.exports = {
   assertOutletInTenant,
+  assertUserInTenant,
   listStaff, getStaffProfile, upsertStaffProfile, verifyManagerPIN, createStaffWithUser, changeStaffRole,
   listCertifications, addCertification, deleteCertification,
   getAvailability, setAvailability,

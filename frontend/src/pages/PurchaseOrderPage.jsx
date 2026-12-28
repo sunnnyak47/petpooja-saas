@@ -533,11 +533,9 @@ function PODetailView({ poId, isDark, card, border, text, muted, bg, isAU, onBac
   const [showWA, setShowWA] = useState(false);
   const [sending, setSending] = useState(false);
   const [approving, setApproving] = useState(false);
-  // WhatsApp direct-send state
-  const [waStatus, setWaStatus]   = useState(null); // null | 'connected' | 'qr_pending' | 'disconnected'
-  const [waQR, setWaQR]           = useState(null);
-  const [waConnecting, setWaConnecting] = useState(false);
-  const [showWASetup, setShowWASetup]   = useState(false);
+  // WhatsApp: Meta Business API when configured server-side, else wa.me
+  // manual link. (Unofficial QR-linked WhatsApp Web path removed.)
+  const [waConfigured, setWaConfigured] = useState(false);
   const [generatingPdf, setGeneratingPdf] = useState(false);
 
   const loadPO = useCallback(async () => {
@@ -555,26 +553,17 @@ function PODetailView({ poId, isDark, card, border, text, muted, bg, isAU, onBac
 
   useEffect(() => { loadPO(); }, [loadPO]);
 
-  // ── WhatsApp status check — must be declared before useEffect that uses it ──
+  // ── WhatsApp config check (Meta API configured?) ──
   const checkWAStatus = useCallback(async () => {
     try {
       const res = await api.get('/whatsapp/status');
       const d = res.data ?? res;
-      setWaStatus(d.status);
-      setWaQR(d.qr_base64 || null);
-      return d.status;
-    } catch { return 'disconnected'; }
+      setWaConfigured(Boolean(d.configured));
+      return d;
+    } catch { setWaConfigured(false); return null; }
   }, []);
 
-  // Auto-poll WhatsApp status while setup modal is open
-  useEffect(() => {
-    if (!showWASetup) return;
-    const iv = setInterval(async () => {
-      const status = await checkWAStatus();
-      if (status === 'connected') clearInterval(iv);
-    }, 2500);
-    return () => clearInterval(iv);
-  }, [showWASetup, checkWAStatus]);
+  useEffect(() => { checkWAStatus(); }, [checkWAStatus]);
 
   const approvePO = async () => {
     setApproving(true);
@@ -608,55 +597,14 @@ function PODetailView({ poId, isDark, card, border, text, muted, bg, isAU, onBac
     } finally { setGeneratingPdf(false); }
   };
 
-  // ── WhatsApp direct-send helpers ───────────────────────────────
-  const connectWA = async () => {
-    setWaConnecting(true);
-    setShowWASetup(true);
-    try {
-      await api.post('/whatsapp/connect');
-      // Poll for QR or connected
-      let attempts = 0;
-      const poll = setInterval(async () => {
-        const status = await checkWAStatus();
-        attempts++;
-        if (status === 'connected' || attempts > 30) clearInterval(poll);
-      }, 2000);
-    } catch (e) { toast.error('Failed to connect WhatsApp'); }
-    finally { setWaConnecting(false); }
-  };
-
-  const openWhatsApp = async () => {
+  // ── WhatsApp send (Meta API or wa.me manual link) ──
+  const openWhatsApp = () => {
     if (po?.supplier?.phone) setWhatsappPhone(po.supplier.phone);
-    const status = await checkWAStatus();
-    if (status !== 'connected') {
-      setShowWASetup(true);
-    } else {
-      setShowWA(true);
-    }
-  };
-
-  const sendWhatsAppDirect = async () => {
-    if (!whatsappPhone.trim()) { toast.error('Enter phone number'); return; }
-    if (!isValidPhone(whatsappPhone)) { toast.error('Please enter a valid phone number'); return; }
-    setSending(true);
-    try {
-      toast('Sending PDF to WhatsApp…', { icon: '📤' });
-      await api.post('/whatsapp/send-po', { po_id: poId, phone: whatsappPhone });
-      toast.success('✅ PDF sent to vendor WhatsApp!');
-      setShowWA(false);
-    } catch (e) {
-      const msg = e?.response?.data?.message || e?.message || 'Send failed';
-      toast.error(msg);
-    } finally { setSending(false); }
+    checkWAStatus();
+    setShowWA(true);
   };
 
   const sendWhatsApp = async () => {
-    // Try direct Baileys send first, fall back to wa.me link
-    const status = await checkWAStatus();
-    if (status === 'connected') {
-      await sendWhatsAppDirect();
-      return;
-    }
     if (!whatsappPhone.trim()) { toast.error('Enter phone number'); return; }
     if (!isValidPhone(whatsappPhone)) { toast.error('Please enter a valid phone number'); return; }
     setSending(true);
@@ -664,16 +612,20 @@ function PODetailView({ poId, isDark, card, border, text, muted, bg, isAU, onBac
       toast('Preparing WhatsApp…', { icon: '📤' });
       const res = await api.post(`/purchase-orders/${poId}/whatsapp`, { phone: whatsappPhone });
       const result = res.data ?? res;
-      if (result?.wa_link) {
-        window.open(result.wa_link, '_blank');
+      if (result?.status === 'sent') {
+        toast.success('✅ PO sent via WhatsApp Business API');
+        setShowWA(false);
+      } else if (result?.waLink || result?.wa_link) {
+        window.open(result.waLink || result.wa_link, '_blank');
         toast.success('WhatsApp opened — tap Send');
         setShowWA(false);
       } else {
-        toast.error('No WhatsApp link returned');
+        toast.error(result?.error || 'WhatsApp send failed');
       }
       loadPO();
-    } catch (e) { toast.error('Failed to send via WhatsApp'); }
-    finally { setSending(false); }
+    } catch (e) {
+      toast.error(e?.response?.data?.message || 'Failed to send via WhatsApp');
+    } finally { setSending(false); }
   };
 
   if (loading) {
@@ -847,67 +799,6 @@ function PODetailView({ poId, isDark, card, border, text, muted, bg, isAU, onBac
         </div>
       </div>
 
-      {/* ── WhatsApp QR Setup Modal ── */}
-      {showWASetup && (
-        <div className="fixed inset-0 flex items-center justify-center z-50" style={{ background: '#00000099' }}>
-          <div style={{ background: card, border: `1px solid ${border}`, color: text, width: 420 }}
-            className="rounded-2xl p-6 shadow-2xl">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="font-bold text-base flex items-center gap-2">
-                <span style={{ background: '#25d366', borderRadius: 8, padding: '4px 8px' }}>
-                  <MessageSquare size={16} color="#fff" />
-                </span>
-                Connect WhatsApp
-              </h3>
-              <button onClick={() => setShowWASetup(false)} style={{ color: muted }}><X size={18} /></button>
-            </div>
-
-            {waStatus === 'connected' ? (
-              <div className="text-center py-4">
-                <div className="text-5xl mb-3">✅</div>
-                <p className="font-bold text-lg mb-1">WhatsApp Connected!</p>
-                <p style={{ color: muted }} className="text-sm mb-4">Your number +91-7900000776 is ready to send POs.</p>
-                <button onClick={() => { setShowWASetup(false); setShowWA(true); }}
-                  className="w-full py-3 rounded-xl text-white font-bold"
-                  style={{ background: '#25d366' }}>
-                  Send PO Now →
-                </button>
-              </div>
-            ) : waQR ? (
-              <div className="text-center">
-                <p className="text-sm mb-3" style={{ color: muted }}>
-                  Scan this QR code with WhatsApp on <strong>+91-7900000776</strong>
-                </p>
-                <p className="text-xs mb-4" style={{ color: muted }}>
-                  Open WhatsApp → Linked Devices → Link a Device → Scan QR
-                </p>
-                <div className="flex justify-center mb-4">
-                  <img src={waQR} alt="WhatsApp QR"
-                    style={{ width: 220, height: 220, borderRadius: 12, border: `4px solid #25d366` }} />
-                </div>
-                <p className="text-xs animate-pulse" style={{ color: '#25d366' }}>⏳ Waiting for scan…</p>
-                <button onClick={checkWAStatus} className="mt-3 text-xs underline" style={{ color: muted }}>
-                  Check status
-                </button>
-              </div>
-            ) : (
-              <div className="text-center py-4">
-                <div className="text-5xl mb-3">📱</div>
-                <p className="font-bold mb-2">Link Your WhatsApp</p>
-                <p style={{ color: muted }} className="text-sm mb-5">
-                  Connect <strong>+91-7900000776</strong> to send PO PDFs directly from the software — no Meta API needed.
-                </p>
-                <button onClick={connectWA} disabled={waConnecting}
-                  className="w-full py-3 rounded-xl text-white font-bold flex items-center justify-center gap-2"
-                  style={{ background: waConnecting ? '#94a3b8' : '#25d366' }}>
-                  {waConnecting ? '⏳ Connecting…' : '🔗 Connect WhatsApp'}
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* ── WhatsApp Send Modal ── */}
       {showWA && (
         <div className="fixed inset-0 flex items-center justify-center z-50" style={{ background: '#00000099' }}>
@@ -923,19 +814,15 @@ function PODetailView({ poId, isDark, card, border, text, muted, bg, isAU, onBac
               <button onClick={() => setShowWA(false)} style={{ color: muted }}><X size={18} /></button>
             </div>
 
-            {/* Connection status */}
+            {/* Send channel */}
             <div className="flex items-center gap-2 mb-4 px-3 py-2 rounded-lg"
-              style={{ background: waStatus === 'connected' ? '#d1fae5' : '#fef3c7' }}>
-              <span style={{ width: 8, height: 8, borderRadius: '50%', background: waStatus === 'connected' ? '#059669' : '#f59e0b', display: 'inline-block' }} />
-              <span className="text-xs font-semibold" style={{ color: waStatus === 'connected' ? '#065f46' : '#92400e' }}>
-                {waStatus === 'connected' ? '✓ WhatsApp Connected — will send directly from +91-7900000776' : 'WhatsApp not connected — will open wa.me link'}
+              style={{ background: waConfigured ? '#d1fae5' : '#fef3c7' }}>
+              <span style={{ width: 8, height: 8, borderRadius: '50%', background: waConfigured ? '#059669' : '#f59e0b', display: 'inline-block' }} />
+              <span className="text-xs font-semibold" style={{ color: waConfigured ? '#065f46' : '#92400e' }}>
+                {waConfigured
+                  ? 'WhatsApp Business API configured — PO will be sent directly'
+                  : 'WhatsApp API not configured — will open a wa.me link for you to tap Send'}
               </span>
-              {waStatus !== 'connected' && (
-                <button onClick={() => { setShowWA(false); connectWA(); }}
-                  className="ml-auto text-xs font-bold underline" style={{ color: '#f59e0b' }}>
-                  Connect
-                </button>
-              )}
             </div>
 
             {/* PO summary */}
@@ -976,7 +863,7 @@ function PODetailView({ poId, isDark, card, border, text, muted, bg, isAU, onBac
               <button onClick={sendWhatsApp} disabled={sending}
                 className="flex-1 py-3 rounded-xl text-white text-sm font-bold flex items-center justify-center gap-2"
                 style={{ background: sending ? '#94a3b8' : '#25d366' }}>
-                {sending ? '⏳ Sending…' : <><MessageSquare size={15} /> Send PDF Invoice</>}
+                {sending ? '⏳ Sending…' : <><MessageSquare size={15} /> {waConfigured ? 'Send PO' : 'Open WhatsApp'}</>}
               </button>
             </div>
           </div>

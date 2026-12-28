@@ -306,6 +306,7 @@ export default function DiscountModal({
         discount_type: 'percentage',
         discount_value: numValue,
         discount_reason: reason,
+        manager_pin: pinVerified ? pin : undefined,
       };
     }
     if (activeTab === 'flat') {
@@ -313,6 +314,7 @@ export default function DiscountModal({
         discount_type: 'flat',
         discount_value: numValue,
         discount_reason: reason,
+        manager_pin: pinVerified ? pin : undefined,
       };
     }
     if (activeTab === 'bogo') {
@@ -320,6 +322,7 @@ export default function DiscountModal({
         discount_type: 'flat',
         discount_value: bogoDiscountAmount(),
         discount_reason: 'BOGO — Cheapest item free',
+        manager_pin: pinVerified ? pin : undefined,
       };
     }
     if (activeTab === 'coupon' && couponResult) {
@@ -375,6 +378,7 @@ export default function DiscountModal({
         value: payload.discount_value,
         reason: payload.discount_reason,
         coupon_code: payload.coupon_code,
+        manager_pin: payload.manager_pin,
       });
       toast.success('Discount staged for order');
       onClose();

@@ -10,6 +10,13 @@ const crypto = require('crypto');
 const { getDbClient } = require('../../config/database');
 const { getRedisClient } = require('../../config/redis');
 const mailService = require('../../utils/mail.service');
+const smsService = require('../../utils/sms.service');
+const sessionService = require('./session.service');
+
+/** SHA-256 hex — reset tokens/OTPs are stored hashed, never plaintext (T-P1-6). */
+function hashSecret(value) {
+  return crypto.createHash('sha256').update(String(value)).digest('hex');
+}
 const appConfig = require('../../config/app');
 const logger = require('../../config/logger');
 const { canonicalizePhone } = require('../../utils/validators');
@@ -233,6 +240,16 @@ async function login(login, password, auditInfo = {}) {
 
     if (!isPasswordValid) {
       await incrementLoginAttempts(redis, lockoutKey);
+      await prisma.auditLog.create({
+        data: {
+          user_id: user.id,
+          action: 'USER_LOGIN_FAILED',
+          entity_type: 'user',
+          entity_id: user.id,
+          ip_address: auditInfo.ip || null,
+          user_agent: auditInfo.user_agent || null,
+        },
+      }).catch(() => null);
 
       const currentAttemptsVal = await redis.get(lockoutKey);
       const currentAttempts = currentAttemptsVal ? parseInt(currentAttemptsVal, 10) : 0;
@@ -512,20 +529,37 @@ async function forgotPassword(phone) {
   const redis = getRedisClient();
 
   try {
+    // Honest not-configured answer, identical whether or not the phone is
+    // registered (no account enumeration): without an SMS provider no OTP
+    // can be delivered, so do not pretend one was sent.
+    if (!smsService.isSmsConfigured() && process.env.NODE_ENV === 'production') {
+      return {
+        message: 'OTP delivery is not configured on this server. Contact support to reset your password.',
+        delivery: 'not_configured',
+      };
+    }
+
     const user = await prisma.user.findFirst({
       where: { phone, is_deleted: false },
     });
 
     if (!user) {
-      return { message: 'If this phone is registered, you will receive an OTP shortly' };
+      return { message: 'If this phone is registered, you will receive an OTP shortly', delivery: 'sms' };
     }
 
     const otp = String(crypto.randomInt(100000, 1000000));
-    await redis.setex(`${appConfig.redisKeys.otpPrefix}${phone}`, 300, otp);
+    // Store only the hash — a Redis leak must not hand out live OTPs.
+    await redis.setex(`${appConfig.redisKeys.otpPrefix}${phone}`, 300, hashSecret(`${phone}:${otp}`));
 
-    logger.info('OTP generated for password reset', { phone, otp: process.env.NODE_ENV === 'development' ? otp : '******' });
+    const sms = await smsService.sendOtpSms(phone, otp);
+    if (!sms.sent && process.env.NODE_ENV === 'production') {
+      logger.error('Password-reset OTP could not be delivered', { reason: sms.reason });
+    }
+    logger.info('OTP generated for password reset', { phone, delivered: sms.sent });
 
-    return { message: 'If this phone is registered, you will receive an OTP shortly' };
+    const response = { message: 'If this phone is registered, you will receive an OTP shortly', delivery: 'sms' };
+    if (process.env.NODE_ENV !== 'production') response.dev_otp = otp;
+    return response;
   } catch (error) {
     logger.error('Forgot password failed', { error: error.message, phone });
     throw error;
@@ -608,14 +642,14 @@ async function verifyOTP(phone, otp) {
   try {
     await assertOtpNotLocked(redis, phone);
 
-    const storedOtp = await redis.get(`${appConfig.redisKeys.otpPrefix}${phone}`);
+    const storedOtpHash = await redis.get(`${appConfig.redisKeys.otpPrefix}${phone}`);
 
-    if (!storedOtp) {
+    if (!storedOtpHash) {
       await recordFailedOtpAttempt(redis, phone);
       throw new BadRequestError('OTP expired or not found. Please request a new one.');
     }
 
-    if (storedOtp !== otp) {
+    if (storedOtpHash !== hashSecret(`${phone}:${otp}`)) {
       await recordFailedOtpAttempt(redis, phone);
       throw new BadRequestError('Invalid OTP');
     }
@@ -643,9 +677,9 @@ async function resetPassword(phone, otp, newPassword) {
   try {
     await assertOtpNotLocked(redis, phone);
 
-    const storedOtp = await redis.get(`${appConfig.redisKeys.otpPrefix}${phone}`);
+    const storedOtpHash = await redis.get(`${appConfig.redisKeys.otpPrefix}${phone}`);
 
-    if (!storedOtp || storedOtp !== otp) {
+    if (!storedOtpHash || storedOtpHash !== hashSecret(`${phone}:${otp}`)) {
       await recordFailedOtpAttempt(redis, phone);
       throw new BadRequestError('Invalid or expired OTP');
     }
@@ -676,6 +710,11 @@ async function resetPassword(phone, otp, newPassword) {
         entity_id: user.id,
       },
     });
+
+    // A reset must kill every existing session (T-P1-6) — whoever held the
+    // old password/token loses access immediately.
+    await sessionService.revokeAllSessions(user.id, { reason: 'password_reset_otp' })
+      .catch((err) => logger.warn('Session revoke after OTP reset failed', { error: err.message }));
 
     return { message: 'Password reset successfully' };
   } catch (error) {
@@ -731,22 +770,33 @@ async function initiateEmailReset(email) {
   const prisma = getDbClient();
 
   try {
+    // Honest not-configured answer before any user lookup (no enumeration,
+    // never fake-sent): without SMTP/SendGrid the link cannot be delivered.
+    if (!mailService.isEmailConfigured()) {
+      return {
+        message: 'Password reset email is not configured on this server. Contact support to reset your password.',
+        delivery: 'not_configured',
+      };
+    }
+
     const user = await prisma.user.findFirst({
       where: { email, is_deleted: false },
     });
 
     if (!user) {
       // For security, do not disclose if user exists
-      return { message: 'If this email is registered, you will receive a reset link shortly' };
+      return { message: 'If this email is registered, you will receive a reset link shortly', delivery: 'email' };
     }
 
     const token = crypto.randomBytes(32).toString('hex');
     const expires = new Date(Date.now() + 3600000); // 1 hour from now
 
+    // Store only the SHA-256 hash (T-P1-6): a DB leak must not yield usable
+    // reset links. The plaintext token exists only in the emailed link.
     await prisma.user.update({
       where: { id: user.id },
       data: {
-        reset_password_token: token,
+        reset_password_token: hashSecret(token),
         reset_password_expires: expires,
       },
     });
@@ -761,7 +811,7 @@ async function initiateEmailReset(email) {
 
     const mailResult = await mailService.sendPasswordResetEmail(email, resetLink, branding.platform_name);
 
-    const response = { message: 'If this email is registered, you will receive a reset link shortly' };
+    const response = { message: 'If this email is registered, you will receive a reset link shortly', delivery: 'email' };
 
     // Dev-only: expose Ethereal preview URL & raw link so testing doesn't require a real inbox
     if (process.env.NODE_ENV !== 'production') {
@@ -789,7 +839,7 @@ async function resetPasswordByToken(token, newPassword) {
   try {
     const user = await prisma.user.findFirst({
       where: {
-        reset_password_token: token,
+        reset_password_token: hashSecret(token),
         reset_password_expires: { gt: new Date() },
         is_deleted: false,
       },
@@ -821,6 +871,10 @@ async function resetPasswordByToken(token, newPassword) {
       },
     });
 
+    // Single-use (token nulled above) + kill every existing session (T-P1-6).
+    await sessionService.revokeAllSessions(user.id, { reason: 'password_reset_email' })
+      .catch((err) => logger.warn('Session revoke after email reset failed', { error: err.message }));
+
     return { message: 'Password reset successfully. You can now login with your new password.' };
   } catch (error) {
     if (error instanceof BadRequestError) throw error;
@@ -837,7 +891,7 @@ async function resetPasswordByToken(token, newPassword) {
  * @param {string} newPassword
  * @returns {Promise<{message:string}>}
  */
-async function changeOwnPassword(userId, currentPassword, newPassword) {
+async function changeOwnPassword(userId, currentPassword, newPassword, currentSid = null) {
   const prisma = getDbClient();
   const user = await prisma.user.findFirst({ where: { id: userId, is_deleted: false } });
   if (!user) throw new BadRequestError('Account not found');
@@ -858,8 +912,13 @@ async function changeOwnPassword(userId, currentPassword, newPassword) {
     data: { user_id: user.id, action: 'PASSWORD_CHANGED', entity_type: 'user', entity_id: user.id },
   }).catch(() => null);
 
+  // Sign out every OTHER device; the current session stays alive.
+  await sessionService.revokeAllSessions(user.id, {
+    exceptSid: currentSid, reason: 'password_changed',
+  }).catch((err) => logger.warn('Session revoke after password change failed', { error: err.message }));
+
   logger.info('User changed their own password', { userId: user.id });
-  return { message: 'Password changed successfully' };
+  return { message: 'Password changed successfully. Other devices have been signed out.' };
 }
 
 module.exports = {

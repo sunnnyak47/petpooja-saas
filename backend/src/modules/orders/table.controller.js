@@ -107,6 +107,38 @@ async function deleteTableArea(req, res, next) {
   } catch (error) { next(error); }
 }
 
+/** PATCH /api/orders/tables/:id/covers */
+async function updateCovers(req, res, next) {
+  try {
+    const table = await tableService.updateCovers(req.params.id, req.body.covers, req.user);
+    sendSuccess(res, table, 'Covers updated');
+  } catch (error) { next(error); }
+}
+
+/** PATCH /api/orders/tables/:id/waiter */
+async function assignWaiter(req, res, next) {
+  try {
+    const table = await tableService.assignWaiter(req.params.id, req.body.waiter_id, req.user);
+    sendSuccess(res, table, 'Waiter assigned');
+  } catch (error) { next(error); }
+}
+
+/** POST /api/orders/tables/:id/merge */
+async function mergeTables(req, res, next) {
+  try {
+    const result = await tableService.mergeTables(req.params.id, req.body.target_table_id, req.user);
+    sendSuccess(res, result, 'Tables merged');
+  } catch (error) { next(error); }
+}
+
+/** POST /api/orders/tables/:id/unmerge */
+async function unmergeTable(req, res, next) {
+  try {
+    const table = await tableService.unmergeTable(req.params.id, req.user);
+    sendSuccess(res, table, 'Table unmerged');
+  } catch (error) { next(error); }
+}
+
 module.exports = {
   listTables,
   createTable,
@@ -120,4 +152,8 @@ module.exports = {
   updateTableArea,
   deleteTableArea,
   autoFreeAction,
+  updateCovers,
+  assignWaiter,
+  mergeTables,
+  unmergeTable,
 };

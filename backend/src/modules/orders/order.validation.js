@@ -24,6 +24,11 @@ const createOrderSchema = Joi.object({
     otherwise: Joi.number().min(0).default(0),
   }),
   discount_reason: Joi.string().max(200).allow('', null),
+  // Coupon amount is derived server-side from the Discount row; manager_pin
+  // authorises a manual discount above the caller's role cap.
+  coupon_code: Joi.string().max(50).allow('', null),
+  manager_pin: Joi.string().max(10).allow('', null),
+  covers: Joi.number().integer().min(0).max(200),
   notes: Joi.string().max(500).allow('', null),
   items: Joi.array().items(Joi.object({
     menu_item_id: Joi.string().uuid().required(),
@@ -32,7 +37,7 @@ const createOrderSchema = Joi.object({
     notes: Joi.string().max(200).allow('', null),
     addons: Joi.array().items(Joi.object({
       addon_id: Joi.string().uuid().required(),
-      quantity: Joi.number().integer().min(1).default(1),
+      quantity: Joi.number().integer().min(1).max(20).default(1),
     })).default([]),
   })).min(1).required(),
 });
@@ -45,7 +50,7 @@ const addItemsSchema = Joi.object({
     notes: Joi.string().max(200).allow('', null),
     addons: Joi.array().items(Joi.object({
       addon_id: Joi.string().uuid().required(),
-      quantity: Joi.number().integer().min(1).default(1),
+      quantity: Joi.number().integer().min(1).max(20).default(1),
     })).default([]),
   })).min(1).required(),
 });
@@ -62,6 +67,7 @@ const applyDiscountSchema = Joi.object({
   }),
   discount_reason: Joi.string().max(200).allow('', null),
   coupon_code: Joi.string().max(50).allow('', null),
+  manager_pin: Joi.string().max(10).allow('', null),
 });
 
 const updateNotesSchema = Joi.object({
@@ -94,6 +100,7 @@ const processPaymentSchema = Joi.object({
   razorpay_order_id: Joi.string().max(100).allow('', null),
   customer_phone: phoneOptional,
   loyalty_points_redeem: Joi.number().integer().min(0).default(0),
+  idempotency_key: Joi.string().max(100).allow('', null),
   splits: Joi.array().items(Joi.object({
     method: Joi.string().required(),
     amount: Joi.number().precision(2).min(0).required(),
@@ -122,10 +129,15 @@ const voidOrderSchema = Joi.object({
 });
 
 const refundOrderSchema = Joi.object({
-  manager_pin: Joi.string().required(),
+  // Manager/owner callers need no PIN; cashiers must supply one (service-enforced).
+  manager_pin: Joi.string().max(10).allow('', null),
   reason: Joi.string().min(3).max(500).required(),
-  refund_amount: Joi.number().precision(2).min(0).required(),
-});
+  refund_amount: Joi.number().precision(2).greater(0),
+  amount: Joi.number().precision(2).greater(0),
+  method: Joi.string().valid('original', 'cash', 'upi', 'card', 'card_pine_labs', 'eftpos', 'paytm', 'razorpay', 'gateway'),
+  payment_id: Joi.string().uuid().allow(null),
+  idempotency_key: Joi.string().max(100).allow('', null),
+}).or('refund_amount', 'amount');
 
 const cancelOrderSchema = Joi.object({
   reason: Joi.string().min(3).max(500).required(),
@@ -271,6 +283,7 @@ const tenderSchema = Joi.object({
   razorpay_payment_id: Joi.string().max(100).allow('', null),
   razorpay_order_id: Joi.string().max(100).allow('', null),
   loyalty_points_redeem: Joi.number().integer().min(0).default(0),
+  idempotency_key: Joi.string().max(100).allow('', null),
   splits: Joi.array().items(Joi.object({
     method: Joi.string().required(),
     amount: Joi.number().precision(2).min(0).required(),
@@ -278,10 +291,33 @@ const tenderSchema = Joi.object({
   })),
 });
 
+const splitGroupsSchema = Joi.array().items(Joi.object({
+  label: Joi.string().max(50).allow('', null),
+  items: Joi.array().items(Joi.object({
+    order_item_id: Joi.string().uuid().required(),
+    quantity: Joi.number().integer().min(1).required(),
+  })).min(1).required(),
+})).min(2);
+
 const splitPreviewSchema = Joi.object({
-  mode: Joi.string().valid('equal', 'amount').default('equal'),
+  mode: Joi.string().valid('equal', 'amount', 'items').default('equal'),
   count: Joi.number().integer().min(2).max(50).when('mode', { is: 'equal', then: Joi.required() }),
   amounts: Joi.array().items(Joi.number().precision(2).min(0)).min(2).when('mode', { is: 'amount', then: Joi.required() }),
+  groups: splitGroupsSchema.when('mode', { is: 'items', then: Joi.required() }),
+});
+
+const splitExecuteSchema = Joi.object({
+  mode: Joi.string().valid('equal', 'amount', 'items').default('equal'),
+  count: Joi.number().integer().min(2).max(50).when('mode', { is: 'equal', then: Joi.required() }),
+  amounts: Joi.array().items(Joi.number().precision(2).min(0)).min(2).when('mode', { is: 'amount', then: Joi.required() }),
+  groups: splitGroupsSchema.when('mode', { is: 'items', then: Joi.required() }),
+  tenders: Joi.array().items(Joi.object({
+    method: Joi.string().valid('cash', 'card', 'card_pine_labs', 'eftpos', 'upi', 'upi_razorpay', 'paytm').required(),
+    transaction_id: Joi.string().max(100).allow('', null),
+    razorpay_payment_id: Joi.string().max(100).allow('', null),
+    razorpay_order_id: Joi.string().max(100).allow('', null),
+  })).min(2).required(),
+  idempotency_key: Joi.string().max(100).allow('', null),
 });
 
 module.exports = {
@@ -289,6 +325,7 @@ module.exports = {
   addItemsSchema,
   tenderSchema,
   splitPreviewSchema,
+  splitExecuteSchema,
   applyDiscountSchema,
   updateNotesSchema,
   addTipSchema,

@@ -3,7 +3,7 @@ const rateLimit = require('express-rate-limit');
 const router = express.Router();
 const { getDbClient } = require('../../config/database');
 const { authenticate } = require('../../middleware/auth.middleware');
-const { hasPermission } = require('../../middleware/rbac.middleware');
+const { hasPermission, enforceOutletScope } = require('../../middleware/rbac.middleware');
 const { validate } = require('../../middleware/validate.middleware');
 const {
   createReservationSchema, updateReservationSchema, publicReservationSchema,
@@ -48,7 +48,7 @@ router.post('/public', publicReservationLimiter, validate(publicReservationSchem
 /* ==================================================================
    AUTHENTICATED ROUTES (owner/staff) below this line.
    ================================================================== */
-router.use(authenticate);
+router.use(authenticate, enforceOutletScope);
 
 /** GET /api/reservations */
 router.get('/', hasPermission('MANAGE_POS'), async (req, res, next) => {

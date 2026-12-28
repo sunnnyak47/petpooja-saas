@@ -9,7 +9,7 @@ const orderController = require('./order.controller');
 const { authenticate } = require('../../middleware/auth.middleware');
 const { hasPermission, enforceOutletScope, checkLicense } = require('../../middleware/rbac.middleware');
 const { validate } = require('../../middleware/validate.middleware');
-const { createOrderSchema, addItemsSchema, processPaymentSchema, voidOrderSchema, cancelOrderSchema, refundOrderSchema, generateKOTSchema, updateOrderStatusSchema, generateBillSchema, transferTableSchema, mergeOrderSchema, syncOfflineOrdersSchema, applyDiscountSchema, updateNotesSchema, assignStaffSchema, assignCustomerSchema, voidItemSchema, addTipSchema, tenderSchema, splitPreviewSchema } = require('./order.validation');
+const { createOrderSchema, addItemsSchema, processPaymentSchema, voidOrderSchema, cancelOrderSchema, refundOrderSchema, generateKOTSchema, updateOrderStatusSchema, generateBillSchema, transferTableSchema, mergeOrderSchema, syncOfflineOrdersSchema, applyDiscountSchema, updateNotesSchema, assignStaffSchema, assignCustomerSchema, voidItemSchema, addTipSchema, tenderSchema, splitPreviewSchema, splitExecuteSchema } = require('./order.validation');
 const { auditLog } = require('../../middleware/audit.middleware');
 const { sendSuccess, sendError } = require('../../utils/response');
 const taxService = require('./tax.service');
@@ -51,12 +51,12 @@ async function assertOrderOwnership(req, res, next) {
   }
 }
 
-router.post('/', authenticate, checkLicense, hasPermission('CREATE_ORDER'), validate(createOrderSchema), auditLog('order'), orderController.createOrder);
-router.post('/punch-kot', authenticate, checkLicense, hasPermission('CREATE_ORDER'), validate(createOrderSchema), auditLog('order'), orderController.punchKOT);
+router.post('/', authenticate, enforceOutletScope, checkLicense, hasPermission('CREATE_ORDER'), validate(createOrderSchema), auditLog('order'), orderController.createOrder);
+router.post('/punch-kot', authenticate, enforceOutletScope, checkLicense, hasPermission('CREATE_ORDER'), validate(createOrderSchema), auditLog('order'), orderController.punchKOT);
 router.get('/', authenticate, checkLicense, enforceOutletScope, hasPermission('VIEW_ORDERS'), orderController.listOrders);
 
 /** GET /api/orders/tax-preview — preview tax breakdown for a set of items */
-router.get('/tax-preview', authenticate, async (req, res, next) => {
+router.get('/tax-preview', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     // Accept items + config from query string (JSON) or request body
     let items, country_code, state, customer_state;
@@ -100,28 +100,29 @@ router.get('/tax-preview', authenticate, async (req, res, next) => {
 });
 
 router.get('/:id', authenticate, enforceOutletScope, hasPermission('VIEW_ORDERS'), assertOrderOwnership, orderController.getOrder);
-router.post('/:id/items', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(addItemsSchema), auditLog('order'), orderController.addItems);
-router.post('/:id/kot', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(generateKOTSchema), auditLog('order'), orderController.generateKOT);
-router.patch('/:id/status', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(updateOrderStatusSchema), auditLog('order'), orderController.updateStatus);
-router.post('/:id/payment', authenticate, checkLicense, hasPermission('MANAGE_PAYMENTS'), assertOrderOwnership, validate(processPaymentSchema), auditLog('payment'), orderController.processPayment);
+router.post('/:id/items', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(addItemsSchema), auditLog('order'), orderController.addItems);
+router.post('/:id/kot', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(generateKOTSchema), auditLog('order'), orderController.generateKOT);
+router.patch('/:id/status', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(updateOrderStatusSchema), auditLog('order'), orderController.updateStatus);
+router.post('/:id/payment', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_PAYMENTS'), assertOrderOwnership, validate(processPaymentSchema), auditLog('payment'), orderController.processPayment);
 // Split bill & multi-tender
-router.get('/:id/bill-summary', authenticate, assertOrderOwnership, orderController.getBillSummary);
-router.post('/:id/split-preview', authenticate, assertOrderOwnership, validate(splitPreviewSchema), orderController.splitPreview);
-router.post('/:id/tender', authenticate, checkLicense, hasPermission('MANAGE_PAYMENTS'), assertOrderOwnership, validate(tenderSchema), auditLog('payment'), orderController.recordTender);
-router.post('/:id/bill', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(generateBillSchema), auditLog('order'), orderController.generateBill);
-router.post('/:id/cancel', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(cancelOrderSchema), auditLog('order'), orderController.cancelOrder);
-router.post('/:id/void', authenticate, checkLicense, hasPermission('VOID_ORDER'), validate(voidOrderSchema), auditLog('order'), orderController.voidOrder);
-router.post('/:id/refund', authenticate, checkLicense, hasPermission('MANAGE_PAYMENTS'), validate(refundOrderSchema), auditLog('payment'), orderController.refundOrder);
-router.post('/:id/transfer-table', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(transferTableSchema), auditLog('order'), orderController.transferTable);
-router.post('/:id/merge', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(mergeOrderSchema), auditLog('order'), orderController.mergeOrder);
-router.post('/:id/ebill', authenticate, assertOrderOwnership, orderController.sendEBill);
-router.post('/sync', authenticate, checkLicense, hasPermission('CREATE_ORDER'), validate(syncOfflineOrdersSchema), auditLog('order'), orderController.syncOfflineOrders);
+router.get('/:id/bill-summary', authenticate, enforceOutletScope, assertOrderOwnership, orderController.getBillSummary);
+router.post('/:id/split-preview', authenticate, enforceOutletScope, assertOrderOwnership, validate(splitPreviewSchema), orderController.splitPreview);
+router.post('/:id/split', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_PAYMENTS'), assertOrderOwnership, validate(splitExecuteSchema), auditLog('payment'), orderController.executeSplit);
+router.post('/:id/tender', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_PAYMENTS'), assertOrderOwnership, validate(tenderSchema), auditLog('payment'), orderController.recordTender);
+router.post('/:id/bill', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(generateBillSchema), auditLog('order'), orderController.generateBill);
+router.post('/:id/cancel', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(cancelOrderSchema), auditLog('order'), orderController.cancelOrder);
+router.post('/:id/void', authenticate, enforceOutletScope, checkLicense, hasPermission('VOID_ORDER'), validate(voidOrderSchema), auditLog('order'), orderController.voidOrder);
+router.post('/:id/refund', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_PAYMENTS'), assertOrderOwnership, validate(refundOrderSchema), auditLog('payment'), orderController.refundOrder);
+router.post('/:id/transfer-table', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(transferTableSchema), auditLog('order'), orderController.transferTable);
+router.post('/:id/merge', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(mergeOrderSchema), auditLog('order'), orderController.mergeOrder);
+router.post('/:id/ebill', authenticate, enforceOutletScope, assertOrderOwnership, orderController.sendEBill);
+router.post('/sync', authenticate, enforceOutletScope, checkLicense, hasPermission('CREATE_ORDER'), validate(syncOfflineOrdersSchema), auditLog('order'), orderController.syncOfflineOrders);
 
-router.post('/:id/apply-discount', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(applyDiscountSchema), auditLog('order'), orderController.applyDiscount);
-router.post('/:id/tip', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(addTipSchema), auditLog('order'), orderController.addTip);
-router.patch('/:id/notes', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(updateNotesSchema), orderController.updateNotes);
-router.patch('/:id/assign-staff', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(assignStaffSchema), auditLog('order'), orderController.assignStaff);
-router.patch('/:id/assign-customer', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(assignCustomerSchema), auditLog('order'), orderController.assignCustomer);
-router.post('/:id/void-item', authenticate, checkLicense, hasPermission('VOID_ORDER'), assertOrderOwnership, validate(voidItemSchema), auditLog('order'), orderController.voidItem);
+router.post('/:id/apply-discount', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(applyDiscountSchema), auditLog('order'), orderController.applyDiscount);
+router.post('/:id/tip', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(addTipSchema), auditLog('order'), orderController.addTip);
+router.patch('/:id/notes', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(updateNotesSchema), orderController.updateNotes);
+router.patch('/:id/assign-staff', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(assignStaffSchema), auditLog('order'), orderController.assignStaff);
+router.patch('/:id/assign-customer', authenticate, enforceOutletScope, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(assignCustomerSchema), auditLog('order'), orderController.assignCustomer);
+router.post('/:id/void-item', authenticate, enforceOutletScope, checkLicense, hasPermission('VOID_ORDER'), assertOrderOwnership, validate(voidItemSchema), auditLog('order'), orderController.voidItem);
 
 module.exports = router;

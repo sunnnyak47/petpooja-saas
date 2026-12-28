@@ -384,6 +384,38 @@ export default function EODReportPage() {
     onError: (e) => toast.error(e.message || 'Lock failed'),
   });
 
+  /* ── Reopen mutation (owner/manager + reason; server enforces + audits) ── */
+  const reopenMutation = useMutation({
+    mutationFn: (reason) => api.post('/reports/eod/reopen', {
+      outlet_id: outletId, report_id: savedReport?.id, reason,
+    }),
+    onSuccess: () => {
+      toast.success('Day reopened — remember to re-lock after corrections');
+      qc.invalidateQueries({ queryKey: ['eod-report', outletId, selectedDate] });
+      qc.invalidateQueries({ queryKey: ['eod-snapshot', outletId, selectedDate] });
+      qc.invalidateQueries({ queryKey: ['eod-history', outletId] });
+      qc.invalidateQueries({ queryKey: ['eod-reconcile', outletId, selectedDate] });
+    },
+    onError: (e) => toast.error(e.response?.data?.message || e.message || 'Reopen failed'),
+  });
+
+  function handleReopen() {
+    const reason = window.prompt('Reason for reopening this locked day (recorded in audit log):');
+    if (!reason || reason.trim().length < 3) {
+      if (reason !== null) toast.error('A reason is required to reopen');
+      return;
+    }
+    reopenMutation.mutate(reason.trim());
+  }
+
+  /* ── Reconciliation checks ── */
+  const { data: reconcile } = useQuery({
+    queryKey: ['eod-reconcile', outletId, selectedDate],
+    queryFn: () => api.get(`/reports/eod/reconcile?outlet_id=${outletId}&date=${selectedDate}`)
+      .then(r => r.data?.data || r.data),
+    enabled: !!outletId,
+  });
+
   /* ── Derived values ── */
   const cashActual   = useMemo(() => computeCashActual(denomCounts), [denomCounts]);
   const openingFloat = Number(openingCash) || 0;
@@ -513,7 +545,27 @@ export default function EODReportPage() {
           {isLocked && (
             <div className="flex items-center gap-3 p-4 rounded-xl bg-green-50 border border-green-200 text-green-800">
               <Shield size={20}/> <strong>This report is locked and finalised.</strong>
-              <span className="text-sm">Closed by {savedReport?.closer?.full_name || 'staff'} at {savedReport?.closed_at ? new Date(savedReport.closed_at).toLocaleString() : '—'}</span>
+              <span className="text-sm">Closed by {savedReport?.closer?.full_name || 'staff'} at {savedReport?.closed_at ? new Date(savedReport.closed_at).toLocaleString() : '—'}. Further billing/edits for this day are blocked.</span>
+              <button onClick={handleReopen} disabled={reopenMutation.isPending}
+                className="ml-auto btn-secondary text-sm disabled:opacity-60">
+                {reopenMutation.isPending ? 'Reopening…' : 'Reopen day'}
+              </button>
+            </div>
+          )}
+
+          {reconcile && !reconcile.reconciled && (
+            <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800">
+              <strong className="flex items-center gap-2"><AlertTriangle size={18}/> Reconciliation mismatches</strong>
+              <ul className="text-sm mt-2 space-y-1">
+                {reconcile.mismatches.map(m => (
+                  <li key={m.code}>{m.message}: expected {fmt(m.expected)}, actual {fmt(m.actual)} (difference {fmt(m.difference)})</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {reconcile?.reconciled && (
+            <div className="flex items-center gap-2 p-3 rounded-xl bg-green-50 border border-green-200 text-green-800 text-sm">
+              <CheckCircle2 size={16}/> Day reconciles: payments, refunds, due, discounts and tax match order totals.
             </div>
           )}
 
@@ -540,6 +592,7 @@ export default function EODReportPage() {
                     <StatRow label="Total Discounts"value={`-${fmt(snap?.total_discount)}`}/>
                     <StatRow label="Voids"          value={`${snap?.void_count ?? 0} orders · -${fmt(snap?.void_amount)}`}/>
                     <StatRow label="Refunds"        value={`${snap?.refund_count ?? 0} · -${fmt(snap?.refund_amount)}`}/>
+                    <StatRow label="Due (receivable)" value={fmt(snap?.due_system)}/>
                   </>
                 )}
               </div>

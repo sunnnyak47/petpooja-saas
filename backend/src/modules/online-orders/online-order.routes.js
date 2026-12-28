@@ -10,6 +10,7 @@ const { validate } = require('../../middleware/validate.middleware');
 const { placePublicOrderSchema, acceptOrderSchema, rejectOrderSchema, guestPayVerifySchema, whatsappBillSchema } = require('./online-order.validation');
 
 const { authenticate, hasRole } = require('../../middleware/auth.middleware');
+const { enforceOutletScope } = require('../../middleware/rbac.middleware');
 const rateLimit = require('express-rate-limit');
 const publicOrderLimiter = rateLimit({ windowMs: 60000, max: 20, message: { success: false, message: 'Too many order attempts, please try again later' } });
 // Guest status is polled by the customer page; pay attempts are tighter.
@@ -40,12 +41,12 @@ router.post('/guest/:token/pay/verify', guestPayLimiter, validate(guestPayVerify
  */
 
 // PUT /api/online-orders/:id/accept
-router.put('/:id/accept', authenticate, hasRole('owner', 'manager', 'cashier'), validate(acceptOrderSchema), onlineOrderController.acceptOrder);
+router.put('/:id/accept', authenticate, enforceOutletScope, hasRole('owner', 'manager', 'cashier'), validate(acceptOrderSchema), onlineOrderController.acceptOrder);
 
 // POST /api/online-orders/:id/whatsapp-bill — staff; Meta API or wa.me fallback
-router.post('/:id/whatsapp-bill', authenticate, hasRole('owner', 'manager', 'cashier'), validate(whatsappBillSchema), onlineOrderController.sendWhatsAppBill);
+router.post('/:id/whatsapp-bill', authenticate, enforceOutletScope, hasRole('owner', 'manager', 'cashier'), validate(whatsappBillSchema), onlineOrderController.sendWhatsAppBill);
 
 // PUT /api/online-orders/:id/reject
-router.put('/:id/reject', authenticate, hasRole('owner', 'manager', 'cashier'), validate(rejectOrderSchema), onlineOrderController.rejectOrder);
+router.put('/:id/reject', authenticate, enforceOutletScope, hasRole('owner', 'manager', 'cashier'), validate(rejectOrderSchema), onlineOrderController.rejectOrder);
 
 module.exports = router;

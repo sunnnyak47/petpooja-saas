@@ -232,6 +232,12 @@ model SubscriptionInvoice {
   tax_amount          Decimal                   @default(0) @db.Decimal(12, 2)
   total               Decimal                   @default(0) @db.Decimal(12, 2)
   status              String                    @default("draft") @db.VarChar(20)
+  // Additive (Batch 2A): 'usage' = monthly metered rollup, 'upgrade' =
+  // trial->paid plan purchase. Migration: ADD COLUMN invoice_kind
+  // VARCHAR(20) NOT NULL DEFAULT 'usage'; replace unique
+  // (head_office_id, billing_period) with (head_office_id, billing_period,
+  // invoice_kind). Boot ensure in app.js applies both idempotently.
+  invoice_kind        String                    @default("usage") @db.VarChar(20)
   issued_at           DateTime?                 @db.Timestamptz(6)
   due_at              DateTime?                 @db.Timestamptz(6)
   paid_at             DateTime?                 @db.Timestamptz(6)
@@ -248,7 +254,7 @@ model SubscriptionInvoice {
   lines               SubscriptionInvoiceLine[]
   usage_events        BillingUsageEvent[]
 
-  @@unique([head_office_id, billing_period])
+  @@unique([head_office_id, billing_period, invoice_kind])
   @@index([status])
   @@index([head_office_id])
   @@map("subscription_invoices")
@@ -338,6 +344,7 @@ model Outlet {
   head_office            HeadOffice?            @relation(fields: [head_office_id], references: [id])
   payment_methods_config PaymentMethod[]
   payments               Payment[]
+  refunds                Refund[]
   terminal_transactions  TerminalTransaction[]
   pricing_rules          PricingRule[]
   purchase_orders        PurchaseOrder[]
@@ -361,6 +368,8 @@ model Outlet {
   analytics_cache        AnalyticsCache[]
   item_presets           ItemPreset[]
   whatsapp_send_logs     WhatsAppSendLog[]
+  inventory_deductions   InventoryDeduction[]
+  analytics_events       AnalyticsEvent[]
   xero_connections       XeroConnection[]
   expenses               Expense[]
   chart_accounts         ChartAccount[]
@@ -959,6 +968,10 @@ model Table {
   area_id          String?            @db.Uuid
   table_number     String             @db.VarChar(20)
   seating_capacity Int                @default(4)
+  covers           Int                @default(0)
+  waiter_id        String?            @db.Uuid
+  merged_into_table_id String?        @db.Uuid
+  merged_table_ids Json               @default("[]")
   status           String             @default("available") @db.VarChar(20)
   current_order_id String?            @db.Uuid
   auto_free_at     DateTime?          @db.Timestamptz(6)
@@ -999,6 +1012,10 @@ model Order {
   discount_amount     Decimal              @default(0) @db.Decimal(10, 2)
   discount_reason     String?
   coupon_code         String?              @db.VarChar(50)
+  discount_id         String?              @db.Uuid
+  covers              Int                  @default(0)
+  refunded_amount     Decimal              @default(0) @db.Decimal(12, 2)
+  split_parent_id     String?              @db.Uuid
   loyalty_points_used Int                  @default(0)
   loyalty_discount    Decimal              @default(0) @db.Decimal(10, 2)
   taxable_amount      Decimal              @default(0) @db.Decimal(12, 2)
@@ -1044,7 +1061,9 @@ model Order {
   table               Table?               @relation(fields: [table_id], references: [id])
   voided_user         User?                @relation("voided_orders", fields: [voided_by], references: [id])
   payments            Payment[]
+  refunds             Refund[]
   terminal_transactions TerminalTransaction[]
+  inventory_deductions InventoryDeduction[]
 
   @@index([outlet_id, status])
   @@index([outlet_id, created_at(sort: Desc)])
@@ -1080,6 +1099,7 @@ model OrderItem {
   is_deleted      Boolean          @default(false)
   kot_items       KOTItem[]
   addons          OrderItemAddon[]
+  inventory_deduction InventoryDeduction?
   menu_item       MenuItem         @relation(fields: [menu_item_id], references: [id])
   order           Order            @relation(fields: [order_id], references: [id])
   variant         ItemVariant?     @relation(fields: [variant_id], references: [id])
@@ -1790,16 +1810,19 @@ model Payment {
   refund_id        String?        @db.VarChar(100)
   refund_reason    String?
   processed_by     String?        @db.Uuid
+  idempotency_key  String?        @db.VarChar(100)
   processed_at     DateTime?      @db.Timestamptz(6)
   created_at       DateTime       @default(now()) @db.Timestamptz(6)
   updated_at       DateTime       @default(now()) @updatedAt @db.Timestamptz(6)
   is_deleted       Boolean        @default(false)
   splits           PaymentSplit[]
+  refunds          Refund[]
   terminal_transactions TerminalTransaction[]
   order            Order          @relation(fields: [order_id], references: [id])
   outlet           Outlet         @relation(fields: [outlet_id], references: [id])
   processed_user   User?          @relation(fields: [processed_by], references: [id])
 
+  @@unique([outlet_id, idempotency_key])
   @@index([outlet_id, created_at(sort: Desc)])
   @@index([order_id])
   @@map("payments")
@@ -1881,6 +1904,36 @@ model PaymentSplit {
   payment        Payment  @relation(fields: [payment_id], references: [id])
 
   @@map("payment_splits")
+}
+
+
+/// Batch 2 (money): one row per refund event against an order/payment.
+/// Amount is positive; the negative Payment row (status 'refunded') remains
+/// the ledger-facing record. idempotency_key is client-supplied per attempt.
+model Refund {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outlet_id         String   @db.Uuid
+  order_id          String   @db.Uuid
+  payment_id        String?  @db.Uuid
+  amount            Decimal  @db.Decimal(12, 2)
+  method            String   @db.VarChar(30)
+  status            String   @default("processed") @db.VarChar(20)
+  gateway_refund_id String?  @db.VarChar(100)
+  reason            String?
+  idempotency_key   String?  @db.VarChar(100)
+  processed_by      String?  @db.Uuid
+  authorized_by     String?  @db.Uuid
+  created_at        DateTime @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime @default(now()) @updatedAt @db.Timestamptz(6)
+  is_deleted        Boolean  @default(false)
+  order             Order    @relation(fields: [order_id], references: [id])
+  outlet            Outlet   @relation(fields: [outlet_id], references: [id])
+  payment           Payment? @relation(fields: [payment_id], references: [id])
+
+  @@unique([outlet_id, idempotency_key])
+  @@index([outlet_id, created_at(sort: Desc)])
+  @@index([order_id])
+  @@map("refunds")
 }
 
 model TaxConfig {
@@ -1965,7 +2018,7 @@ model EODReport {
   id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   outlet_id   String   @db.Uuid
   report_date DateTime @db.Date
-  status      String   @default("draft") @db.VarChar(20) // draft | locked
+  status      String   @default("draft") @db.VarChar(20) // draft | locked | reopened
 
   // System-calculated from orders
   total_orders   Int     @default(0)
@@ -2006,9 +2059,17 @@ model EODReport {
   discrepancy_reason String?
   notes              String?
 
+  // Due/credit tenders recorded that day (receivable, not collected)
+  due_system Decimal @default(0) @db.Decimal(12, 2)
+
   // Audit
   closed_by  String?   @db.Uuid
   closed_at  DateTime? @db.Timestamptz(6)
+  // Reopen audit (owner/manager + reason; full history in audit_log)
+  reopened_by   String?   @db.Uuid
+  reopened_at   DateTime? @db.Timestamptz(6)
+  reopen_reason String?
+  reopen_count  Int       @default(0)
   created_at DateTime  @default(now()) @db.Timestamptz(6)
   updated_at DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
 
@@ -2154,7 +2215,9 @@ model DiscountUsage {
   updated_at  DateTime @default(now()) @updatedAt @db.Timestamptz(6)
   discount    Discount @relation(fields: [discount_id], references: [id])
 
+  @@unique([discount_id, order_id])
   @@index([discount_id])
+  @@index([discount_id, customer_id])
   @@map("discount_usages")
 }
 
@@ -2983,4 +3046,53 @@ model Document {
   @@index([outlet_id])
   @@index([head_office_id])
   @@map("document")
+}
+
+// ── Batch 2C additive models ─────────────────────────────────────────────
+// Exactly-once recipe deduction claim: one row per order item, created in
+// the same transaction that moves stock. order_item_id UNIQUE is the
+// idempotency key across POS/QR/offline/aggregator/webhook channels.
+model InventoryDeduction {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outlet_id       String    @db.Uuid
+  order_id        String    @db.Uuid
+  order_item_id   String    @unique @db.Uuid
+  channel         String    @default("pos") @db.VarChar(30)
+  status          String    @default("deducted") @db.VarChar(20) // deducted | reversed
+  deducted_at     DateTime  @default(now()) @db.Timestamptz(6)
+  reversed_at     DateTime? @db.Timestamptz(6)
+  reversal_reason String?
+  created_at      DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+  is_deleted      Boolean   @default(false)
+  outlet          Outlet    @relation(fields: [outlet_id], references: [id])
+  order           Order     @relation(fields: [order_id], references: [id])
+  order_item      OrderItem @relation(fields: [order_item_id], references: [id])
+
+  @@index([outlet_id, order_id])
+  @@index([order_id, status])
+  @@map("inventory_deductions")
+}
+
+// Tenant-scoped product analytics events ingested from mobile/web clients
+// (POST /api/analytics/events). outlet/head-office/user are stamped from
+// the caller's token server-side, never trusted from the payload.
+model AnalyticsEvent {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outlet_id        String?   @db.Uuid
+  head_office_id   String?   @db.Uuid
+  user_id          String?   @db.Uuid
+  event_name       String    @db.VarChar(100)
+  properties       Json?
+  session_duration Int?
+  client_timestamp DateTime? @db.Timestamptz(6)
+  created_at       DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+  is_deleted       Boolean   @default(false)
+  outlet           Outlet?   @relation(fields: [outlet_id], references: [id])
+
+  @@index([outlet_id, created_at(sort: Desc)])
+  @@index([head_office_id, created_at(sort: Desc)])
+  @@index([event_name, created_at(sort: Desc)])
+  @@map("analytics_events")
 }

@@ -596,6 +596,150 @@ async function assignTableDuringCleaning(tableId, caller = null) {
   return updated;
 }
 
+/** Sets guest covers on a table and its live order (Batch 2: was device-only in mobile). */
+async function updateCovers(tableId, covers, caller = null) {
+  const prisma = getDbClient();
+  const table = await assertTableAccess(prisma, tableId, caller);
+  const value = Math.max(parseInt(covers, 10) || 0, 0);
+  if (value > 50) throw new BadRequestError('Covers cannot exceed 50');
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.table.update({ where: { id: tableId }, data: { covers: value } });
+    if (table.current_order_id) {
+      await tx.order.update({ where: { id: table.current_order_id }, data: { covers: value } });
+    }
+    await tx.auditLog.create({
+      data: {
+        user_id: caller?.id || null, outlet_id: table.outlet_id,
+        action: 'TABLE_COVERS_UPDATED', entity_type: 'table', entity_id: tableId,
+        new_values: { covers: value, order_id: table.current_order_id },
+      },
+    });
+    return row;
+  });
+  emitTableStatus(table.outlet_id, tableId, updated.status, table.table_number);
+  return updated;
+}
+
+/** Assigns (or clears) the waiter for a table + its live order. */
+async function assignWaiter(tableId, waiterId, caller = null) {
+  const prisma = getDbClient();
+  const table = await assertTableAccess(prisma, tableId, caller);
+  if (waiterId) {
+    const staff = await prisma.staffProfile.findFirst({
+      where: { outlet_id: table.outlet_id, is_deleted: false, OR: [{ user_id: waiterId }, { id: waiterId }] },
+      select: { user_id: true },
+    });
+    if (!staff) throw new NotFoundError('Staff member not found in this outlet');
+    waiterId = staff.user_id;
+  }
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.table.update({
+      where: { id: tableId }, data: { waiter_id: waiterId || null },
+    });
+    if (table.current_order_id && waiterId) {
+      await tx.order.update({
+        where: { id: table.current_order_id }, data: { staff_id: waiterId },
+      });
+    }
+    await tx.auditLog.create({
+      data: {
+        user_id: caller?.id || null, outlet_id: table.outlet_id,
+        action: 'TABLE_WAITER_ASSIGNED', entity_type: 'table', entity_id: tableId,
+        new_values: { waiter_id: waiterId || null, order_id: table.current_order_id },
+      },
+    });
+    return row;
+  });
+  emitTableStatus(table.outlet_id, tableId, updated.status, table.table_number);
+  return updated;
+}
+
+/**
+ * Merges one table into another (Batch 2: mobile merge was local-only and
+ * dangerous). Both tables must share an outlet. When both carry live
+ * orders the source order's items merge into the target order (mergeOrder
+ * guards paid/tendered bills); when the target is free the source order
+ * transfers. Covers add up on the target; the source table is freed and
+ * marked merged_into for the floor view.
+ */
+async function mergeTables(sourceTableId, targetTableId, caller = null) {
+  const prisma = getDbClient();
+  if (sourceTableId === targetTableId) throw new BadRequestError('Cannot merge a table into itself');
+  const source = await assertTableAccess(prisma, sourceTableId, caller);
+  const target = await assertTableAccess(prisma, targetTableId, caller);
+  if (source.outlet_id !== target.outlet_id) throw new NotFoundError('Table not found');
+  if (!source.current_order_id) throw new BadRequestError('Source table has no live order to merge');
+
+  const orderService = require('./order.service');
+  let mergedOrderId = target.current_order_id;
+  if (target.current_order_id) {
+    await orderService.mergeOrder(
+      source.current_order_id, target.current_order_id, caller?.id, source.outlet_id,
+    );
+  } else {
+    await orderService.transferTable(source.current_order_id, targetTableId, caller?.id);
+    mergedOrderId = source.current_order_id;
+  }
+
+  const covers = (Number(source.covers) || 0) + (Number(target.covers) || 0);
+  const mergedIds = Array.isArray(target.merged_table_ids) ? target.merged_table_ids : [];
+  const updatedTarget = await prisma.$transaction(async (tx) => {
+    const row = await tx.table.update({
+      where: { id: targetTableId },
+      data: {
+        covers,
+        merged_table_ids: [...new Set([...mergedIds, sourceTableId])],
+        ...(source.waiter_id && !target.waiter_id ? { waiter_id: source.waiter_id } : {}),
+      },
+    });
+    await tx.table.update({
+      where: { id: sourceTableId },
+      data: {
+        status: 'available', current_order_id: null, covers: 0,
+        merged_into_table_id: targetTableId,
+      },
+    });
+    if (mergedOrderId) {
+      await tx.order.update({ where: { id: mergedOrderId }, data: { covers } });
+    }
+    await tx.auditLog.create({
+      data: {
+        user_id: caller?.id || null, outlet_id: source.outlet_id,
+        action: 'TABLES_MERGED', entity_type: 'table', entity_id: targetTableId,
+        new_values: { source_table_id: sourceTableId, order_id: mergedOrderId, covers },
+      },
+    });
+    return row;
+  });
+  emitTableStatus(source.outlet_id, targetTableId, updatedTarget.status, target.table_number);
+  emitTableStatus(source.outlet_id, sourceTableId, 'available', source.table_number);
+  return { target: updatedTarget, order_id: mergedOrderId, covers };
+}
+
+/** Clears merge markers (merged orders themselves cannot be un-merged). */
+async function unmergeTable(tableId, caller = null) {
+  const prisma = getDbClient();
+  const table = await assertTableAccess(prisma, tableId, caller);
+  const mergedIds = Array.isArray(table.merged_table_ids) ? table.merged_table_ids : [];
+  await prisma.$transaction(async (tx) => {
+    await tx.table.update({ where: { id: tableId }, data: { merged_table_ids: [] } });
+    if (mergedIds.length) {
+      await tx.table.updateMany({
+        where: { id: { in: mergedIds }, merged_into_table_id: tableId },
+        data: { merged_into_table_id: null },
+      });
+    }
+    await tx.auditLog.create({
+      data: {
+        user_id: caller?.id || null, outlet_id: table.outlet_id,
+        action: 'TABLE_UNMERGED', entity_type: 'table', entity_id: tableId,
+        new_values: { cleared: mergedIds },
+      },
+    });
+  });
+  return prisma.table.findFirst({ where: { id: tableId } });
+}
+
 module.exports = {
   listTables,
   createTable,
@@ -614,4 +758,8 @@ module.exports = {
   markTableFree,
   stopCleaningReminders,
   assignTableDuringCleaning,
+  updateCovers,
+  assignWaiter,
+  mergeTables,
+  unmergeTable,
 };

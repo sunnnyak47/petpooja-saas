@@ -12,10 +12,13 @@ const { generateOrderNumber, parsePagination, getFinancialYear, generateInvoiceN
 const { calculateItemTax } = require('./tax.service');
 const { round2 } = require('../../utils/money');
 const { resolveOutletTaxConfig } = require('../../utils/outlet');
-const { buildOrderItems, computeOrderTotals, computeGrandTotal } = require('./pricing.service');
+const { buildOrderItems, computeOrderTotals, computeGrandTotal, resolveModifiers } = require('./pricing.service');
+const discountPolicy = require('../discounts/discount.policy');
 const customerService = require('../customers/customer.service');
 const { sendOrderReadySms } = require('../../utils/sms.service');
 const autoFreeService = require('./autofree.service');
+const { deductInventoryForOrder } = require('../inventory/inventory-deduction.service');
+const eodService = require('../reports/eod.service');
 
 /**
  * Fetch the tax configuration for an outlet by reading its HeadOffice settings.
@@ -258,13 +261,172 @@ async function generateInvoiceNumber(tx, outletId) {
   return formatInvoiceNumber(fy, outlet.code, sequence.last_sequence);
 }
 
+
+/**
+ * Resolves a PIN to the highest manager/owner role it holds at an outlet.
+ * Returns null when no PIN was supplied; throws when a supplied PIN is bad.
+ */
+async function authorizerRoleFromPin(prisma, managerPin, outletId) {
+  if (!managerPin) return null;
+  const manager = await authorizeManagerPin(prisma, managerPin, outletId);
+  const roles = (manager.user?.user_roles || []).map((ur) => ur.role?.name).filter(Boolean);
+  roles.sort((a, b) => discountPolicy.roleRank(b) - discountPolicy.roleRank(a));
+  return { role: roles[0] || 'manager', user_id: manager.user_id };
+}
+
+/**
+ * Resolves the discount for a new order (createOrder / punchKOT) BEFORE the
+ * write transaction, so totals can be computed. Coupon amount comes from
+ * the DB row (client type/value ignored); manual discounts are role-capped
+ * with optional manager-PIN override. Coupon consumption itself happens
+ * inside the order transaction via discountPolicy.consumeCoupon.
+ *
+ * @param {object} prisma
+ * @param {object} data - { outlet_id, customer_id, discount_type, discount_value,
+ *   discount_reason, coupon_code, manager_pin, source }
+ * @param {number} subtotal
+ * @param {object|null} actor - req.user ({ id, role }); null = public/legacy
+ * @returns {Promise<{amount:number, type:string|null, value:number, reason:string|null,
+ *   couponCode:string|null, audit:object|null}>}
+ */
+async function resolveNewOrderDiscount(prisma, data, subtotal, actor) {
+  const couponCode = data.coupon_code ? String(data.coupon_code).trim().toUpperCase() : null;
+  if (couponCode) {
+    const result = await discountPolicy.validateCouponCode(prisma, {
+      code: couponCode,
+      outletId: data.outlet_id,
+      orderTotal: subtotal,
+      customerId: data.customer_id || null,
+      channel: data.source === 'qr' ? 'qr' : 'pos',
+    });
+    if (!result.valid) throw new BadRequestError(result.message);
+    return {
+      amount: result.discountAmount,
+      type: result.discount.type,
+      value: Number(result.discount.value),
+      reason: data.discount_reason || `Coupon: ${couponCode}`,
+      couponCode,
+      discountId: result.discount.id,
+      audit: { kind: 'coupon', code: couponCode, discount_id: result.discount.id },
+    };
+  }
+
+  let amount = 0;
+  if (data.discount_type === 'percentage') {
+    amount = subtotal * (Math.min(Number(data.discount_value) || 0, 100) / 100);
+  } else if (data.discount_type === 'flat') {
+    amount = Number(data.discount_value) || 0;
+  }
+  amount = round2(Math.min(Math.max(amount, 0), subtotal));
+  if (amount <= 0) {
+    return { amount: 0, type: null, value: 0, reason: null, couponCode: null, discountId: null, audit: null };
+  }
+  if (!data.discount_reason || String(data.discount_reason).trim().length < 3) {
+    throw new BadRequestError('A discount reason is required');
+  }
+  const authorizer = await authorizerRoleFromPin(prisma, data.manager_pin, data.outlet_id);
+  const caps = await discountPolicy.loadDiscountCaps(prisma, data.outlet_id);
+  const check = discountPolicy.assertManualDiscountAllowed({
+    caps,
+    actorRole: actor?.role,
+    authorizerRole: authorizer?.role,
+    discountAmount: amount,
+    subtotal,
+  });
+  return {
+    amount,
+    type: data.discount_type,
+    value: Number(data.discount_value) || 0,
+    reason: data.discount_reason,
+    couponCode: null,
+    discountId: null,
+    audit: {
+      kind: 'manual',
+      actor_role: actor?.role || null,
+      effective_role: check.effectiveRole,
+      override: check.override,
+      authorized_by: authorizer?.user_id || null,
+      cap_percent: check.cap.max_percent,
+    },
+  };
+}
+
+/**
+ * Order totals with a discount spread over the taxable base (GST charged
+ * post-discount). Shared by createOrder and punchKOT — punchKOT previously
+ * ignored cart discounts entirely and overcharged.
+ */
+function totalsWithDiscount(orderItemsData, subtotal, discountAmount, taxCfg, countryCode, tax) {
+  if (!(discountAmount > 0)) {
+    return computeOrderTotals(subtotal, taxCfg, countryCode, tax);
+  }
+  const factor = subtotal > 0 ? Math.max(subtotal - discountAmount, 0) / subtotal : 0;
+  let cgstPaise = 0, sgstPaise = 0, igstPaise = 0, totalTaxPaise = 0;
+  for (const oi of orderItemsData) {
+    const qty = Number(oi.quantity) || 1;
+    const discountedUnitBase = (Number(oi.item_total) * factor) / qty;
+    const rate = taxCfg.country_code === 'AU' ? (taxCfg.default_gst_rate || 10) : oi.gst_rate;
+    const t = calculateItemTax(
+      { base_price: discountedUnitBase, quantity: qty, gst_rate: rate, is_inclusive: taxCfg.gst_inclusive },
+      taxCfg,
+    );
+    cgstPaise += Math.round(t.cgst * 100);
+    sgstPaise += Math.round(t.sgst * 100);
+    igstPaise += Math.round(t.igst * 100);
+    totalTaxPaise += Math.round(t.total_tax * 100);
+  }
+  const totalTax = totalTaxPaise / 100;
+  const discountedSubtotal = round2(Math.max(subtotal - discountAmount, 0));
+  const totalAmount = taxCfg.gst_inclusive ? discountedSubtotal : round2(discountedSubtotal + totalTax);
+  const { grandTotal, roundOff } = computeGrandTotal(totalAmount, countryCode);
+  return {
+    cgst: cgstPaise / 100, sgst: sgstPaise / 100, igst: igstPaise / 100,
+    totalTax, totalAmount, grandTotal, roundOff,
+  };
+}
+
+/**
+ * Inside the order transaction: consume the coupon (race-safe) and write
+ * the discount audit row. No-op for no-discount orders.
+ */
+async function persistOrderDiscount(tx, order, resolved, actorId) {
+  if (!resolved || !(resolved.amount > 0)) return;
+  if (resolved.couponCode) {
+    await discountPolicy.consumeCoupon(tx, {
+      code: resolved.couponCode,
+      outletId: order.outlet_id,
+      orderId: order.id,
+      customerId: order.customer_id || null,
+      orderTotal: Number(order.subtotal),
+      channel: order.source === 'qr' ? 'qr' : 'pos',
+    });
+  }
+  await tx.auditLog.create({
+    data: {
+      user_id: actorId || null,
+      outlet_id: order.outlet_id,
+      action: resolved.couponCode ? 'COUPON_APPLIED' : 'DISCOUNT_APPLIED',
+      entity_type: 'order',
+      entity_id: order.id,
+      new_values: {
+        discount_amount: resolved.amount,
+        discount_type: resolved.type,
+        discount_value: resolved.value,
+        discount_reason: resolved.reason,
+        coupon_code: resolved.couponCode,
+        ...resolved.audit,
+      },
+    },
+  });
+}
+
 /**
  * Creates a new order with items, calculates totals and taxes.
  * @param {object} data - Order data including items array
  * @param {string} staffId - Staff user ID creating the order
  * @returns {Promise<object>} Complete order with items and totals
  */
-async function createOrder(data, staffId) {
+async function createOrder(data, staffId, actor = null) {
   const prisma = getDbClient();
 
   try {
@@ -273,6 +435,7 @@ async function createOrder(data, staffId) {
       include: { head_office: { select: { country_code: true, region: true, gst_inclusive: true, currency: true } } },
     });
     if (!outlet) throw new NotFoundError('Outlet not found or inactive');
+    await eodService.assertBusinessDayOpen(prisma, data.outlet_id);
 
     // Tax config for this outlet (shared detection — see utils/outlet)
     const outletTaxConfig = resolveOutletTaxConfig(outlet);
@@ -301,7 +464,7 @@ async function createOrder(data, staffId) {
     const menuItemIds = data.items.map((i) => i.menu_item_id);
     const menuItems = await prisma.menuItem.findMany({
       where: { id: { in: menuItemIds }, outlet_id: data.outlet_id, is_deleted: false },
-      include: { variants: { where: { is_deleted: false } }, addons: { where: { is_deleted: false } }, category: { select: { station: true } } },
+      include: { variants: { where: { is_deleted: false } }, addons: { where: { is_deleted: false }, include: { addon_group: true } }, category: { select: { station: true } } },
     });
     const menuItemMap = new Map(menuItems.map((mi) => [mi.id, mi]));
 
@@ -310,50 +473,15 @@ async function createOrder(data, staffId) {
     const taxCfg = { ...outletTaxConfig, customer_state: data.delivery_address_state || '' };
     const { orderItemsData, subtotal, tax } = buildOrderItems(data.items, menuItemMap, taxCfg);
 
-    // Cart-level discount the POS attaches to the order (BOGO / manager / coupon).
-    // Resolve the money amount, clamp to subtotal (never negative total), then
-    // recompute per-item tax on the discounted base so GST is charged post-discount
-    // — identical semantics to the apply-discount controller path.
-    let discountAmount = 0;
-    if (data.discount_type === 'percentage') {
-      discountAmount = subtotal * (Math.min(Number(data.discount_value) || 0, 100) / 100);
-    } else if (data.discount_type === 'flat') {
-      discountAmount = Number(data.discount_value) || 0;
-    }
-    discountAmount = round2(Math.min(Math.max(discountAmount, 0), subtotal));
-
-    let totalCgst, totalSgst, totalIgst, totalTax, totalAmount, grandTotal, roundOff;
-    if (discountAmount > 0) {
-      // Proportional factor across items so tax follows the discounted base.
-      const factor = subtotal > 0 ? Math.max(subtotal - discountAmount, 0) / subtotal : 0;
-      let cgstPaise = 0, sgstPaise = 0, igstPaise = 0, totalTaxPaise = 0;
-      for (const oi of orderItemsData) {
-        const qty = Number(oi.quantity) || 1;
-        const discountedUnitBase = (Number(oi.item_total) * factor) / qty;
-        // AU: uniform 10% — coerce stored Indian per-item slabs (see recalcOrderTotals)
-        const rate = taxCfg.country_code === 'AU'
-          ? (taxCfg.default_gst_rate || 10)
-          : oi.gst_rate;
-        const t = calculateItemTax(
-          { base_price: discountedUnitBase, quantity: qty, gst_rate: rate, is_inclusive: taxCfg.gst_inclusive },
-          taxCfg
-        );
-        cgstPaise += Math.round(t.cgst * 100);
-        sgstPaise += Math.round(t.sgst * 100);
-        igstPaise += Math.round(t.igst * 100);
-        totalTaxPaise += Math.round(t.total_tax * 100);
-      }
-      totalCgst = cgstPaise / 100;
-      totalSgst = sgstPaise / 100;
-      totalIgst = igstPaise / 100;
-      totalTax = totalTaxPaise / 100;
-      const discountedSubtotal = round2(Math.max(subtotal - discountAmount, 0));
-      totalAmount = taxCfg.gst_inclusive ? discountedSubtotal : round2(discountedSubtotal + totalTax);
-      ({ grandTotal, roundOff } = computeGrandTotal(totalAmount, countryCode));
-    } else {
-      ({ cgst: totalCgst, sgst: totalSgst, igst: totalIgst, totalTax, totalAmount, grandTotal, roundOff } =
-        computeOrderTotals(subtotal, taxCfg, countryCode, tax));
-    }
+    // Cart-level discount: coupon amount from DB / manual role-capped with
+    // optional manager-PIN override (discount.policy). Tax recomputed on
+    // the discounted base via the shared helper.
+    const resolvedDiscount = await resolveNewOrderDiscount(prisma, data, subtotal, actor);
+    const discountAmount = resolvedDiscount.amount;
+    const {
+      cgst: totalCgst, sgst: totalSgst, igst: totalIgst,
+      totalTax, totalAmount, grandTotal, roundOff,
+    } = totalsWithDiscount(orderItemsData, subtotal, discountAmount, taxCfg, countryCode, tax);
 
     let orderNumber;
     const order = await prisma.$transaction(async (tx) => {
@@ -375,10 +503,13 @@ async function createOrder(data, staffId) {
           subtotal,
           taxable_amount: round2(Math.max(subtotal - discountAmount, 0)),
           discount_amount: discountAmount,
+          covers: Math.max(parseInt(data.covers, 10) || 0, 0),
           ...(discountAmount > 0 ? {
-            discount_type: data.discount_type,
-            discount_value: Number(data.discount_value) || 0,
-            discount_reason: data.discount_reason || null,
+            discount_type: resolvedDiscount.type,
+            discount_value: resolvedDiscount.value,
+            discount_reason: resolvedDiscount.reason,
+            coupon_code: resolvedDiscount.couponCode,
+            discount_id: resolvedDiscount.discountId,
           } : {}),
           cgst: round2(totalCgst),
           sgst: round2(totalSgst),
@@ -428,6 +559,8 @@ async function createOrder(data, staffId) {
         data: { order_id: newOrder.id, from_status: null, to_status: data.status || 'created', changed_by: staffId },
       });
 
+      await persistOrderDiscount(tx, newOrder, resolvedDiscount, staffId);
+
       // Dine-in table seize INSIDE the transaction so two concurrent orders
       // cannot grab the same table (M7). The conditional updateMany only matches
       // while the table is still free; count === 0 means a concurrent order won
@@ -435,7 +568,10 @@ async function createOrder(data, staffId) {
       if (data.table_id) {
         const seized = await tx.table.updateMany({
           where: { id: data.table_id, current_order_id: null, status: { not: 'occupied' } },
-          data: { status: 'occupied', current_order_id: newOrder.id },
+          data: {
+            status: 'occupied', current_order_id: newOrder.id,
+            ...(data.covers ? { covers: Math.max(parseInt(data.covers, 10) || 0, 0) } : {}),
+          },
         });
         if (seized.count === 0) {
           throw new ConflictError('Table is already occupied. Use add items to existing order.');
@@ -687,11 +823,12 @@ async function addItemsToOrder(orderId, items, staffId, outletId = null) {
     if (['paid', 'cancelled', 'voided', 'refunded'].includes(order.status)) {
       throw new BadRequestError(`Cannot add items to ${order.status} order`);
     }
+    await eodService.assertBusinessDayOpen(prisma, order.outlet_id);
 
     const menuItemIds = items.map((i) => i.menu_item_id);
     const menuItems = await prisma.menuItem.findMany({
       where: { id: { in: menuItemIds }, outlet_id: order.outlet_id, is_deleted: false },
-      include: { variants: { where: { is_deleted: false } }, addons: { where: { is_deleted: false } }, category: { select: { station: true } } },
+      include: { variants: { where: { is_deleted: false } }, addons: { where: { is_deleted: false }, include: { addon_group: true } }, category: { select: { station: true } } },
     });
     const menuItemMap = new Map(menuItems.map((mi) => [mi.id, mi]));
 
@@ -720,16 +857,7 @@ async function addItemsToOrder(orderId, items, staffId, outletId = null) {
           variantName = variant.name;
         }
 
-        let addonsTotal = 0;
-        const orderAddons = [];
-        if (item.addons && item.addons.length > 0) {
-          for (const addonReq of item.addons) {
-            const addon = menuItem.addons.find((a) => a.id === addonReq.addon_id);
-            if (!addon) throw new BadRequestError(`Addon not found`);
-            addonsTotal += Number(addon.price) * (addonReq.quantity || 1);
-            orderAddons.push({ addon_id: addon.id, name: addon.name, price: Number(addon.price), quantity: addonReq.quantity || 1 });
-          }
-        }
+        const { orderAddons, addonsTotal } = resolveModifiers(menuItem, item.addons);
 
         // variantPrice may be negative (smaller size below base); floor effective unit at 0.
         const effectiveUnit = Math.max(0, unitPrice + variantPrice + addonsTotal);
@@ -890,85 +1018,17 @@ async function generateKOT(orderId, outletId = null) {
 
 /**
  * Deducts inventory for all items in an order based on recipes.
- * Safe to call multiple times — skips orders that already have consumption stock transactions.
- * Runs inside the provided Prisma transaction context.
+ * Delegates to the shared exactly-once deduction service (per-order-item
+ * claim rows) used by every channel. Runs inside the caller's transaction.
  *
  * @param {object} tx - Prisma transaction client
  * @param {string} orderId
  * @param {string} outletId
- * @returns {Promise<{deducted: number, alerts: object[]}>}
+ * @param {object} [opts] - {channel, forceAllowNegative, performedBy}
+ * @returns {Promise<{deducted: number, alerts: object[], warnings: object[]}>}
  */
-async function _deductInventoryForOrder(tx, orderId, outletId) {
-  // Guard: skip if already deducted (idempotency via existing stock transactions)
-  const alreadyDeducted = await tx.stockTransaction.findFirst({
-    where: { reference_type: 'order', reference_id: orderId, transaction_type: 'consumption' },
-  });
-  if (alreadyDeducted) return { deducted: 0, alerts: [] };
-
-  const orderWithItems = await tx.order.findFirst({
-    where: { id: orderId, is_deleted: false },
-    include: { order_items: { where: { is_deleted: false } } },
-  });
-  if (!orderWithItems) return { deducted: 0, alerts: [] };
-
-  const deductionAlerts = [];
-  let deducted = 0;
-
-  for (const orderItem of orderWithItems.order_items) {
-    const recipe = await tx.recipe.findFirst({
-      where: { menu_item_id: orderItem.menu_item_id, is_deleted: false },
-      include: { ingredients: { include: { inventory_item: true } } },
-    });
-    if (!recipe) {
-      logger.warn('No recipe for menu item — skipping deduction', {
-        menuItemId: orderItem.menu_item_id, orderId,
-      });
-      continue;
-    }
-
-    for (const ingredient of recipe.ingredients) {
-      const consumeQty = Number(ingredient.quantity) * Number(orderItem.quantity);
-      const stock = await tx.inventoryStock.upsert({
-        where: {
-          outlet_id_inventory_item_id: {
-            outlet_id: outletId,
-            inventory_item_id: ingredient.inventory_item_id,
-          },
-        },
-        create: {
-          outlet_id: outletId,
-          inventory_item_id: ingredient.inventory_item_id,
-          current_stock: -consumeQty,
-        },
-        update: { current_stock: { decrement: consumeQty } },
-      });
-
-      await tx.stockTransaction.create({
-        data: {
-          outlet_id: outletId,
-          inventory_item_id: ingredient.inventory_item_id,
-          transaction_type: 'consumption',
-          quantity: -consumeQty,
-          reference_type: 'order',
-          reference_id: orderId,
-        },
-      });
-
-      const newStock = Number(stock.current_stock);
-      const minThreshold = Number(ingredient.inventory_item?.min_threshold ?? 0);
-      if (newStock <= minThreshold) {
-        deductionAlerts.push({
-          item_name: ingredient.inventory_item.name,
-          current_stock: newStock,
-          min_threshold: minThreshold,
-          unit: ingredient.inventory_item.unit,
-        });
-      }
-      deducted++;
-    }
-  }
-
-  return { deducted, alerts: deductionAlerts };
+async function _deductInventoryForOrder(tx, orderId, outletId, opts = {}) {
+  return deductInventoryForOrder(tx, orderId, outletId, opts);
 }
 
 /**
@@ -988,10 +1048,35 @@ async function processPayment(orderId, paymentData, staffId, outletId = null) {
       where: paymentWhere,
     });
     if (!order) throw new NotFoundError('Order not found');
+    // Idempotent retry of a settled payment returns the original result
+    // instead of 'already paid' (double-tap / network retry safety).
+    const idempotencyKey = paymentData.idempotency_key
+      ? String(paymentData.idempotency_key).slice(0, 100) : null;
+    if (idempotencyKey && prisma.payment.findFirst) {
+      const existing = await prisma.payment.findFirst({
+        where: { outlet_id: order.outlet_id, idempotency_key: idempotencyKey, is_deleted: false },
+      });
+      if (existing) {
+        if (existing.order_id !== orderId) {
+          throw new BadRequestError('Idempotency key already used for a different order');
+        }
+        return {
+          payment: existing,
+          idempotent_replay: true,
+          order: {
+            id: orderId, order_number: order.order_number, status: order.status,
+            is_paid: order.is_paid, grand_total: order.grand_total,
+            invoice_number: order.invoice_number, outlet_id: order.outlet_id,
+            table_id: order.table_id,
+          },
+        };
+      }
+    }
     if (order.is_paid) throw new BadRequestError('Order is already paid');
     if (['cancelled', 'voided'].includes(order.status)) {
       throw new BadRequestError(`Cannot pay for ${order.status} order`);
     }
+    await eodService.assertBusinessDayOpen(prisma, order.outlet_id);
 
     const grandTotal = Number(order.grand_total);
 
@@ -1001,11 +1086,9 @@ async function processPayment(orderId, paymentData, staffId, outletId = null) {
     // only needs to cover the REMAINING balance, so reconcile against
     // grand_total minus what has already been successfully tendered. With no
     // prior payments alreadyPaid is 0 and behaviour is identical to before.
-    const priorAgg = await prisma.payment.aggregate({
-      where: { order_id: orderId, status: 'success', is_deleted: false },
-      _sum: { amount: true },
-    });
-    const alreadyPaid = round2(Number(priorAgg._sum.amount) || 0);
+    // Net of refunds: a refunded tender re-opens that much of the bill.
+    const { getPaymentTotals } = require('./payment-totals');
+    const alreadyPaid = (await getPaymentTotals(prisma, orderId)).net;
 
     // --- Loyalty redemption (H5) ---------------------------------------------
     // loyalty_points_redeem reduces the amount owed, but ONLY if we can actually
@@ -1137,7 +1220,7 @@ async function processPayment(orderId, paymentData, staffId, outletId = null) {
             data: { status: 'dirty', current_order_id: null, cleaning_started_at: new Date(), auto_free_at: null, reminder_count: 0 },
           });
         }
-        const { alerts: deductionAlerts } = await _deductInventoryForOrder(tx, orderId, order.outlet_id);
+        const { alerts: deductionAlerts } = await _deductInventoryForOrder(tx, orderId, order.outlet_id, { channel: 'due', performedBy: staffId });
         return { payment, deductionAlerts };
       });
       logger.info('Due/credit recorded (order remains unpaid)', { orderId, amount: paymentData.amount });
@@ -1191,6 +1274,7 @@ async function processPayment(orderId, paymentData, staffId, outletId = null) {
             },
           } : {}),
           status: 'success', processed_by: staffId, processed_at: new Date(),
+          idempotency_key: idempotencyKey,
         },
       });
 
@@ -1278,9 +1362,9 @@ async function processPayment(orderId, paymentData, staffId, outletId = null) {
       });
 
       // --- Inventory deduction (atomic with payment) ---
-      const { alerts: deductionAlerts } = await _deductInventoryForOrder(tx, orderId, order.outlet_id);
+      const { alerts: deductionAlerts, warnings: deductionWarnings } = await _deductInventoryForOrder(tx, orderId, order.outlet_id, { channel: order.source === 'qr' || order.source === 'online' ? 'qr' : 'pos', performedBy: staffId });
 
-      return { payment, deductionAlerts };
+      return { payment, deductionAlerts, deductionWarnings };
     });
 
     // Auto-86: re-evaluate availability for this order's items against the new
@@ -1359,6 +1443,7 @@ async function processPayment(orderId, paymentData, staffId, outletId = null) {
     // from the payment response (only `payment` and `order.is_paid` are read).
     return {
       payment: result.payment,
+      inventory_warnings: result.deductionWarnings || [],
       order: {
         id: orderId,
         order_number: order.order_number,
@@ -1391,6 +1476,7 @@ async function generateBill(orderId, staffId) {
     if (!order) throw new NotFoundError('Order not found');
     if (order.is_paid) throw new BadRequestError('Order is already paid');
     if (order.status === 'cancelled') throw new BadRequestError('Cannot bill a cancelled order');
+    await eodService.assertBusinessDayOpen(prisma, order.outlet_id);
     
     // Prevent re-billing if already has invoice (optional, usually okay to re-print)
     if (order.invoice_number && order.status === 'billed') {
@@ -1452,6 +1538,7 @@ async function cancelOrder(orderId, reason, staffId) {
     if (!order) throw new NotFoundError('Order not found');
     if (order.is_paid) throw new BadRequestError('Cannot cancel a paid order. Use refund instead.');
     if (order.status === 'cancelled') return order;
+    await eodService.assertBusinessDayOpen(prisma, order.outlet_id);
 
     await prisma.$transaction(async (tx) => {
       if (order.invoice_number) {
@@ -1614,6 +1701,7 @@ async function voidOrder(orderId, managerPin, reason, staffId) {
       throw new BadRequestError(`Cannot void a ${order.status} order`);
     }
 
+    await eodService.assertBusinessDayOpen(prisma, order.outlet_id);
     const manager = await authorizeManagerPin(prisma, managerPin, order.outlet_id);
 
     await prisma.$transaction(async (tx) => {
@@ -1640,6 +1728,13 @@ async function voidOrder(orderId, managerPin, reason, staffId) {
       });
     });
 
+    // Reverse any recipe deduction (e.g. due/completed-then-voided orders).
+    try {
+      const inventoryService = require('../inventory/inventory.service');
+      await inventoryService.restockFromCancelledOrder(orderId);
+    } catch (invErr) {
+      logger.warn('Restock after void failed (non-fatal)', { orderId, error: invErr.message });
+    }
     logger.warn('Order voided', { orderId, reason, voidedBy: staffId });
     return await getOrderById(orderId);
   } catch (error) {
@@ -1687,6 +1782,7 @@ async function updateOrderStatus(orderId, newStatus, staffId, outletId = null) {
     if ((newStatus === 'cancelled' || newStatus === 'voided') && order.is_paid) {
       throw new BadRequestError('Cannot cancel or void a paid order — issue a refund instead');
     }
+    await eodService.assertBusinessDayOpen(prisma, order.outlet_id);
 
     await prisma.$transaction(async (tx) => {
       // If transitioning to 'paid' via status update, also set is_paid + paid_at
@@ -1701,12 +1797,24 @@ async function updateOrderStatus(orderId, newStatus, staffId, outletId = null) {
         data: { order_id: orderId, from_status: order.status, to_status: newStatus, changed_by: staffId },
       });
 
-      // Trigger inventory deduction when order completes via status update
-      // The !order.is_paid guard prevents double-deduction for orders that already went through processPayment
-      if ((newStatus === 'completed' || newStatus === 'paid') && !order.is_paid) {
-        await _deductInventoryForOrder(tx, orderId, order.outlet_id);
+      // Deduct on paid/completed regardless of how the order was settled
+      // (POS, QR, webhook): the claim rows make this exactly-once, and it
+      // heals channels that marked the order paid without deducting.
+      if (newStatus === 'completed' || newStatus === 'paid') {
+        await _deductInventoryForOrder(tx, orderId, order.outlet_id, {
+          channel: 'status', forceAllowNegative: order.is_paid, performedBy: staffId,
+        });
       }
     });
+
+    if (newStatus === 'cancelled' || newStatus === 'voided') {
+      try {
+        const inventoryService = require('../inventory/inventory.service');
+        await inventoryService.restockFromCancelledOrder(orderId);
+      } catch (invErr) {
+        logger.warn('Restock after status cancel/void failed (non-fatal)', { orderId, error: invErr.message });
+      }
+    }
 
     const io = getIO();
     if (io) {
@@ -1728,75 +1836,26 @@ async function updateOrderStatus(orderId, newStatus, staffId, outletId = null) {
   }
 }
 
-async function refundOrder(orderId, data, userId) {
+/**
+ * Refund entry point kept for existing callers; the implementation lives in
+ * refund.service (partial/full, manual/gateway, idempotent, race-safe).
+ * @param {string} orderId
+ * @param {object} data - { refund_amount|amount, reason, method?, payment_id?,
+ *   manager_pin?, idempotency_key? }
+ * @param {string} userId
+ * @param {object} [actor] - req.user; synthesised from userId for legacy calls
+ */
+async function refundOrder(orderId, data, userId, actor = null) {
   const prisma = getDbClient();
-
-  const order = await prisma.order.findUnique({ where: { id: orderId }, include: { payments: true } });
-  if (!order) throw new NotFoundError('Order not found');
-  if (order.status !== 'paid') throw new BadRequestError('Can only refund paid orders');
-
-  // Verify the manager PIN before authorizing a refund — same gate as voidOrder.
-  // Without this, any PIN (or a forged one) could authorize a refund. Scoped to the
-  // order's outlet so a duplicate PIN at another outlet can't authorize here.
-  await authorizeManagerPin(prisma, data.manager_pin, order.outlet_id);
-
-  // processPayment writes payments with status 'success' (not 'completed'); accept
-  // both for legacy rows and require a positive amount so we don't pick a prior refund.
-  const payment = order.payments.find(
-    p => (p.status === 'success' || p.status === 'completed') && Number(p.amount) > 0
-  );
-  if (!payment) throw new BadRequestError('No completed payment found');
-
-  // Clamp the refund to [0, grand_total] so a crafted request can neither create
-  // free money via an over-refund (H4) nor have refund_amount=0 silently refund the
-  // FULL total (H5). This single clamped value is used everywhere below: the negative
-  // payment row, the isFullRefund test, and the ledger reversal.
-  const refundAmount = Math.min(
-    Math.max(Number(data.refund_amount) || 0, 0),
-    Number(order.grand_total)
-  );
-
-  // Atomically write the negative refund payment and flip the order status (M1) so a
-  // DB hiccup between the two writes cannot leave an orphan refund row on a still-'paid'
-  // order (which would allow a second refund and corrupt settlement reports).
-  const refund = await prisma.$transaction(async (tx) => {
-    const created = await tx.payment.create({
-      data: {
-        order_id: orderId, outlet_id: order.outlet_id,
-        method: payment.method, amount: -refundAmount,
-        status: 'refunded', transaction_id: `RFND-${Date.now()}`,
-      },
-    });
-    await tx.order.update({ where: { id: orderId }, data: { status: 'refunded' } });
-    return created;
+  const existing = await prisma.order.findUnique({ where: { id: orderId }, select: { outlet_id: true } });
+  if (!existing) throw new NotFoundError('Order not found');
+  await eodService.assertBusinessDayOpen(prisma, existing.outlet_id);
+  const { processRefund } = require('./refund.service');
+  return processRefund({
+    orderId,
+    data,
+    actor: actor || { id: userId, role: null, outlet_id: null },
   });
-  logger.info('Order refunded', { orderId, refundAmount, userId });
-
-  // Reverse the inventory consumed by this order (M12) so a refund doesn't leave
-  // phantom consumption on the books. Mirrors cancelOrder's restock. Only restock
-  // on a FULL refund; restockFromCancelledOrder is idempotent (it soft-deletes the
-  // consumption rows it reverses) so it won't double-restock if already cancelled.
-  const isFullRefund = Math.abs(refundAmount - Number(order.grand_total)) <= 0.01;
-  if (isFullRefund) {
-    try {
-      const inventoryService = require('../inventory/inventory.service');
-      await inventoryService.restockFromCancelledOrder(orderId);
-      logger.info('Inventory restocked after order refund', { orderId });
-    } catch (invErr) {
-      logger.warn('Restock after refund failed (non-fatal)', { orderId, error: invErr.message });
-    }
-  }
-
-  // Post a reversing journal to the ledger. Fire-and-forget — never break refund.
-  setImmediate(() => {
-    try {
-      require('../accounting/accounting.posting.service')
-        .reverseOrderRefund(order, refundAmount)
-        .catch((e) => logger.warn('Ledger reverseOrderRefund failed', { error: e.message }));
-    } catch (e) { logger.warn('Ledger refund hook error', { error: e.message }); }
-  });
-
-  return refund;
 }
 
 async function transferTable(orderId, targetTableId, userId) {
@@ -1849,10 +1908,32 @@ async function mergeOrder(sourceOrderId, targetOrderId, userId, outletId = null)
     prisma.order.findFirst({ where: targetWhere }),
   ]);
   if (!source || !target) throw new NotFoundError('Source or target order not found');
+  if (source.id === target.id) throw new BadRequestError('Cannot merge an order into itself');
+  if (source.outlet_id !== target.outlet_id) {
+    throw new NotFoundError('Source or target order not found');
+  }
+  for (const [label, o] of [['source', source], ['target', target]]) {
+    if (o.is_paid || ['paid', 'cancelled', 'voided', 'refunded', 'completed'].includes(o.status)) {
+      throw new BadRequestError(`Cannot merge a ${o.status} ${label} order`);
+    }
+  }
+  // Money already tendered against either bill would be stranded by a merge.
+  const { getPaymentTotals } = require('./payment-totals');
+  for (const o of [source, target]) {
+    const totals = await getPaymentTotals(prisma, o.id);
+    if (totals.net > 0.01) {
+      throw new BadRequestError('Cannot merge orders after a payment has been tendered');
+    }
+  }
+  await eodService.assertBusinessDayOpen(prisma, target.outlet_id);
 
   return prisma.$transaction(async (tx) => {
     // Move items from source to target
     await tx.orderItem.updateMany({ where: { order_id: sourceOrderId }, data: { order_id: targetOrderId } });
+    // Keep deduction claims attached to the surviving order.
+    if (tx.inventoryDeduction?.updateMany) {
+      await tx.inventoryDeduction.updateMany({ where: { order_id: sourceOrderId }, data: { order_id: targetOrderId } });
+    }
     // Recalculate target totals with proper tax engine — PRESERVE the target
     // order's existing discount/loyalty (else the merge silently drops it).
     const taxConfig = await getOutletTaxConfig(tx, target.outlet_id);
@@ -2054,7 +2135,7 @@ async function syncOfflineOrders(orders, caller) {
       const outlet = await prisma.outlet.findFirst({
         where: { id: o.outlet_id, is_deleted: false },
         select: {
-          id: true, code: true, head_office_id: true,
+          id: true, code: true, head_office_id: true, timezone: true,
           currency: true, country: true, state: true,
           head_office: { select: { country_code: true, region: true, gst_inclusive: true, currency: true } },
         },
@@ -2142,20 +2223,28 @@ async function syncOfflineOrders(orders, caller) {
         }
       }
 
-      // Locked-EOD guard: a new order may not be backdated into a day whose
-      // EOD report is already locked for this outlet.
-      if (!existing && o.created_at && prisma.eODReport
+      // Locked-EOD guard: nothing may post into a locked business date
+      // (outlet timezone) — new backdated orders, merges that change an
+      // existing order, or payments dated inside the locked day. A pure
+      // terminal replay is a dedupe ack and stays allowed.
+      if (!isTerminalReplay && prisma.eODReport
           && typeof prisma.eODReport.findFirst === 'function') {
-        const createdDate = new Date(o.created_at);
-        const reportDate = new Date(Date.UTC(
-          createdDate.getUTCFullYear(), createdDate.getUTCMonth(), createdDate.getUTCDate()
-        ));
-        const lockedEod = await prisma.eODReport.findFirst({
-          where: { outlet_id: o.outlet_id, report_date: reportDate, status: 'locked' },
-          select: { id: true },
-        });
-        if (lockedEod) {
-          results.push({ id: o.id, status: 'failed', error: 'created_at falls in a locked EOD period' });
+        const postingDates = [o.created_at, o.paid_at].filter(Boolean);
+        let lockedDateKey = null;
+        for (const postingDate of postingDates) {
+          const dateKey = eodService.businessDateKey(postingDate, outlet.timezone);
+          const lockedEod = await prisma.eODReport.findFirst({
+            where: {
+              outlet_id: o.outlet_id,
+              report_date: new Date(`${dateKey}T00:00:00.000Z`),
+              status: 'locked',
+            },
+            select: { id: true },
+          });
+          if (lockedEod) { lockedDateKey = dateKey; break; }
+        }
+        if (lockedDateKey) {
+          results.push({ id: o.id, status: 'failed', error: `posting date ${lockedDateKey} falls in a locked EOD period` });
           continue;
         }
       }
@@ -2471,8 +2560,40 @@ async function syncOfflineOrders(orders, caller) {
                 data: { status: normalizeKotStatus(k.status) },
               });
             }
+
+            // Inventory: deduct exactly once when the order becomes
+            // paid/completed offline (money already collected on device,
+            // so negative stock warns instead of wedging the sync).
+            if (statusAdvances && (incomingStatus === 'paid' || incomingStatus === 'completed')) {
+              await _deductInventoryForOrder(tx, existing.id, existing.outlet_id, {
+                channel: 'offline', forceAllowNegative: true, performedBy: userId,
+              });
+            }
           }, { maxWait: 8000, timeout: 20000 });
+
+          // Offline cancel of a previously-deducted order restocks it.
+          if (statusAdvances && incomingStatus === 'cancelled') {
+            try {
+              const inventoryService = require('../inventory/inventory.service');
+              await inventoryService.restockFromCancelledOrder(existing.id);
+            } catch (invErr) {
+              logger.warn('Restock after offline cancel failed (non-fatal)', { id: existing.id, error: invErr.message });
+            }
+          }
           merged = true;
+        }
+        // Replay healing: a paid/completed order that never deducted
+        // (legacy channel) deducts now; claim rows make repeats no-ops.
+        if ((existing.is_paid || existing.status === 'completed' || existing.status === 'paid')
+            && prisma.inventoryDeduction && prisma.stockTransaction) {
+          try {
+            const { ensureInventoryDeducted } = require('../inventory/inventory-deduction.service');
+            await ensureInventoryDeducted(prisma, existing.id, existing.outlet_id, {
+              channel: 'offline', forceAllowNegative: true, performedBy: userId,
+            });
+          } catch (invErr) {
+            logger.warn('Offline replay inventory healing failed (non-fatal)', { id: existing.id, error: invErr.message });
+          }
         }
         const mergeResult = { id: o.id, status: 'exists', order_number: existing.order_number, merged };
         if (conflict) mergeResult.conflict = conflict;
@@ -2679,6 +2800,12 @@ async function syncOfflineOrders(orders, caller) {
           });
         }
 
+        if (status === 'paid' || status === 'completed') {
+          await _deductInventoryForOrder(tx, created.id, o.outlet_id, {
+            channel: 'offline', forceAllowNegative: true, performedBy: userId,
+          });
+        }
+
         await tx.orderStatusHistory.create({
           data: { order_id: created.id, from_status: null, to_status: status, changed_by: userId },
         });
@@ -2817,7 +2944,7 @@ async function sendEBill(orderId, { method, phone, email }) {
  * Used by POST /orders/punch-kot for maximum POS speed.
  * @returns {{ order: object, kots: object[] }}
  */
-async function punchKOT(data, staffId) {
+async function punchKOT(data, staffId, actor = null) {
   const prisma = getDbClient();
 
   // ── 1. Fetch outlet & validate ────────────────────────────────────────────
@@ -2826,6 +2953,7 @@ async function punchKOT(data, staffId) {
     include: { head_office: { select: { country_code: true, region: true, gst_inclusive: true, currency: true } } },
   });
   if (!outlet) throw new NotFoundError('Outlet not found or inactive');
+  await eodService.assertBusinessDayOpen(prisma, data.outlet_id);
 
   // Use the shared resolver (forces AU = GST-inclusive). punchKOT previously had its own
   // inline copy with the gst_inclusive ?? bug, so the PUNCH KOT path billed AU orders
@@ -2837,7 +2965,7 @@ async function punchKOT(data, staffId) {
   const [menuItems, todayOrderCount, tableRow, requireTableSetting] = await Promise.all([
     prisma.menuItem.findMany({
       where: { id: { in: data.items.map(i => i.menu_item_id) }, outlet_id: data.outlet_id, is_deleted: false },
-      include: { variants: { where: { is_deleted: false } }, addons: { where: { is_deleted: false } } },
+      include: { variants: { where: { is_deleted: false } }, addons: { where: { is_deleted: false }, include: { addon_group: true } } },
     }),
     prisma.order.count({ where: { outlet_id: data.outlet_id, created_at: { gte: (() => { const d = new Date(); d.setHours(0,0,0,0); return d; })() } } }),
     data.table_id ? prisma.table.findFirst({ where: { id: data.table_id, outlet_id: data.outlet_id, is_deleted: false } }) : Promise.resolve(null),
@@ -2869,9 +2997,13 @@ async function punchKOT(data, staffId) {
   // math to createOrder; replaces the previously copy-pasted inline loops).
   const taxCfg = { ...outletTaxConfig, customer_state: data.delivery_address_state || '' };
   const { orderItemsData, subtotal, tax } = buildOrderItems(data.items, menuItemMap, taxCfg);
+  // Cart discount (coupon/manual-capped) — previously ignored here, which
+  // silently overcharged guests who had a discount staged in the POS.
+  const resolvedDiscount = await resolveNewOrderDiscount(prisma, data, subtotal, actor);
+  const discountAmount = resolvedDiscount.amount;
   const {
     cgst: totalCgst, sgst: totalSgst, igst: totalIgst, totalTax, totalAmount, grandTotal, roundOff,
-  } = computeOrderTotals(subtotal, taxCfg, countryCode, tax);
+  } = totalsWithDiscount(orderItemsData, subtotal, discountAmount, taxCfg, countryCode, tax);
 
   // ── 4. Single transaction: create order + items + KOTs ──────────────────
   const stationGroups = {};
@@ -2901,7 +3033,16 @@ async function punchKOT(data, staffId) {
         customer_id: data.customer_id || null,
         staff_id: staffId,
         subtotal,
-        taxable_amount: subtotal,
+        covers: Math.max(parseInt(data.covers, 10) || 0, 0),
+        discount_amount: discountAmount,
+        ...(discountAmount > 0 ? {
+          discount_type: resolvedDiscount.type,
+          discount_value: resolvedDiscount.value,
+          discount_reason: resolvedDiscount.reason,
+          coupon_code: resolvedDiscount.couponCode,
+          discount_id: resolvedDiscount.discountId,
+        } : {}),
+        taxable_amount: round2(Math.max(subtotal - discountAmount, 0)),
         cgst: round2(totalCgst),
         sgst: round2(totalSgst),
         igst: round2(totalIgst),
@@ -2950,6 +3091,8 @@ async function punchKOT(data, staffId) {
     await tx.orderStatusHistory.create({
       data: { order_id: createdOrder.id, from_status: null, to_status: 'confirmed', changed_by: staffId },
     });
+
+    await persistOrderDiscount(tx, createdOrder, resolvedDiscount, staffId);
 
     // Atomic table seize — only succeeds if the table is still free at commit
     // time. Mirrors createOrder so two concurrent punches can't quietly merge
@@ -3091,6 +3234,8 @@ async function addTip(orderId, tipAmount, recomputeBase) {
     if (BLOCKED.includes(order.status)) {
       throw new BadRequestError(`Cannot add a tip to a ${order.status} order`);
     }
+    await eodService.assertBusinessDayOpen(tx, order.outlet_id);
+    await eodService.assertPaidOrderDayOpen(tx, order);
 
     // Recompute the clean (no-tip) base so tax, round_off and the base grand_total
     // are authoritative and re-applying a tip never stacks.
@@ -3128,5 +3273,5 @@ module.exports = {
   generateInvoiceNumber, refundOrder, transferTable, mergeOrder, syncOfflineOrders,
   sendEBill, punchKOT, addTip, authorizeManagerPin,
   // Exported for regression tests (discount-preserving totals recompute).
-  recalcOrderTotals,
+  recalcOrderTotals, resolveNewOrderDiscount, authorizerRoleFromPin,
 };

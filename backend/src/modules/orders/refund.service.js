@@ -1,0 +1,428 @@
+/**
+ * @fileoverview Refunds — partial/full, manual and Razorpay gateway.
+ *
+ * Batch 2 (M-P1-5). Guarantees:
+ *  - amount must be > 0 and <= (amount actually paid - already refunded);
+ *    the check runs inside a transaction that locks the order row, so
+ *    concurrent refunds serialise and double/over-refund is impossible.
+ *  - idempotency_key: a retry returns the original refund instead of
+ *    refunding twice (also forwarded to Razorpay as X-Refund-Idempotency).
+ *  - Razorpay refunds only via the real refund API; unconfigured gateway
+ *    is an honest 503 BEFORE any DB write, never a mock success. The
+ *    refund is reserved in the DB (status pending_gateway, counts against
+ *    refundable) before the API call, then marked processed — or the
+ *    reservation is rolled back if the gateway rejects.
+ *  - manual cash/UPI/card-machine refunds need a manager/owner caller or a
+ *    manager PIN, and write Refund + negative Payment + audit rows atomically.
+ *  - order state stays consistent: partial refund keeps status 'paid';
+ *    full refund of a paid order flips to 'refunded'; refunding tenders on
+ *    an unpaid bill re-opens the balance (net-paid maths everywhere).
+ *  - loyalty: earned points clawed back proportionally; redeemed points
+ *    returned on a full refund.
+ *
+ * @module modules/orders/refund.service
+ */
+
+const { getDbClient } = require('../../config/database');
+const logger = require('../../config/logger');
+const { BadRequestError, ForbiddenError, NotFoundError, AppError } = require('../../utils/errors');
+const { round2 } = require('../../utils/money');
+const { getPaymentTotals } = require('./payment-totals');
+
+const MANAGER_ROLES = ['super_admin', 'owner', 'manager'];
+const MANUAL_METHODS = ['cash', 'upi', 'card', 'card_pine_labs', 'eftpos', 'paytm'];
+
+function isGatewayPayment(payment) {
+  if (!payment) return false;
+  if (payment.gateway_response && payment.gateway_response.gateway === 'razorpay') return true;
+  return typeof payment.transaction_id === 'string' && payment.transaction_id.startsWith('pay_');
+}
+
+/** Loyalty adjustments inside the refund transaction. */
+async function adjustLoyalty(tx, order, { amount, paidTotal, isFullRefund }) {
+  if (!order.customer_id || !(paidTotal > 0)) return;
+  if (!tx.loyaltyTransaction || !tx.loyaltyPoints) return;
+  const txns = await tx.loyaltyTransaction.findMany({
+    where: { order_id: order.id, type: 'earn' },
+    select: { points: true },
+  });
+  const earned = txns.reduce((sum, t) => sum + (Number(t.points) || 0), 0);
+  const clawback = Math.min(earned, Math.floor((earned * amount) / paidTotal));
+  const returned = isFullRefund ? (Number(order.loyalty_points_used) || 0) : 0;
+  const delta = returned - clawback;
+  if (delta === 0) return;
+
+  const loyalty = await tx.loyaltyPoints.findFirst({ where: { customer_id: order.customer_id } });
+  if (!loyalty) return;
+  // Never drive the balance negative: claw back only what is still there.
+  const applied = delta < 0 ? -Math.min(-delta, Number(loyalty.current_balance) || 0) : delta;
+  if (applied === 0) return;
+  const updated = await tx.loyaltyPoints.update({
+    where: { id: loyalty.id },
+    data: { current_balance: { increment: applied } },
+  });
+  await tx.loyaltyTransaction.create({
+    data: {
+      customer_id: order.customer_id,
+      outlet_id: order.outlet_id,
+      order_id: order.id,
+      type: applied < 0 ? 'refund_clawback' : 'refund_return',
+      points: applied,
+      balance_after: updated.current_balance,
+      description: applied < 0
+        ? `Clawed back ${-applied} pts for refund of ${amount}`
+        : `Returned ${applied} redeemed pts on full refund`,
+    },
+  });
+}
+
+/**
+ * Processes a refund against an order.
+ * @param {object} args
+ * @param {string} args.orderId
+ * @param {object} args.data - { refund_amount|amount, reason, method?, payment_id?,
+ *   manager_pin?, idempotency_key? } method: 'original' (default) | manual rail
+ * @param {object} args.actor - req.user ({ id, role, outlet_id, head_office_id })
+ * @param {object} [deps] - test injection { prisma, razorpayRefund, authorizePin }
+ * @returns {Promise<object>} refund result with remaining refundable balance
+ */
+async function processRefund({ orderId, data, actor }, deps = {}) {
+  const prisma = deps.prisma || getDbClient();
+  const amount = round2(Number(data.refund_amount ?? data.amount) || 0);
+  if (!(amount > 0)) throw new BadRequestError('Refund amount must be greater than zero');
+  if (!data.reason || String(data.reason).trim().length < 3) {
+    throw new BadRequestError('A refund reason is required');
+  }
+  const idempotencyKey = data.idempotency_key ? String(data.idempotency_key).slice(0, 100) : null;
+  const requestedMethod = String(data.method || 'original').toLowerCase();
+
+  const order = await prisma.order.findFirst({
+    where: { id: orderId, is_deleted: false },
+    include: { outlet: { select: { head_office_id: true } } },
+  });
+  if (!order) throw new NotFoundError('Order not found');
+
+  // Tenant scope (the route also guards; service must not trust callers).
+  if (actor && actor.role !== 'super_admin') {
+    const inScope = actor.role === 'owner'
+      ? order.outlet_id === actor.outlet_id
+        || (Boolean(actor.head_office_id) && order.outlet?.head_office_id === actor.head_office_id)
+      : order.outlet_id === actor.outlet_id;
+    if (!inScope) throw new ForbiddenError('Access denied: order belongs to a different outlet');
+  }
+
+  // Idempotent retry: return the original outcome, never refund twice.
+  if (idempotencyKey && prisma.refund) {
+    const existing = await prisma.refund.findFirst({
+      where: { outlet_id: order.outlet_id, idempotency_key: idempotencyKey, is_deleted: false },
+    });
+    if (existing) {
+      if (existing.order_id !== orderId || round2(Number(existing.amount)) !== amount) {
+        throw new BadRequestError('Idempotency key already used for a different refund');
+      }
+      const totals = await getPaymentTotals(prisma, orderId);
+      return {
+        refund: existing, idempotent_replay: true,
+        amount_refunded_total: totals.refunded,
+        refundable_remaining: round2(Math.max(totals.paid - totals.refunded, 0)),
+      };
+    }
+  }
+
+  // Role gate: manager/owner caller, or a manager PIN for this outlet.
+  let authorizedBy = null;
+  if (!MANAGER_ROLES.includes(actor?.role)) {
+    if (!data.manager_pin) {
+      throw new ForbiddenError('Refunds require a manager/owner role or a manager PIN');
+    }
+    const authorizePin = deps.authorizePin
+      || require('./order.service').authorizeManagerPin;
+    const manager = await authorizePin(prisma, data.manager_pin, order.outlet_id);
+    authorizedBy = manager.user_id;
+  } else if (data.manager_pin) {
+    const authorizePin = deps.authorizePin
+      || require('./order.service').authorizeManagerPin;
+    const manager = await authorizePin(prisma, data.manager_pin, order.outlet_id);
+    authorizedBy = manager.user_id;
+  }
+
+  // ── Reserve inside a transaction that locks the order row ──
+  const reservation = await prisma.$transaction(async (tx) => {
+    if (typeof tx.$queryRawUnsafe === 'function') {
+      await tx.$queryRawUnsafe('SELECT id FROM orders WHERE id = $1::uuid FOR UPDATE', orderId);
+    }
+    const fresh = await tx.order.findFirst({ where: { id: orderId, is_deleted: false } });
+    if (!fresh) throw new NotFoundError('Order not found');
+    if (['cancelled', 'voided'].includes(fresh.status)) {
+      throw new BadRequestError(`Cannot refund a ${fresh.status} order`);
+    }
+
+    const totals = await getPaymentTotals(tx, orderId);
+    if (!(totals.paid > 0)) throw new BadRequestError('No completed payment found for this order');
+    const refundable = round2(totals.paid - totals.refunded);
+    if (amount > refundable + 0.001) {
+      throw new BadRequestError(
+        `Refund amount ${amount} exceeds refundable balance ${refundable} `
+        + `(paid ${totals.paid}, already refunded ${totals.refunded})`,
+      );
+    }
+
+    const successPayments = totals.payments.filter(
+      (p) => p.status === 'success' && Number(p.amount) > 0,
+    );
+    let target = null;
+    if (data.payment_id) {
+      target = successPayments.find((p) => p.id === data.payment_id) || null;
+      if (!target) throw new NotFoundError('Payment not found on this order');
+    }
+
+    // Decide the rail.
+    let method;
+    let gateway = false;
+    if (requestedMethod === 'original') {
+      target = target
+        || successPayments.find((p) => round2(Number(p.amount) - (Number(p.refund_amount) || 0)) >= amount)
+        || successPayments[successPayments.length - 1];
+      if (isGatewayPayment(target)) {
+        gateway = true;
+        method = target.method;
+      } else {
+        method = MANUAL_METHODS.includes(target.method) ? target.method : 'cash';
+      }
+    } else if (requestedMethod === 'razorpay' || requestedMethod === 'gateway') {
+      target = target || successPayments.find((p) => isGatewayPayment(p));
+      if (!target || !isGatewayPayment(target)) {
+        throw new BadRequestError('No Razorpay gateway payment found on this order');
+      }
+      gateway = true;
+      method = target.method;
+    } else if (MANUAL_METHODS.includes(requestedMethod)) {
+      method = requestedMethod;
+      target = target
+        || successPayments.find((p) => round2(Number(p.amount) - (Number(p.refund_amount) || 0)) >= amount)
+        || successPayments[successPayments.length - 1];
+    } else {
+      throw new BadRequestError(
+        `Refund method '${requestedMethod}' is not supported — use original, cash or upi`,
+      );
+    }
+
+    if (gateway) {
+      const targetRefundable = round2(Number(target.amount) - (Number(target.refund_amount) || 0));
+      if (amount > targetRefundable + 0.001) {
+        throw new BadRequestError(
+          `Refund amount ${amount} exceeds refundable balance ${targetRefundable} on the gateway payment`,
+        );
+      }
+      // Fail BEFORE writing anything when the gateway is unconfigured.
+      if (!deps.razorpayRefund) {
+        require('../integrations/payment.service').assertRazorpayConfigured();
+      }
+    }
+
+    const isFullRefund = round2(totals.refunded + amount) >= totals.paid - 0.001;
+    const refund = await tx.refund.create({
+      data: {
+        outlet_id: fresh.outlet_id,
+        order_id: orderId,
+        payment_id: target?.id || null,
+        amount,
+        method,
+        status: gateway ? 'pending_gateway' : 'processed',
+        reason: data.reason,
+        idempotency_key: idempotencyKey,
+        processed_by: actor?.id || null,
+        authorized_by: authorizedBy,
+      },
+    });
+
+    // Count the reservation against refundable immediately (both rails):
+    // order + target payment cumulative refunded amounts.
+    await tx.order.update({
+      where: { id: orderId },
+      data: {
+        refunded_amount: round2((Number(fresh.refunded_amount) || 0) + amount),
+        ...(isFullRefund && fresh.is_paid ? { status: 'refunded' } : {}),
+      },
+    });
+    if (target) {
+      await tx.payment.update({
+        where: { id: target.id },
+        data: {
+          refund_amount: round2((Number(target.refund_amount) || 0) + amount),
+          refund_reason: data.reason,
+        },
+      });
+    }
+
+    let negativePayment = null;
+    if (!gateway) {
+      negativePayment = await tx.payment.create({
+        data: {
+          outlet_id: fresh.outlet_id,
+          order_id: orderId,
+          method,
+          amount: -amount,
+          status: 'refunded',
+          transaction_id: idempotencyKey ? `RFND-${idempotencyKey}`.slice(0, 100) : `RFND-${refund.id}`,
+          processed_by: actor?.id || null,
+          processed_at: new Date(),
+          gateway_response: { refund_id: refund.id, manual: true },
+        },
+      });
+      await adjustLoyalty(tx, fresh, { amount, paidTotal: totals.paid, isFullRefund });
+    }
+
+    await tx.auditLog.create({
+      data: {
+        user_id: actor?.id || null,
+        outlet_id: fresh.outlet_id,
+        action: gateway ? 'REFUND_RESERVED_GATEWAY' : 'REFUND_PROCESSED',
+        entity_type: 'order',
+        entity_id: orderId,
+        new_values: {
+          refund_id: refund.id, amount, method, reason: data.reason,
+          payment_id: target?.id || null, authorized_by: authorizedBy,
+          actor_role: actor?.role || null, full_refund: isFullRefund,
+        },
+      },
+    });
+
+    return {
+      refund, gateway, method, target, isFullRefund,
+      paidTotal: totals.paid, refundedBefore: totals.refunded,
+      order: fresh, negativePayment,
+    };
+  });
+
+  let { refund } = reservation;
+
+  // ── Gateway rail: real Razorpay refund API, outside the DB tx ──
+  if (reservation.gateway) {
+    const razorpayRefund = deps.razorpayRefund
+      || require('../integrations/payment.service').initiateRazorpayRefund;
+    try {
+      const gatewayRefund = await razorpayRefund(
+        reservation.target.transaction_id, amount, data.reason, { idempotencyKey },
+      );
+      refund = await prisma.$transaction(async (tx) => {
+        const updated = await tx.refund.update({
+          where: { id: refund.id },
+          data: { status: 'processed', gateway_refund_id: gatewayRefund.id },
+        });
+        await tx.payment.create({
+          data: {
+            outlet_id: reservation.order.outlet_id,
+            order_id: orderId,
+            method: reservation.method,
+            amount: -amount,
+            status: 'refunded',
+            transaction_id: gatewayRefund.id,
+            refund_id: gatewayRefund.id,
+            refund_reason: data.reason,
+            processed_by: actor?.id || null,
+            processed_at: new Date(),
+            gateway_response: {
+              gateway: 'razorpay', refund_id: gatewayRefund.id,
+              razorpay_payment_id: reservation.target.transaction_id,
+              status: gatewayRefund.status,
+            },
+          },
+        });
+        if (reservation.target) {
+          await tx.payment.update({
+            where: { id: reservation.target.id },
+            data: { refund_id: gatewayRefund.id },
+          });
+        }
+        await adjustLoyalty(tx, reservation.order, {
+          amount, paidTotal: reservation.paidTotal, isFullRefund: reservation.isFullRefund,
+        });
+        await tx.auditLog.create({
+          data: {
+            user_id: actor?.id || null,
+            outlet_id: reservation.order.outlet_id,
+            action: 'REFUND_PROCESSED',
+            entity_type: 'order',
+            entity_id: orderId,
+            new_values: {
+              refund_id: refund.id, gateway_refund_id: gatewayRefund.id,
+              amount, method: reservation.method, reason: data.reason,
+            },
+          },
+        });
+        return updated;
+      });
+    } catch (err) {
+      // Roll the reservation back so the money is refundable again, and
+      // keep a failed row + audit for reconciliation. Never fake success.
+      try {
+        await prisma.$transaction(async (tx) => {
+          await tx.refund.update({ where: { id: refund.id }, data: { status: 'failed' } });
+          const current = await tx.order.findFirst({ where: { id: orderId } });
+          await tx.order.update({
+            where: { id: orderId },
+            data: {
+              refunded_amount: round2(Math.max((Number(current.refunded_amount) || 0) - amount, 0)),
+              ...(reservation.isFullRefund && current.status === 'refunded' ? { status: 'paid' } : {}),
+            },
+          });
+          if (reservation.target) {
+            const targetNow = await tx.payment.findFirst({ where: { id: reservation.target.id } });
+            if (targetNow) {
+              await tx.payment.update({
+                where: { id: targetNow.id },
+                data: { refund_amount: round2(Math.max((Number(targetNow.refund_amount) || 0) - amount, 0)) },
+              });
+            }
+          }
+          await tx.auditLog.create({
+            data: {
+              user_id: actor?.id || null,
+              outlet_id: reservation.order.outlet_id,
+              action: 'REFUND_GATEWAY_FAILED',
+              entity_type: 'order',
+              entity_id: orderId,
+              new_values: { refund_id: refund.id, amount, error: err.message },
+            },
+          });
+        });
+      } catch (rollbackErr) {
+        logger.error('Refund reservation rollback failed — pending_gateway row needs reconciliation', {
+          refundId: refund.id, error: rollbackErr.message,
+        });
+      }
+      throw err instanceof AppError ? err : new AppError(`Razorpay refund failed: ${err.message}`, 502);
+    }
+  }
+
+  // Full-refund side effects (existing behaviour): restock + ledger reversal.
+  if (reservation.isFullRefund) {
+    try {
+      const inventoryService = require('../inventory/inventory.service');
+      await inventoryService.restockFromCancelledOrder(orderId);
+    } catch (invErr) {
+      logger.warn('Restock after refund failed (non-fatal)', { orderId, error: invErr.message });
+    }
+  }
+  setImmediate(() => {
+    try {
+      require('../accounting/accounting.posting.service')
+        .reverseOrderRefund(reservation.order, amount)
+        .catch((e) => logger.warn('Ledger reverseOrderRefund failed', { error: e.message }));
+    } catch (e) { logger.warn('Ledger refund hook error', { error: e.message }); }
+  });
+
+  const refundedTotal = round2(reservation.refundedBefore + amount);
+  logger.info('Refund processed', { orderId, amount, method: reservation.method, refundId: refund.id });
+  return {
+    refund,
+    payment: reservation.negativePayment,
+    amount_refunded_total: refundedTotal,
+    refundable_remaining: round2(Math.max(reservation.paidTotal - refundedTotal, 0)),
+    full_refund: reservation.isFullRefund,
+    order_status: reservation.isFullRefund && reservation.order.is_paid ? 'refunded' : reservation.order.status,
+  };
+}
+
+module.exports = { processRefund, isGatewayPayment };

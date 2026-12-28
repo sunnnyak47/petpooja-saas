@@ -7,6 +7,7 @@
 const express = require('express');
 const router = express.Router();
 const { authenticate, hasRole } = require('../../middleware/auth.middleware');
+const { enforceOutletScope } = require('../../middleware/rbac.middleware');
 const { validate } = require('../../middleware/validate.middleware');
 const { createDiscountSchema, updateDiscountSchema, validateCouponSchema } = require('./discount.validation');
 const discountService = require('./discount.service');
@@ -53,7 +54,7 @@ async function assertOutletOwnership(req, outletId) {
 /**
  * GET /api/discounts — List all discounts for outlet
  */
-router.get('/', authenticate, async (req, res, next) => {
+router.get('/', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     await assertOutletOwnership(req, outletId); // WHY: block cross-tenant read of another outlet's discounts
@@ -71,7 +72,7 @@ router.get('/', authenticate, async (req, res, next) => {
 /**
  * POST /api/discounts — Create a new discount
  */
-router.post('/', authenticate, hasRole('super_admin', 'owner', 'manager'), validate(createDiscountSchema), async (req, res, next) => {
+router.post('/', authenticate, enforceOutletScope, hasRole('super_admin', 'owner', 'manager'), validate(createDiscountSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     await assertOutletOwnership(req, outletId); // WHY: block creating a discount under another tenant's outlet
@@ -85,7 +86,7 @@ router.post('/', authenticate, hasRole('super_admin', 'owner', 'manager'), valid
 /**
  * PUT /api/discounts/:id — Update a discount
  */
-router.put('/:id', authenticate, hasRole('super_admin', 'owner', 'manager'), validate(updateDiscountSchema), async (req, res, next) => {
+router.put('/:id', authenticate, enforceOutletScope, hasRole('super_admin', 'owner', 'manager'), validate(updateDiscountSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     await assertOutletOwnership(req, outletId); // WHY: block updating another tenant's discount
@@ -99,7 +100,7 @@ router.put('/:id', authenticate, hasRole('super_admin', 'owner', 'manager'), val
 /**
  * DELETE /api/discounts/:id — Soft delete a discount
  */
-router.delete('/:id', authenticate, hasRole('super_admin', 'owner', 'manager'), async (req, res, next) => {
+router.delete('/:id', authenticate, enforceOutletScope, hasRole('super_admin', 'owner', 'manager'), async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     await assertOutletOwnership(req, outletId); // WHY: block deleting another tenant's discount
@@ -113,7 +114,7 @@ router.delete('/:id', authenticate, hasRole('super_admin', 'owner', 'manager'), 
 /**
  * POST /api/discounts/validate — Validate a coupon code
  */
-router.post('/validate', authenticate, validate(validateCouponSchema), async (req, res, next) => {
+router.post('/validate', authenticate, enforceOutletScope, validate(validateCouponSchema), async (req, res, next) => {
   try {
     const { code, outlet_id, order_total, customer_id } = req.body;
     const outletId = outlet_id || req.user.outlet_id;
@@ -128,7 +129,7 @@ router.post('/validate', authenticate, validate(validateCouponSchema), async (re
 /**
  * GET /api/discounts/auto — Get auto-applicable discounts for cart
  */
-router.get('/auto', authenticate, async (req, res, next) => {
+router.get('/auto', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     await assertOutletOwnership(req, outletId); // WHY: block reading another tenant's auto-discounts

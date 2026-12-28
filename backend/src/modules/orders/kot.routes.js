@@ -102,7 +102,7 @@ function scopedOutlet(req) {
 }
 
 // PUT /api/kitchen/kots/:kotId/items/:itemId/ready  ← KDS item tick
-router.put('/kots/:kotId/items/:itemId/ready', authenticate, async (req, res, next) => {
+router.put('/kots/:kotId/items/:itemId/ready', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const result = await kotService.markItemReady(req.params.kotId, req.params.itemId, scopedOutlet(req));
     sendSuccess(res, result, 'Item marked as ready');
@@ -110,7 +110,7 @@ router.put('/kots/:kotId/items/:itemId/ready', authenticate, async (req, res, ne
 });
 
 // PUT /api/kitchen/orders/:orderId/serve  ← expo "serve whole order" (all ready station tickets at once)
-router.put('/orders/:orderId/serve', authenticate, async (req, res, next) => {
+router.put('/orders/:orderId/serve', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const result = await kotService.serveOrder(req.params.orderId, scopedOutlet(req));
     sendSuccess(res, result, 'Order served');
@@ -118,7 +118,7 @@ router.put('/orders/:orderId/serve', authenticate, async (req, res, next) => {
 });
 
 // PUT /api/kitchen/kots/:kotId/items/:itemId/serve  ← per-item hand-off tick (READY → SERVED)
-router.put('/kots/:kotId/items/:itemId/serve', authenticate, async (req, res, next) => {
+router.put('/kots/:kotId/items/:itemId/serve', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const result = await kotService.markItemServed(req.params.kotId, req.params.itemId, scopedOutlet(req));
     sendSuccess(res, result, 'Item served');
@@ -126,14 +126,14 @@ router.put('/kots/:kotId/items/:itemId/serve', authenticate, async (req, res, ne
 });
 
 // Legacy routes (kept for backwards compat)
-router.patch('/kot/:id/item-ready', authenticate, validate(markItemReadySchema), async (req, res, next) => {
+router.patch('/kot/:id/item-ready', authenticate, enforceOutletScope, validate(markItemReadySchema), async (req, res, next) => {
   try {
     const result = await kotService.markItemReady(req.params.id, req.body.kot_item_id, scopedOutlet(req));
     sendSuccess(res, result, 'Item marked as ready');
   } catch (error) { next(error); }
 });
 
-router.patch('/kot/:id/complete', authenticate, async (req, res, next) => {
+router.patch('/kot/:id/complete', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const result = await kotService.completeKOT(req.params.id, scopedOutlet(req));
     sendSuccess(res, result, 'KOT completed');
@@ -175,7 +175,7 @@ router.delete('/tables/:id', authenticate, enforceOutletScope, async (req, res, 
 
 // Bulk status update — tick-select multiple tables → mark free / change status.
 // Defined BEFORE /tables/:id/status so 'bulk-status' isn't captured as an :id.
-router.patch('/tables/bulk-status', authenticate, async (req, res, next) => {
+router.patch('/tables/bulk-status', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const { table_ids, status } = req.body;
     if (!Array.isArray(table_ids) || table_ids.length === 0) {
@@ -190,7 +190,7 @@ router.patch('/tables/bulk-status', authenticate, async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-router.patch('/tables/:id/status', authenticate, async (req, res, next) => {
+router.patch('/tables/:id/status', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const table = await tableService.updateTableStatus(req.params.id, req.body.status, req.user);
     sendSuccess(res, table, 'Table status updated');
@@ -203,7 +203,7 @@ router.patch('/tables/:id/status', authenticate, async (req, res, next) => {
 
 // Start / restart the cleaning reminder timer (initial pick, "take more time",
 // and each next auto-reminder). Body: { minutes: 5|10|15|30 }.
-router.post('/tables/:id/cleaning-timer', authenticate, async (req, res, next) => {
+router.post('/tables/:id/cleaning-timer', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const minutes = Number(req.body.minutes);
     if (!Number.isFinite(minutes) || minutes <= 0) {
@@ -215,7 +215,7 @@ router.post('/tables/:id/cleaning-timer', authenticate, async (req, res, next) =
 });
 
 // Hard "Mark as Free": free immediately + stop the reminder loop.
-router.post('/tables/:id/mark-free', authenticate, async (req, res, next) => {
+router.post('/tables/:id/mark-free', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const table = await tableService.markTableFree(req.params.id, req.user);
     sendSuccess(res, table, 'Table marked free');
@@ -223,7 +223,7 @@ router.post('/tables/:id/mark-free', authenticate, async (req, res, next) => {
 });
 
 // "No more reminders": keep the table dirty but stop the auto-reminder loop.
-router.post('/tables/:id/stop-reminders', authenticate, async (req, res, next) => {
+router.post('/tables/:id/stop-reminders', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const table = await tableService.stopCleaningReminders(req.params.id, req.user);
     sendSuccess(res, table, 'Cleaning reminders stopped');
@@ -232,7 +232,7 @@ router.post('/tables/:id/stop-reminders', authenticate, async (req, res, next) =
 
 // Assign-during-cleaning: hand a still-dirty (within-window) table to the next
 // customer — clears the dirty state so it's immediately assignable in POS.
-router.post('/tables/:id/assign-cleaning', authenticate, async (req, res, next) => {
+router.post('/tables/:id/assign-cleaning', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const table = await tableService.assignTableDuringCleaning(req.params.id, req.user);
     sendSuccess(res, table, 'Table ready for next customer');

@@ -616,6 +616,13 @@ async function processIncomingOrder(platform, webhookData) {
           status: 'success', transaction_id: externalOrderId, processed_at: new Date(),
         },
       });
+      // Prepaid channel: deduct recipe stock exactly once (claim rows).
+      // Money already collected by the platform, so negative stock warns
+      // instead of rejecting the order.
+      const { deductInventoryForOrder } = require('../inventory/inventory-deduction.service');
+      await deductInventoryForOrder(tx, newOrder.id, outlet.id, {
+        channel: 'aggregator', forceAllowNegative: true,
+      });
       return newOrder;
     });
 
@@ -740,6 +747,14 @@ async function rejectOnlineOrder(orderId, reason) {
     await tx.order.update({ where: { id: orderId }, data: { status: 'cancelled', void_reason: reason } });
     await tx.orderStatusHistory.create({ data: { order_id: orderId, from_status: order.status, to_status: 'cancelled', reason } });
   });
+
+  // Reverse the recipe deduction taken when the prepaid order arrived.
+  try {
+    const inventoryService = require('../inventory/inventory.service');
+    await inventoryService.restockFromCancelledOrder(orderId, { reason: 'Aggregator order rejected — restocked' });
+  } catch (invErr) {
+    logger.warn('Restock after aggregator reject failed (non-fatal)', { orderId, error: invErr.message });
+  }
 
   if (order.aggregator && order.aggregator_order_id) {
     await syncStatusToAggregator(order.aggregator, order.aggregator_order_id, 'rejected', reason);
