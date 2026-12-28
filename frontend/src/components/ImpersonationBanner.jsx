@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
 import { Eye, LogOut } from 'lucide-react';
@@ -20,10 +20,27 @@ export default function ImpersonationBanner() {
   const navigate = useNavigate();
   const user = useSelector(s => s.auth.user);
 
-  // Show banner if impersonated flag is on the user object
   const isImpersonating = user?.impersonated === true;
+  const payload = decodeJwt(localStorage.getItem('accessToken') || '');
+  const expMs = payload?.exp ? payload.exp * 1000 : null;
+  const [nowMs, setNowMs] = useState(Date.now());
+
+  useEffect(() => {
+    if (!isImpersonating) return undefined;
+    const iv = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(iv);
+  }, [isImpersonating]);
+
+  // Time-boxed: auto-exit the moment the 15-minute token expires.
+  useEffect(() => {
+    if (isImpersonating && expMs && nowMs >= expMs) handleExit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isImpersonating, expMs, nowMs]);
 
   if (!isImpersonating) return null;
+  const remainSec = expMs ? Math.max(0, Math.floor((expMs - nowMs) / 1000)) : null;
+  const remainLabel = remainSec == null ? '' :
+    ` · expires in ${Math.floor(remainSec / 60)}:${String(remainSec % 60).padStart(2, '0')}`;
 
   const handleExit = () => {
     const adminToken = localStorage.getItem('admin_restore_token');
@@ -65,7 +82,8 @@ export default function ImpersonationBanner() {
         </span>
         <span className="hidden sm:inline text-xs px-2 py-0.5 rounded-full font-medium"
           style={{ background: 'rgba(251,191,36,0.15)', color: '#FCD34D' }}>
-          Impersonation Mode
+          Impersonation Mode{remainLabel}
+          {payload?.impersonation_reason ? ` · ${payload.impersonation_reason}` : ''}
         </span>
       </div>
 

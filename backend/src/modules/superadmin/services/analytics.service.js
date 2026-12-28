@@ -7,7 +7,7 @@
  */
 
 const {
-  superadminService, prisma, MOCK_STATS, logger,
+  superadminService, prisma, logger,
 } = require('./_shared');
 
 Object.assign(superadminService, {
@@ -174,8 +174,9 @@ Object.assign(superadminService, {
         }
       };
     } catch (error) {
+      // Honest failure: never present invented platform stats as real.
       logger.error('Dashboard Stats Error', { error: error.message });
-      return MOCK_STATS;
+      throw error;
     }
   },
 
@@ -343,7 +344,7 @@ Object.assign(superadminService, {
       };
     } catch (error) {
       logger.error('getGlobalLiveStats Error', { error: error.message });
-      return { today: { orders: 0, revenue: 0 }, this_month: { orders: 0 }, active_chains: 0, top_chains_this_month: [], recent_orders: [] };
+      throw error;
     }
   },
 
@@ -416,7 +417,9 @@ Object.assign(superadminService, {
       // by_region for any currency-labelled display.
       revenue:     { last_24h: parseFloat(revenueToday._sum.total_amount || 0), by_region: Object.values(revenueByRegion) },
       activity:    { audit_logs_24h: auditLogsToday },
-      uptime:      { api: 'Operational', database: 'Operational', storage: 'Operational' },
+      // Counts above just queried the DB, so database is proven; storage is
+      // not probed here and must not claim Operational.
+      uptime:      { api: 'Operational', database: 'Operational', storage: 'Not checked' },
       checked_at:  now.toISOString(),
     };
   },

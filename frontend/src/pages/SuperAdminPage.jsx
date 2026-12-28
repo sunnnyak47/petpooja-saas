@@ -70,11 +70,23 @@ export default function SuperAdminPage() {
   const [resetConfirm, setResetConfirm] = useState(null); // chain pending reset confirmation
   const [emailModal, setEmailModal] = useState(null); // { chain, email } — change owner login email
   const [activeTab, setActiveTab]       = useState('chains');
+  const [filterStatus, setFilterStatus] = useState('ALL');
+  const [filterPlan, setFilterPlan]     = useState('ALL');
+  const [reasonModal, setReasonModal]   = useState(null); // { kind:'suspend'|'activate'|'impersonate', chain, reason }
 
-  const { data: chains = [], isLoading } = useQuery({
-    queryKey: ['admin-chains'],
-    queryFn: () => api.get('/ho/chains').then(r => r.data),
+  // Server-side search/filter (Batch 5): name/email/phone/owner + billing
+  // status (trial/paid/dunning/suspended/expired) + plan + region.
+  const { data: chainsData, isLoading, isError: chainsError, refetch: refetchChains } = useQuery({
+    queryKey: ['admin-chains', searchQ, filterStatus, filterPlan, filterRegion],
+    queryFn: () => api.get('/superadmin/chains', { params: {
+      limit: 500,
+      ...(searchQ ? { search: searchQ } : {}),
+      ...(filterStatus !== 'ALL' ? { status: filterStatus } : {}),
+      ...(filterPlan !== 'ALL' ? { plan: filterPlan } : {}),
+      ...(filterRegion !== 'ALL' ? { region: filterRegion } : {}),
+    } }).then(r => r.data),
   });
+  const chains = chainsData?.chains || [];
 
   const { data: regionTemplates } = useQuery({
     queryKey: ['region-templates'],
@@ -139,8 +151,8 @@ export default function SuperAdminPage() {
   });
 
   const impersonateMutation = useMutation({
-    mutationFn: (head_office_id) => api.post('/superadmin/impersonate', { head_office_id }),
-    onSuccess: (res, head_office_id) => {
+    mutationFn: ({ head_office_id, reason }) => api.post('/superadmin/impersonate', { head_office_id, reason }),
+    onSuccess: (res, vars) => { const head_office_id = vars.head_office_id;
       const { token, user: impUser } = res.data;
       const chainName = chains.find(c => c.id === head_office_id)?.name || 'chain';
       const adminToken = localStorage.getItem('accessToken');
@@ -174,8 +186,8 @@ export default function SuperAdminPage() {
   });
 
   const statusMutation = useMutation({
-    mutationFn: ({ id, action }) =>
-      api.patch(`/superadmin/chains/${id}/status`, { action, reason: '' }),
+    mutationFn: ({ id, action, reason }) =>
+      api.patch(`/superadmin/chains/${id}/status`, { action, reason: reason || '' }),
     onSuccess: () => {
       queryClient.invalidateQueries(['admin-chains']);
       toast.success('Chain status updated');
@@ -265,12 +277,7 @@ export default function SuperAdminPage() {
     onError: (e) => toast.error(e.response?.data?.message || 'Reset failed'),
   });
 
-  const filteredChains = chains.filter(c => {
-    const r = c.region || 'IN';
-    if (filterRegion !== 'ALL' && r !== filterRegion) return false;
-    if (searchQ && !c.name.toLowerCase().includes(searchQ.toLowerCase())) return false;
-    return true;
-  });
+  const filteredChains = chains; // filtering is server-side now
 
   const auCount = chains.filter(c => (c.region || 'IN') === 'AU').length;
   const inCount = chains.filter(c => (c.region || 'IN') === 'IN').length;
@@ -488,10 +495,35 @@ export default function SuperAdminPage() {
               </button>
             ))}
           </div>
+          <select value={filterStatus} onChange={e => setFilterStatus(e.target.value)} aria-label="Billing status filter"
+            className="px-3 py-2 rounded-lg text-xs font-medium border outline-none"
+            style={{ background: 'var(--bg-primary)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}>
+            <option value="ALL">All statuses</option>
+            <option value="active">Active</option>
+            <option value="trial">Trial</option>
+            <option value="paid">Paid</option>
+            <option value="dunning">Dunning (past due)</option>
+            <option value="expired">Expired</option>
+            <option value="suspended">Suspended</option>
+          </select>
+          <select value={filterPlan} onChange={e => setFilterPlan(e.target.value)} aria-label="Plan filter"
+            className="px-3 py-2 rounded-lg text-xs font-medium border outline-none"
+            style={{ background: 'var(--bg-primary)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}>
+            <option value="ALL">All plans</option>
+            {PLANS.map(pl => <option key={pl} value={pl}>{pl}</option>)}
+          </select>
         </div>
 
+        {chainsError ? (
+          <div className="rounded-xl border p-6 text-center mb-4" style={{ background: 'var(--bg-primary)', borderColor: '#ef4444' }}>
+            <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Could not load chains</p>
+            <p className="text-xs mt-1 mb-3" style={{ color: 'var(--text-secondary)' }}>The platform API did not respond — this is not an empty tenant list.</p>
+            <button onClick={() => refetchChains()} className="px-4 py-2 rounded-lg text-sm font-medium text-white" style={{ background: 'var(--accent)' }}>Retry</button>
+          </div>
+        ) : null}
+
         <p className="text-xs font-medium uppercase tracking-wider mb-3" style={{ color: 'var(--text-secondary)' }}>
-          Chains
+          Chains{chainsData?.total != null ? ` (${chainsData.total})` : ''}
         </p>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -499,9 +531,11 @@ export default function SuperAdminPage() {
             const curRegion = chain.region || 'IN';
             const r = REGIONS[curRegion];
             const target = REGIONS[curRegion === 'AU' ? 'IN' : 'AU'];
-            const sub = chain.subscriptions?.[0];
-            const status = sub?.status || 'trial';
-            const statusColor = status === 'active' ? '#16a34a' : status === 'trial' ? '#f59e0b' : '#ef4444';
+            const sub = chain.subscription || chain.subscriptions?.[0];
+            const status = chain.billing_state || sub?.status || 'trial';
+            const statusColor = status === 'paid' || status === 'active' ? '#16a34a'
+              : status === 'trial' ? '#f59e0b'
+              : status === 'dunning' ? '#f97316' : '#ef4444';
             const suspended = chain.is_active === false;
             const currentPlan = (chain.plan || sub?.plan_name || 'TRIAL').toUpperCase();
             const planStyle = PLAN_COLORS[currentPlan] || PLAN_COLORS.TRIAL;
@@ -585,7 +619,7 @@ export default function SuperAdminPage() {
                   style={{ borderColor: 'var(--border)' }}>
 
                   <button
-                    onClick={() => impersonateMutation.mutate(chain.id)}
+                    onClick={() => setReasonModal({ kind: 'impersonate', chain, reason: '' })}
                     disabled={impersonateMutation.isPending}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors hover:opacity-80"
                     style={{
@@ -634,9 +668,9 @@ export default function SuperAdminPage() {
                         <MenuItem Icon={ArrowLeftRight} label={`Switch to ${target.label}`} onClick={() => { setRegionModal({ chain, targetRegion: curRegion === 'AU' ? 'IN' : 'AU', abn: chain.abn || '', acn: chain.acn || '' }); setActionMenu(null); }} />
                         <div className="my-1 border-t" style={{ borderColor: 'var(--border)' }} />
                         {suspended ? (
-                          <MenuItem Icon={PlayCircle} label="Activate" color="#16a34a" onClick={() => { statusMutation.mutate({ id: chain.id, action: 'activate' }); setActionMenu(null); }} />
+                          <MenuItem Icon={PlayCircle} label="Activate" color="#16a34a" onClick={() => { setReasonModal({ kind: 'activate', chain, reason: '' }); setActionMenu(null); }} />
                         ) : (
-                          <MenuItem Icon={PauseCircle} label="Suspend" color="#ef4444" onClick={() => { statusMutation.mutate({ id: chain.id, action: 'suspend' }); setActionMenu(null); }} />
+                          <MenuItem Icon={PauseCircle} label="Suspend" color="#ef4444" onClick={() => { setReasonModal({ kind: 'suspend', chain, reason: '' }); setActionMenu(null); }} />
                         )}
                         {canDelete && (
                           <MenuItem Icon={Trash2} label="Archive" color="#ef4444" onClick={() => { setDeleteConfirm({ chain, reason: '' }); setActionMenu(null); }} />
@@ -1000,6 +1034,48 @@ export default function SuperAdminPage() {
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* ── Reason Modal: suspend / activate / impersonate (audit-recorded) ── */}
+      {reasonModal && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-[2000] flex items-center justify-center p-4" onClick={e => e.stopPropagation()}>
+          <div className="rounded-xl w-full max-w-md overflow-hidden shadow-xl border"
+            style={{ background: 'var(--bg-primary)', borderColor: 'var(--border)' }}>
+            <div className="px-5 py-4 border-b" style={{ borderColor: 'var(--border)' }}>
+              <h3 className="font-semibold text-base capitalize" style={{ color: 'var(--text-primary)' }}>
+                {reasonModal.kind === 'impersonate' ? 'Login as owner (15 min)' : `${reasonModal.kind} chain`}
+              </h3>
+              <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                {reasonModal.chain.name} — the reason is written to the platform audit trail.
+              </p>
+            </div>
+            <div className="p-5 space-y-3">
+              <textarea rows={3} autoFocus
+                placeholder={reasonModal.kind === 'activate' ? 'Reason (optional)' : 'Reason (required, e.g. support ticket #123 / non-payment)'}
+                value={reasonModal.reason}
+                onChange={e => setReasonModal(p => ({ ...p, reason: e.target.value }))}
+                className="w-full px-3 py-2 rounded-lg text-sm border outline-none resize-none"
+                style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', color: 'var(--text-primary)' }} />
+              <div className="flex gap-3">
+                <button onClick={() => setReasonModal(null)}
+                  className="flex-1 py-2.5 rounded-lg text-sm font-medium border"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)', background: 'var(--bg-primary)' }}>Cancel</button>
+                <button
+                  disabled={(reasonModal.kind !== 'activate' && reasonModal.reason.trim().length < 3) || statusMutation.isPending || impersonateMutation.isPending}
+                  onClick={() => {
+                    const { kind, chain, reason } = reasonModal;
+                    setReasonModal(null);
+                    if (kind === 'impersonate') impersonateMutation.mutate({ head_office_id: chain.id, reason: reason.trim() });
+                    else statusMutation.mutate({ id: chain.id, action: kind, reason: reason.trim() });
+                  }}
+                  className="flex-1 py-2.5 rounded-lg text-sm font-medium text-white disabled:opacity-50"
+                  style={{ background: reasonModal.kind === 'suspend' ? '#ef4444' : 'var(--accent)' }}>
+                  Confirm
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

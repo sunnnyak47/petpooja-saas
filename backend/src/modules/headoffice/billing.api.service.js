@@ -219,6 +219,24 @@ async function updatePlan(id, data) {
   return prisma.billingPlan.update({ where: { id }, data: rest });
 }
 
+/**
+ * Soft-delete a billing plan. Refused while live subscriptions reference it —
+ * deactivate (is_active=false) instead so existing tenants keep their terms.
+ * @param {string} id @returns {Promise<object>}
+ */
+async function deletePlan(id) {
+  const prisma = getDbClient();
+  const existing = await prisma.billingPlan.findFirst({ where: { id, is_deleted: false } });
+  if (!existing) throw new NotFoundError('Plan not found');
+  const inUse = await prisma.subscription.count({
+    where: { plan_id: id, is_deleted: false, status: { in: ['active', 'trial', 'past_due', 'grace'] } },
+  });
+  if (inUse > 0) {
+    throw new BadRequestError(`Plan is in use by ${inUse} subscription(s); deactivate it instead of deleting`);
+  }
+  return prisma.billingPlan.update({ where: { id }, data: { is_deleted: true, is_active: false } });
+}
+
 module.exports = {
   getAdminOverview,
   listAdminInvoices,
@@ -229,4 +247,5 @@ module.exports = {
   listPlans,
   createPlan,
   updatePlan,
+  deletePlan,
 };

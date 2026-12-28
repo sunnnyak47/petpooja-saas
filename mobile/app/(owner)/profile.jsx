@@ -1,6 +1,6 @@
 /**
  * Profile & Security — Owner App
- * Account info, mode switch, logout, app version
+ * Account info, POS entry, logout, app version
  */
 import React from 'react';
 import {
@@ -17,7 +17,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { TYPE } from '../../src/constants/typography';
 import { useAuth } from '../../src/context/AuthContext';
-import { useAppMode } from '../../src/context/AppModeContext';
 import { useBiometric } from '../../src/hooks/useBiometric';
 import { useTheme } from '../../src/context/ThemeContext';
 
@@ -43,12 +42,10 @@ function SettingsRow({ icon, label, value, onPress, danger, chevron = true, colo
 
 export default function ProfileScreen() {
   const { user, logout } = useAuth();
-  const { mode, setMode } = useAppMode();
   const { isAvailable, isEnabled, toggleBiometric } = useBiometric();
   const { isDark, colors, preference, setTheme } = useTheme();
 
-  const handleSwitchToPOS = () => {
-    setMode('pos');
+  const handleOpenPOS = () => {
     router.replace('/(tabs)/dashboard');
   };
 
@@ -101,14 +98,8 @@ export default function ProfileScreen() {
         <View style={[s.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <SettingsRow
             icon="tablet-landscape"
-            label="Switch to POS Mode"
-            onPress={handleSwitchToPOS}
-            colors={colors}
-          />
-          <SettingsRow
-            icon="swap-horizontal"
-            label="Mode Picker"
-            onPress={() => { setMode(null); router.replace('/mode-select'); }}
+            label="Open POS"
+            onPress={handleOpenPOS}
             colors={colors}
           />
           <SettingsRow icon="notifications" label="Notifications" onPress={() => router.push('/(owner)/alert-settings')} colors={colors} />

@@ -10,6 +10,7 @@ import { useRealtimeOrders } from '../../src/hooks/useRealtimeOrders';
 import { useNotifications } from '../../src/hooks/useNotifications';
 import { SyncStatusBar } from '../../src/components/SyncStatusBar';
 import { NotificationBanner } from '../../src/components/NotificationBanner';
+import { visibleTabNames } from '../../src/lib/roles';
 
 // Safe haptics import — gracefully degrades when expo-haptics is absent
 let Haptics = null;
@@ -111,6 +112,12 @@ export default function TabLayout() {
   }, [user, loading]);
   if (!user) return null;
 
+  // Bottom tabs follow the server-assigned role (kitchen sees KOT first,
+  // waiter sees tables, delivery sees deliveries). Hidden screens stay
+  // registered for deep links; the backend enforces real permissions.
+  const visibleTabs = visibleTabNames(user.role);
+  const tabHref = (name) => (visibleTabs.includes(name) ? undefined : null);
+
   // On phones with a home indicator / nav bar: add inset so labels never
   // overlap the system gesture zone. Minimum 8 px even on flat-bottomed devices.
   const bottomInset = Math.max(insets.bottom, Platform.OS === 'android' ? 8 : 0);
@@ -157,6 +164,7 @@ export default function TabLayout() {
         <Tabs.Screen
           name="dashboard"
           options={{
+            href: tabHref('dashboard'),
             title: 'Dashboard',
             tabBarIcon: ({ color, focused }) => (
               <TabIcon
@@ -171,6 +179,7 @@ export default function TabLayout() {
         <Tabs.Screen
           name="tables"
           options={{
+            href: tabHref('tables'),
             title: 'Tables',
             tabBarIcon: ({ color, focused }) => (
               <TabIcon
@@ -185,6 +194,7 @@ export default function TabLayout() {
         <Tabs.Screen
           name="orders"
           options={{
+            href: tabHref('orders'),
             title: 'Orders',
             tabBarIcon: ({ color, focused }) => (
               <TabIcon
@@ -199,6 +209,7 @@ export default function TabLayout() {
         <Tabs.Screen
           name="menu-items"
           options={{
+            href: tabHref('menu-items'),
             title: 'Menu',
             tabBarIcon: ({ color, focused }) => (
               <TabIcon
@@ -213,6 +224,7 @@ export default function TabLayout() {
         <Tabs.Screen
           name="inventory"
           options={{
+            href: tabHref('inventory'),
             title: 'Inventory',
             tabBarIcon: ({ color, focused }) => (
               <TabIcon
@@ -227,6 +239,7 @@ export default function TabLayout() {
         <Tabs.Screen
           name="more"
           options={{
+            href: tabHref('more'),
             title: 'More',
             tabBarIcon: ({ color, focused }) => (
               <TabIcon
@@ -270,8 +283,11 @@ export default function TabLayout() {
         <Tabs.Screen
           name="kot"
           options={{
-            title: 'KOT',
-            href: null,
+            title: 'Kitchen',
+            href: tabHref('kot'),
+            tabBarIcon: ({ color, focused }) => (
+              <TabIcon name="flame-outline" focusedName="flame" color={color} focused={focused} />
+            ),
           }}
         />
         <Tabs.Screen
@@ -298,8 +314,11 @@ export default function TabLayout() {
         <Tabs.Screen
           name="delivery-orders"
           options={{
-            title: 'DELIVERY',
-            href: null,
+            title: 'Delivery',
+            href: tabHref('delivery-orders'),
+            tabBarIcon: ({ color, focused }) => (
+              <TabIcon name="bicycle-outline" focusedName="bicycle" color={color} focused={focused} />
+            ),
           }}
         />
         <Tabs.Screen

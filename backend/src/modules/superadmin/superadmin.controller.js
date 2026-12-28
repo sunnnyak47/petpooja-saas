@@ -76,9 +76,10 @@ const superadminController = {
    */
   async impersonate(req, res, next) {
     try {
-      const { head_office_id } = req.body;
-      const { token, user } = await superadminService.impersonate(head_office_id, req.user?.id, req.user?.email);
-      sendSuccess(res, { token, user, impersonating: true }, 'Impersonation token generated');
+      const { head_office_id, reason } = req.body;
+      const { token, user, expires_at, expires_in_mins } =
+        await superadminService.impersonate(head_office_id, req.user?.id, req.user?.email, reason);
+      sendSuccess(res, { token, user, impersonating: true, expires_at, expires_in_mins }, 'Impersonation token generated');
     } catch (err) { next(err); }
   },
 
@@ -179,7 +180,7 @@ const superadminController = {
   /** PATCH /api/superadmin/chains/:id/features */
   async updateFeatures(req, res, next) {
     try {
-      const result = await superadminService.updateChainFeatures(req.params.id, req.body);
+      const result = await superadminService.updateChainFeatures(req.params.id, req.body, req.user?.id, req.user?.email);
       sendSuccess(res, result, 'Chain features updated successfully');
     } catch (err) { next(err); }
   },
@@ -208,9 +209,9 @@ const superadminController = {
   /** PATCH /api/superadmin/chains/:id/plan */
   async assignPlan(req, res, next) {
     try {
-      const { plan } = req.body;
+      const { plan, reason } = req.body;
       if (!plan) return sendError(res, 400, 'plan is required');
-      const result = await superadminService.assignPlan(req.params.id, plan, req.user?.id);
+      const result = await superadminService.assignPlan(req.params.id, plan, req.user?.id, reason);
       sendSuccess(res, result, 'Plan assigned successfully');
     } catch (err) { next(err); }
   },
@@ -469,12 +470,6 @@ const superadminController = {
     } catch (err) { next(err); }
   },
 
-  async logImpersonation(req, res, next) {
-    try {
-      const entry = await superadminService.logImpersonation(req.body);
-      sendSuccess(res, entry, 'Logged');
-    } catch (err) { next(err); }
-  },
 
   // ─── P4: Menu Analytics ───────────────────────────────────────────────────
   async getMenuAnalytics(req, res, next) {
