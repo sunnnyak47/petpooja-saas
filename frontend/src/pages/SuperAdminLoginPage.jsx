@@ -114,7 +114,7 @@ export default function SuperAdminLoginPage() {
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="admin@admin.com"
+                placeholder="you@example.com"
                 autoComplete="username"
                 className="w-full px-4 py-3 rounded-lg text-white placeholder-slate-500 text-sm outline-none transition-colors"
                 style={{

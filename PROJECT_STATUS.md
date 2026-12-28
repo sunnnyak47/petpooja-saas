@@ -177,17 +177,16 @@ RESTAURANT_APP_URL=https://petpooja-saas.vercel.app
 SUPERADMIN_URL=https://petpooja-admin.vercel.app
 QR_MENU_BASE_URL=https://petpooja-saas.vercel.app
 # SuperAdmin (platform owner) login — sourced from env, never hardcoded.
-# The seed updates the owner account in place on every deploy.
+# The seed is run MANUALLY only (never on deploy) and fails if these are unset.
 SUPERADMIN_EMAIL=you@example.com
 SUPERADMIN_PASSWORD=[strong password — set in Render, not in source]
-SUPERADMIN_PHONE=9999999999   # optional
+SUPERADMIN_PHONE=change-me-placeholder  # required for seed
 ```
 
 > **SuperAdmin login:** credentials come from `SUPERADMIN_EMAIL` /
-> `SUPERADMIN_PASSWORD` (set in the backend's deploy env). `prisma/seed.js`
-> runs on each deploy and updates the single owner account in place — no
-> credentials are committed to source. If the env vars are unset, a local-only
-> fallback (`admin@petpooja.com`) is used for development.
+> `SUPERADMIN_PASSWORD` / `SUPERADMIN_PHONE` (set in the backend's deploy env).
+> `prisma/seed.js` is run manually only and **fails** if they are unset —
+> there is no fallback account. See `SECURITY_P0.md`.
 
 ### Frontend (.env on Vercel):
 ```

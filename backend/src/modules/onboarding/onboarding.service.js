@@ -351,7 +351,12 @@ async function provisionFromWizard(prisma, headOfficeId, outletId) {
           if (dup) continue; // already exists
         }
         const roleName = roleMap[String(m.role || '').toLowerCase()] || 'cashier';
-        const hash = await bcrypt.hash(`Staff@${(m.pin && String(m.pin).length === 4) ? m.pin : '1234'}`, 12);
+        // No default PIN/password: without an owner-supplied PIN, use a
+        // strong random password instead of a predictable one.
+        const rawPassword = (m.pin && String(m.pin).length === 4)
+          ? `Staff@${m.pin}`
+          : `Aa1@${require('crypto').randomBytes(12).toString('hex')}`;
+        const hash = await bcrypt.hash(rawPassword, 12);
         await prisma.$transaction(async (tx) => {
           const user = await tx.user.create({
             data: { full_name: fullName, phone: phone || `pos_${Date.now()}_${summary.staff}`, password_hash: hash },

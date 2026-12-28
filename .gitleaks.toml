@@ -1,0 +1,15 @@
+# Gitleaks config — see SECURITY_P0.md.
+# Default rules, with narrow allowlists for test fixtures, env examples and
+# generated coverage output (which contains source copies). Real credentials
+# must never be committed anywhere; use environment variables.
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures, env examples and generated coverage only"
+paths = [
+  '''backend/tests/.*''',
+  '''.*\.env\.example''',
+  '''backend/coverage/.*''',
+]

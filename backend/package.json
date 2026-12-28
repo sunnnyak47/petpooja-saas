@@ -5,11 +5,11 @@
   "main": "src/app.js",
   "scripts": {
     "start": "node src/app.js",
-    "build": "npx prisma generate && npx prisma db push --accept-data-loss && node prisma/seed.js",
+    "build": "npx prisma generate",
     "dev": "nodemon src/app.js",
     "test": "jest --coverage --forceExit --detectOpenHandles",
     "test:watch": "jest --watch",
-    "test:load": "LOAD_EMAIL=${LOAD_EMAIL:-admin@petpooja.com} LOAD_PASSWORD=${LOAD_PASSWORD:-Petpooja@2026} artillery run tests/artillery.yml",
+    "test:load": ": \"${LOAD_EMAIL:?Set LOAD_EMAIL}\" && : \"${LOAD_PASSWORD:?Set LOAD_PASSWORD}\" && artillery run tests/artillery.yml",
     "backup:db": "node scripts/backup-db.js",
     "restore:db": "node scripts/restore-db.js",
     "fix:region-currency": "node scripts/fix-region-currency.js",
