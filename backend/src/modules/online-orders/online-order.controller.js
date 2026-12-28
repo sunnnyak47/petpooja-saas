@@ -4,6 +4,8 @@
  */
 
 const onlineOrderService = require('./online-order.service');
+const guestOrderService = require('./guest-order.service');
+const whatsappBillService = require('../integrations/whatsapp-bill.service');
 const menuService = require('../menu/menu.service');
 const { sendSuccess } = require('../../utils/response');
 const { UnauthorizedError } = require('../../utils/errors');
@@ -64,9 +66,59 @@ async function rejectOrder(req, res, next) {
   } catch (error) { next(error); }
 }
 
+/**
+ * GET /api/online-orders/guest/:token — PUBLIC, token-scoped order status
+ * timeline + bill. No login; the signed token is the credential.
+ */
+async function getGuestStatus(req, res, next) {
+  try {
+    const view = await guestOrderService.getGuestOrderStatus(req.params.token);
+    sendSuccess(res, view, 'Order status retrieved');
+  } catch (error) { next(error); }
+}
+
+/**
+ * POST /api/online-orders/guest/:token/pay — PUBLIC pay-at-table start.
+ * Amount comes from the DB bill; 503 when Razorpay is not configured.
+ */
+async function createGuestPayment(req, res, next) {
+  try {
+    const payment = await guestOrderService.createGuestPayment(req.params.token);
+    sendSuccess(res, payment, 'Payment started');
+  } catch (error) { next(error); }
+}
+
+/** POST /api/online-orders/guest/:token/pay/verify — PUBLIC, token-scoped. */
+async function verifyGuestPayment(req, res, next) {
+  try {
+    const result = await guestOrderService.verifyGuestPayment(req.params.token, req.body);
+    sendSuccess(res, result, 'Payment verified — bill paid');
+  } catch (error) { next(error); }
+}
+
+/**
+ * POST /api/online-orders/:id/whatsapp-bill — STAFF only, tenant-scoped in
+ * the service. Meta WhatsApp Business API when configured; otherwise an
+ * honest not-configured result with a wa.me fallback link (never Baileys).
+ */
+async function sendWhatsAppBill(req, res, next) {
+  try {
+    const result = await whatsappBillService.sendWhatsAppBill({
+      orderId: req.params.id,
+      phone: req.body?.phone,
+      caller: req.user,
+    });
+    sendSuccess(res, result, result.message);
+  } catch (error) { next(error); }
+}
+
 module.exports = {
   getPublicMenu,
   placeOrder,
   acceptOrder,
   rejectOrder,
+  getGuestStatus,
+  createGuestPayment,
+  verifyGuestPayment,
+  sendWhatsAppBill,
 };

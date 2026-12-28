@@ -85,4 +85,20 @@ const uploadLimiter = rateLimit({
   },
 });
 
-module.exports = { generalLimiter, authLimiter, webhookLimiter, uploadLimiter, userIpKey };
+/**
+ * Self-serve signup limiter: account creation is the abuse-sensitive path
+ * (trial farming / spam tenants), so it gets a much tighter per-IP budget
+ * than login. Default 5 signups/hour/IP, env-tunable.
+ */
+const signupLimiter = rateLimit({
+  windowMs: parseInt(process.env.SIGNUP_RATE_LIMIT_WINDOW_MS, 10) || 60 * 60 * 1000,
+  max: parseInt(process.env.SIGNUP_RATE_LIMIT_MAX, 10) || 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.ip,
+  handler: (req, res) => {
+    sendError(res, 429, 'Too many signup attempts from this network. Please try again later.');
+  },
+});
+
+module.exports = { generalLimiter, authLimiter, signupLimiter, webhookLimiter, uploadLimiter, userIpKey };

@@ -79,8 +79,25 @@ const myBrandingSchema = Joi.object({
   logo_url: Joi.string().max(500).allow('', null),
 }).min(1);
 
+/**
+ * Schema for an owner creating an additional outlet in their own chain.
+ * No head_office_id field: tenant comes from the authenticated user.
+ */
+const createOutletSchema = Joi.object({
+  name: Joi.string().trim().min(2).max(200).required(),
+  type: Joi.string().trim().max(30).optional(),
+  address: Joi.string().trim().max(255).optional().allow(''),
+  city: Joi.string().trim().max(100).optional().allow(''),
+  state: Joi.string().trim().max(100).optional().allow(''),
+  pincode: Joi.string().trim().max(10).optional().allow(''),
+  phone: Joi.string().trim().max(15).optional().allow(''),
+  email: Joi.string().trim().lowercase().email().max(150).optional().allow(''),
+  gstin: Joi.string().trim().max(20).optional().allow(''),
+});
+
 module.exports = {
   menuSyncSchema,
+  createOutletSchema,
   createIndentSchema,
   registerRestaurantSchema,
   updateBrandingSchema,

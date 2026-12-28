@@ -47,6 +47,7 @@ const planSchema = Joi.object({
   tax_label: Joi.string().max(20).allow('', null),
   max_outlets: Joi.number().integer().min(0).allow(null),
   max_users: Joi.number().integer().min(0).allow(null),
+  max_tables: Joi.number().integer().min(0).allow(null),
   features: Joi.object().default({}),
   is_active: Joi.boolean().default(true),
   sort_order: Joi.number().integer().default(0),

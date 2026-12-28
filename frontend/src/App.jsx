@@ -271,7 +271,7 @@ export default function App() {
       <Route path="/welcome" element={<WelcomePage />} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/superadmin-login" element={<SuperAdminLoginPage />} />
-      {/* No self-serve signup yet — honest page, not the login form */}
+      {/* Self-serve signup — 14-day trial (POST /api/auth/signup) */}
       <Route path="/signup" element={<SignupPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />

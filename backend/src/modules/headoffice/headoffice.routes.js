@@ -15,8 +15,10 @@ const logger = require('../../config/logger');
 const multer = require('multer');
 const { uploadFile } = require('../../config/storage');
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } }); // 5MB
+const { requireActiveSubscription, enforceOutletLimit } = require('../../middleware/planLimit.middleware');
 const {
   menuSyncSchema,
+  createOutletSchema,
   createIndentSchema,
   registerRestaurantSchema,
   updateBrandingSchema,
@@ -51,6 +53,21 @@ router.get('/outlets', authenticate, hasRole('super_admin', 'owner'), async (req
   try {
     const outlets = await hoService.listOutlets(req.user.id, tenantContext(req));
     sendSuccess(res, outlets, 'Outlets retrieved');
+  } catch (error) { next(error); }
+});
+
+/**
+ * POST /api/ho/outlets — Owner creates an additional outlet in their own
+ * chain. Plan limit (max_outlets) + trial/subscription state enforced;
+ * over-limit returns an honest 403 with an upgrade message.
+ */
+router.post('/outlets', authenticate, hasRole('owner'), validate(createOutletSchema), requireActiveSubscription(), enforceOutletLimit(), async (req, res, next) => {
+  try {
+    const outlet = await hoService.createOutlet(req.body, {
+      headOfficeId: req.user.head_office_id,
+      userId: req.user.id,
+    });
+    sendCreated(res, outlet, 'Outlet created');
   } catch (error) { next(error); }
 });
 

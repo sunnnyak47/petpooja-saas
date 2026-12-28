@@ -11,6 +11,7 @@ const autoFreeService = require('./autofree.service');
 const prepAnalytics = require('./prep-analytics.service');
 const { authenticate } = require('../../middleware/auth.middleware');
 const { enforceOutletScope } = require('../../middleware/rbac.middleware');
+const { requireActiveSubscription, enforceTableLimit } = require('../../middleware/planLimit.middleware');
 const { validate } = require('../../middleware/validate.middleware');
 const { updateKOTStatusSchema, markItemReadySchema } = require('./kot.validation');
 const { sendSuccess } = require('../../utils/response');
@@ -148,7 +149,7 @@ router.get('/tables', authenticate, enforceOutletScope, async (req, res, next) =
   } catch (error) { next(error); }
 });
 
-router.post('/tables', authenticate, enforceOutletScope, async (req, res, next) => {
+router.post('/tables', authenticate, enforceOutletScope, requireActiveSubscription(), enforceTableLimit(), async (req, res, next) => {
   try {
     const data = { ...req.body, outlet_id: req.user.outlet_id };
     const table = await tableService.createTable(data);
@@ -157,7 +158,7 @@ router.post('/tables', authenticate, enforceOutletScope, async (req, res, next) 
 });
 
 // Bulk-create multiple tables with different configs in one call.
-router.post('/tables/bulk', authenticate, enforceOutletScope, async (req, res, next) => {
+router.post('/tables/bulk', authenticate, enforceOutletScope, requireActiveSubscription(), enforceTableLimit((req) => (req.body.tables || req.body.rows || []).length), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const result = await tableService.bulkCreateTables(outletId, req.body.tables || req.body.rows);

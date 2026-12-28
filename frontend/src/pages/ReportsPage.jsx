@@ -279,6 +279,25 @@ export default function ReportsPage() {
     } catch { toast.error('Export failed'); }
   };
 
+  // Server Excel workbook (sales / item-wise / payment modes / GST summary).
+  const handleExcelExport = async () => {
+    try {
+      const response = await api.get(
+        `/reports/export.xlsx?type=all&outlet_id=${selectedOutlet}&from=${fromStr}&to=${toStr}`,
+        { responseType: 'blob' }
+      );
+      const blob = new Blob([response.data || response], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `reports-${fromStr}_to_${toStr}.xlsx`;
+      a.click();
+      window.URL.revokeObjectURL(url);
+    } catch { toast.error('Excel export failed'); }
+  };
+
   const pieColors = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#8b5cf6'];
   const isLoading = loadingKpis || loadingSales || loadingTrend;
 
@@ -320,6 +339,7 @@ export default function ReportsPage() {
           )}
           <button onClick={() => navigate('/eod-report')} className="btn-secondary font-semibold shrink-0 gap-2 flex items-center"><CheckCircle className="w-4 h-4" /> Close Day</button>
           <button onClick={() => window.print()} className="btn-surface font-semibold shrink-0 gap-2"><Printer className="w-4 h-4" /> Print</button>
+          <button onClick={handleExcelExport} className="btn-secondary font-semibold shrink-0 gap-2 flex items-center"><Download className="w-4 h-4" /> Excel</button>
           <button onClick={() => handleExport('full_report')} className="btn-primary font-semibold shrink-0 gap-2"><Download className="w-4 h-4" /> Export</button>
         </div>
       </div>

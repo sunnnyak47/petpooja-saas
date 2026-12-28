@@ -9,6 +9,7 @@ const { getIO } = require('../../socket/index');
 const logger = require('../../config/logger');
 const { NotFoundError, BadRequestError } = require('../../utils/errors');
 const pushService = require('../notifications/push.service');
+const { mintGuestToken } = require('./guest-order.service');
 
 /**
  * Places an order from the customer-facing QR menu.
@@ -90,7 +91,16 @@ async function placeCustomerOrder(orderData) {
     }).catch(() => {});
   } catch (_) { /* never throws */ }
 
-  return createdOrder;
+  // Guest tracking/pay link token: unguessable, expiring, scoped to this
+  // order+outlet. Null when no signing secret is configured — placement
+  // must never fail because tracking is unavailable.
+  let guestToken = null;
+  try { guestToken = mintGuestToken(createdOrder.id, orderData.outlet_id); } catch (_) { guestToken = null; }
+  return {
+    ...createdOrder,
+    guest_token: guestToken,
+    guest_status_path: guestToken ? `/order-status?token=${guestToken}` : null,
+  };
 }
 
 /**

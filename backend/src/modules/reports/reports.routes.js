@@ -157,6 +157,12 @@ router.get('/exportGst', authenticate, hasPermission('VIEW_REPORTS'), enforceOut
   } catch (error) { next(error); }
 });
 
+/** GET /api/reports/export.xlsx?type=all|sales|items|payments|gst&from=&to= — Excel workbook. */
+router.get('/export.xlsx', authenticate, hasPermission('VIEW_REPORTS'), enforceOutletScope, async (req, res, next) => {
+  const { downloadExcelExport } = require('./gst-exports.controller');
+  return downloadExcelExport(req, res, next);
+});
+
 /** GET /api/reports/export */
 router.get('/export', authenticate, hasPermission('VIEW_REPORTS'), enforceOutletScope, async (req, res, next) => {
   try {

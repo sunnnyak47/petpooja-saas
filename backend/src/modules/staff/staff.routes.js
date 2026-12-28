@@ -8,6 +8,7 @@ const router = express.Router();
 const staffService = require('./staff.service');
 const { authenticate } = require('../../middleware/auth.middleware');
 const { hasPermission, enforceOutletScope } = require('../../middleware/rbac.middleware');
+const { requireActiveSubscription, enforceUserLimit } = require('../../middleware/planLimit.middleware');
 const { validate } = require('../../middleware/validate.middleware');
 const { createStaffSchema, updateStaffSchema, addCertificationSchema, setAvailabilitySchema, verifyPinSchema, clockInSchema, clockOutSchema, createShiftSchema, calculateSalarySchema, bulkCalculateSalarySchema, markSalaryPaidSchema, generateOTPSchema, verifyOTPSchema } = require('./staff.validation');
 const { sendSuccess, sendCreated, sendPaginated } = require('../../utils/response');
@@ -22,7 +23,7 @@ router.get('/', authenticate, hasPermission('VIEW_STAFF'), enforceOutletScope, a
 });
 
 /** POST /api/staff — Create staff with user */
-router.post('/', authenticate, hasPermission('MANAGE_STAFF'), validate(createStaffSchema), enforceOutletScope, async (req, res, next) => {
+router.post('/', authenticate, hasPermission('MANAGE_STAFF'), validate(createStaffSchema), enforceOutletScope, requireActiveSubscription(), enforceUserLimit(), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     await staffService.assertOutletInTenant(outletId, req.user);
