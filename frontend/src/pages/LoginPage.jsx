@@ -10,7 +10,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 /* ─── animated live-metric snippets ─── */
 const METRICS = [
-  { label: 'Live revenue today',   value: '$18,420',  delta: '+12.4%', tone: '#10b981', icon: TrendingUp },
+  { label: 'Revenue today (sample)', value: '$18,420', delta: '+12.4%', tone: '#10b981', icon: TrendingUp },
   { label: 'Orders in kitchen',    value: '24',       delta: 'live',    tone: '#3b82f6', icon: Activity   },
   { label: 'Stock-out alerts',      value: '0',        delta: 'all good',tone: '#8b5cf6', icon: Shield     },
 ];
@@ -303,11 +303,11 @@ export default function LoginPage() {
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#10b981', animation: 'pulseRing 1.8s ease-out infinite' }} />
                 <span style={{ fontSize: 11, fontWeight: 700, color: '#fff', letterSpacing: '0.04em', textTransform: 'uppercase' }}>
-                  Live · Today
+                  Sample preview · not live data
                 </span>
               </div>
               <span style={{ fontSize: 10.5, color: 'rgba(255,255,255,0.4)', fontFamily: 'ui-monospace, monospace' }}>
-                synced just now
+                illustrative
               </span>
             </div>
 

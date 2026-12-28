@@ -670,12 +670,12 @@ const TOOLS = [
     run: async (ctx, question) => {
       const term = extractLookupTerm(question);
       if (!term) return { currency: ctx.currency, found: false, need: 'a customer name or phone number' };
-      const { customers } = await customer.listCustomers(ctx.outletId, { search: term, limit: 1 }, null);
+      const { customers } = await customer.listCustomers(ctx.outletId, { search: term, limit: 1 }, { role: ctx.role, head_office_id: ctx.headOfficeId || null });
       if (!customers || !customers.length) return { currency: ctx.currency, found: false, query: term };
       const c = customers[0];
       let last_order = null;
       try {
-        const full = await customer.getCustomer(c.id, null);
+        const full = await customer.getCustomer(c.id, { role: ctx.role, head_office_id: ctx.headOfficeId || null });
         const o = (full.orders || [])[0];
         if (o) last_order = { number: o.order_number, total: num(o.grand_total), at: o.created_at };
       } catch (_) { /* last-order enrichment is best-effort */ }

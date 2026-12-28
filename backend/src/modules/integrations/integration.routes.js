@@ -147,7 +147,12 @@ router.get('/online-orders/stats', authenticate, enforceOutletScope, hasPermissi
 router.post('/razorpay/create-order', authenticate, validate(createRazorpayOrderSchema), async (req, res, next) => {
   try {
     const { amount, order_id, customer_name, customer_phone } = req.body;
-    const razorpayOrder = await paymentService.createRazorpayOrder(amount, order_id, customer_name, customer_phone);
+    // Amount derived from the DB order (grand_total - successful tenders);
+    // a mismatched client amount is rejected, never charged as-is.
+    const razorpayOrder = await paymentService.createRazorpayOrderForOrder({
+      orderId: order_id, clientAmount: amount,
+      customerName: customer_name, customerPhone: customer_phone, caller: req.user,
+    });
     sendSuccess(res, razorpayOrder, 'Razorpay order created');
   } catch (error) { next(error); }
 });
@@ -155,12 +160,33 @@ router.post('/razorpay/create-order', authenticate, validate(createRazorpayOrder
 /** POST /api/integrations/razorpay/verify */
 router.post('/razorpay/verify', authenticate, validate(verifyRazorpayPaymentSchema), async (req, res, next) => {
   try {
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature, order_id } = req.body;
     const isValid = paymentService.verifyRazorpayPayment(razorpay_order_id, razorpay_payment_id, razorpay_signature);
     if (!isValid) {
       return res.status(400).json({ success: false, message: 'Payment verification failed' });
     }
-    sendSuccess(res, { verified: true, payment_id: razorpay_payment_id }, 'Payment verified');
+    // Signature alone binds to nothing: fetch the payment from Razorpay and
+    // assert it is captured, INR, bound to our order (notes.order_id stamped
+    // at create-order) and for the amount still owed on that order. The POS
+    // payment call that follows re-verifies and stores the gateway ids on
+    // the Payment record (transaction_id + gateway_response).
+    const gatewayPayment = await paymentService.fetchRazorpayPayment(razorpay_payment_id);
+    const boundOrderId = order_id || gatewayPayment.notes?.order_id;
+    let expectedAmount;
+    if (boundOrderId) {
+      ({ amountOwed: expectedAmount } = await paymentService.resolveOrderAmountOwed(boundOrderId, req.user));
+    }
+    await paymentService.verifyGatewayPaymentForOrder({
+      razorpayPaymentId: razorpay_payment_id,
+      razorpayOrderId: razorpay_order_id,
+      orderId: boundOrderId,
+      expectedAmount,
+    });
+    sendSuccess(res, {
+      verified: true, payment_id: razorpay_payment_id,
+      order_id: boundOrderId || null, amount: Number(gatewayPayment.amount) / 100,
+      currency: gatewayPayment.currency,
+    }, 'Payment verified');
   } catch (error) { next(error); }
 });
 
@@ -193,6 +219,29 @@ router.post('/razorpay/webhook', webhookLimiter, async (req, res) => {
 router.post('/razorpay/refund', authenticate, hasPermission('MANAGE_PAYMENTS'), validate(razorpayRefundSchema), async (req, res, next) => {
   try {
     const { payment_id, amount, reason } = req.body;
+    // Refunds must reference a real recorded gateway payment in the caller's
+    // scope and cannot exceed what was captured minus prior refunds.
+    const { getDbClient } = require('../../config/database');
+    const prisma = getDbClient();
+    const payment = await prisma.payment.findFirst({
+      where: { transaction_id: payment_id, status: 'success', is_deleted: false },
+      include: { outlet: { select: { head_office_id: true } } },
+    });
+    if (!payment) {
+      return res.status(404).json({ success: false, message: 'Recorded gateway payment not found' });
+    }
+    if (req.user.role !== 'super_admin') {
+      const inScope = req.user.role === 'owner'
+        ? Boolean(req.user.head_office_id) && payment.outlet?.head_office_id === req.user.head_office_id
+        : payment.outlet_id === req.user.outlet_id;
+      if (!inScope) {
+        return res.status(403).json({ success: false, message: 'Access denied: payment belongs to a different outlet' });
+      }
+    }
+    const refundable = Number(payment.amount) - Number(payment.refund_amount || 0);
+    if (Number(amount) > refundable + 0.001) {
+      return res.status(400).json({ success: false, message: `Refund amount exceeds refundable balance ${refundable}` });
+    }
     const refund = await paymentService.initiateRazorpayRefund(payment_id, amount, reason);
     sendSuccess(res, refund, 'Refund initiated');
   } catch (error) { next(error); }

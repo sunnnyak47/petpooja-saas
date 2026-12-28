@@ -6,15 +6,6 @@ import {
   AlertCircle, CheckCircle2, Server, Database, Globe
 } from 'lucide-react';
 
-/**
- * Mock data used when the API is unreachable or returns empty data.
- */
-const MOCK_STATS = {
-  restaurants: { total: 247, active: 198, trial: 18, expired: 31 },
-  revenue: { mrr: 82400, total: 4820000 },
-  health: { api: 'online', database: 'connected', redis: 'disconnected' }
-};
-
 export default function AdminDashboard() {
   const { data: stats, isLoading, isError } = useQuery({
     queryKey: ['sa-stats'],
@@ -32,18 +23,13 @@ export default function AdminDashboard() {
     );
   }
 
-  // Robust data extraction: handle every possible shape
+  // Honest extraction: on API error show an error state, never mock stats.
   let raw = {};
   if (stats && typeof stats === 'object') {
     raw = stats.data || stats;
   }
-  if (isError || !raw || Object.keys(raw).length === 0) {
-    raw = MOCK_STATS;
-  }
-
-  const restaurants = raw.stats || MOCK_STATS.restaurants;
-  const growth = raw.growth || { this_month_revenue: 0, last_month_revenue: 0 };
-  const health = raw.platform_health || MOCK_STATS.health;
+  const restaurants = raw.stats || {};
+  const health = raw.platform_health || {};
   const activityStream = raw.activity_stream || [];
 
   const activityConfig = {
@@ -58,6 +44,11 @@ export default function AdminDashboard() {
 
   return (
     <div className="space-y-12">
+      {isError && (
+        <div className="rounded-3xl border border-rose-500/30 bg-rose-500/10 p-6 text-rose-300 font-bold">
+          Couldn&apos;t load platform stats — figures below are unavailable, not zero. Check the API/database and refresh.
+        </div>
+      )}
       
       {/* SaaS Status Grid */}
       <div className="grid grid-cols-4 gap-8">
@@ -75,15 +66,15 @@ export default function AdminDashboard() {
             <div className="absolute top-0 right-0 w-32 h-32 bg-emerald-500/5 blur-3xl rounded-full translate-x-1/2 -translate-y-1/2" />
             <h3 className="text-sm font-black text-slate-500 uppercase tracking-widest mb-8">Platform Health</h3>
             <div className="space-y-6">
-                <HealthItem Icon={Server} label="API Infrastructure" status={health.api || 'online'} color="emerald" />
-                <HealthItem Icon={Database} label="Postgres SQL Core" status={health.database || 'connected'} color="emerald" />
-                <HealthItem Icon={Globe} label="Socket.io Gateway" status={health.socket || 'Active'} color="indigo" />
-                <HealthItem Icon={Activity} label="Redis Cache Layer" status={health.redis || 'disconnected'} color={health.redis === 'connected' ? 'emerald' : 'rose'} />
+                <HealthItem Icon={Server} label="API Infrastructure" status={health.api || 'unknown'} color="emerald" />
+                <HealthItem Icon={Database} label="Postgres SQL Core" status={health.database || 'unknown'} color="emerald" />
+                <HealthItem Icon={Globe} label="Socket.io Gateway" status={health.socket || 'unknown'} color="indigo" />
+                <HealthItem Icon={Activity} label="Redis Cache Layer" status={health.redis || 'unknown'} color={health.redis === 'connected' ? 'emerald' : 'rose'} />
             </div>
             <div className="mt-10 pt-8 border-t border-slate-800 flex items-center justify-between">
-                <span className="text-[10px] font-black text-slate-500 uppercase italic">Last Sync: {new Date(health.last_checked).toLocaleTimeString()}</span>
-                <span className="text-[10px] font-black text-emerald-400 uppercase tracking-widest flex items-center gap-1.5 underline cursor-pointer hover:text-emerald-300">
-                   System Audit
+                <span className="text-[10px] font-black text-slate-500 uppercase italic">Last Sync: {health.last_checked ? new Date(health.last_checked).toLocaleTimeString() : '—'}</span>
+                <span className="text-[10px] font-black text-slate-600 uppercase tracking-widest" title="Use the in-frontend Platform Audit Log page">
+                   Audit: see main app
                 </span>
             </div>
         </div>

@@ -73,17 +73,17 @@ export default function LiveDashboardPage() {
   const { symbol } = useCurrency();
   const [pulse, setPulse] = useState(false);
 
-  const { data: stats, refetch, dataUpdatedAt } = useQuery({
+  const { data: stats, refetch, dataUpdatedAt, isError: liveError } = useQuery({
     queryKey: ['live-stats-owner'],
-    queryFn: () => api.get('/dashboard/live').then(r => r.data).catch(() => null),
+    queryFn: () => api.get('/dashboard/live').then(r => r.data),
     refetchInterval: 30_000,
     staleTime: 10_000,
   });
 
   // Fallback to general dashboard
-  const { data: dashData } = useQuery({
+  const { data: dashData, isError: dashError } = useQuery({
     queryKey: ['dashboard-summary'],
-    queryFn: () => api.get('/dashboard').then(r => r.data).catch(() => null),
+    queryFn: () => api.get('/dashboard/summary').then(r => r.data),
     refetchInterval: 60_000,
     staleTime: 30_000,
   });
@@ -95,6 +95,7 @@ export default function LiveDashboardPage() {
   }, [dataUpdatedAt]);
 
   const d = stats || dashData;
+  const loadFailed = !d && (liveError || dashError);
   const lastUpdated = dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : '--';
 
   // Order status breakdown
@@ -118,8 +119,8 @@ export default function LiveDashboardPage() {
           <div className="flex items-center gap-2">
             <h1 className="text-2xl font-bold" style={{ color: 'var(--text-primary)' }}>Live Dashboard</h1>
             <div className="flex items-center gap-1.5">
-              <div className={`w-2.5 h-2.5 rounded-full bg-green-400 ${pulse ? '' : 'animate-pulse'}`} />
-              <span className="text-xs font-medium" style={{ color: '#4ade80' }}>LIVE</span>
+              <div className={`w-2.5 h-2.5 rounded-full ${loadFailed ? 'bg-red-400' : 'bg-green-400'} ${pulse ? '' : 'animate-pulse'}`} />
+              <span className="text-xs font-medium" style={{ color: loadFailed ? '#f87171' : '#4ade80' }}>{loadFailed ? 'OFFLINE' : 'LIVE'}</span>
             </div>
           </div>
           <p className="text-sm mt-0.5" style={{ color: 'var(--text-secondary)' }}>
@@ -134,13 +135,24 @@ export default function LiveDashboardPage() {
       </div>
 
       {/* Live Status Banner */}
-      <div className="rounded-xl p-4 flex items-center gap-3"
-        style={{ background: 'rgba(34,197,94,0.08)', border: '1px solid rgba(34,197,94,0.25)' }}>
-        <Activity className="w-5 h-5" style={{ color: '#4ade80' }} />
-        <p className="text-sm font-medium" style={{ color: '#4ade80' }}>
-          Restaurant is Open · Auto-refreshing every 30 seconds
-        </p>
-      </div>
+      {loadFailed ? (
+        <div className="rounded-xl p-4 flex items-center gap-3"
+          style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.3)' }}>
+          <AlertCircle className="w-5 h-5" style={{ color: '#f87171' }} />
+          <p className="text-sm font-medium" style={{ color: '#f87171' }}>
+            Couldn&apos;t load live data — figures below may be missing, not zero.
+            <button onClick={() => refetch()} className="ml-2 underline font-semibold">Retry</button>
+          </p>
+        </div>
+      ) : (
+        <div className="rounded-xl p-4 flex items-center gap-3"
+          style={{ background: 'rgba(34,197,94,0.08)', border: '1px solid rgba(34,197,94,0.25)' }}>
+          <Activity className="w-5 h-5" style={{ color: '#4ade80' }} />
+          <p className="text-sm font-medium" style={{ color: '#4ade80' }}>
+            Auto-refreshing every 30 seconds
+          </p>
+        </div>
+      )}
 
       {/* Key Metrics */}
       <div className="grid grid-cols-4 gap-4">
@@ -202,7 +214,7 @@ export default function LiveDashboardPage() {
             <h4 className="text-xs font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>Performance Indicators</h4>
             <div className="space-y-2">
               {[
-                { label: 'Avg Prep Time',   value: `${d?.avg_prep_time || 18} min`,  icon: Timer,        color: '#a78bfa' },
+                { label: 'Avg Prep Time',   value: d?.avg_prep_time != null ? `${d.avg_prep_time} min` : '—',  icon: Timer,        color: '#a78bfa' },
                 { label: 'Online Orders',   value: d?.online_orders || 0,             icon: Activity,     color: '#60a5fa' },
                 { label: 'Staff On Duty',   value: d?.staff_count || d?.active_staff || 0, icon: Users, color: '#22c55e' },
               ].map(p => (

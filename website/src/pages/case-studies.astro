@@ -5,15 +5,16 @@ import { CASE_STUDIES } from '../data/site';
 ---
 <Layout title="Case Studies" description="How Australian restaurants run leaner and faster on MSRM.">
   <section class="container-x pt-16 pb-8 text-center max-w-2xl mx-auto">
-    <span class="eyebrow">Case studies</span>
-    <h1 class="h1 text-4xl sm:text-5xl mt-3">Results restaurants see.</h1>
-    <p class="lead mt-4">Fewer tools, less reconciliation, faster service — right across Australia.</p>
+    <span class="eyebrow">Illustrative examples</span>
+    <h1 class="h1 text-4xl sm:text-5xl mt-3">What MSRM is built to do.</h1>
+    <p class="lead mt-4">The scenarios below are illustrative examples of typical outcomes — not real customers or verified results yet. Named, verified customer stories will replace them as venues go live.</p>
   </section>
 
   <section class="container-x grid gap-6 md:grid-cols-3">
     {CASE_STUDIES.map((c) => (
       <article class="card flex flex-col">
-        <div class="flex items-center gap-2">
+        <span class="self-start text-[10px] font-bold uppercase tracking-widest bg-amber-100 text-amber-800 rounded-full px-2 py-0.5">Illustrative example — not a real customer</span>
+        <div class="flex items-center gap-2 mt-3">
           <span class="text-lg">🇦🇺</span>
           <div><h3 class="font-bold">{c.name}</h3><p class="text-xs text-ink-mute">{c.type}</p></div>
         </div>
@@ -30,6 +31,6 @@ import { CASE_STUDIES } from '../data/site';
       </article>
     ))}
   </section>
-  <p class="container-x mt-5 text-xs text-ink-mute">Representative examples — we’ll add named, verified customer stories as launches roll out.</p>
+  <p class="container-x mt-5 text-xs text-ink-mute">All names, quotes and metrics on this page are illustrative/sample content, not real customers. We’ll add named, verified customer stories as launches roll out.</p>
   <CTA title="Want results like these?" />
 </Layout>

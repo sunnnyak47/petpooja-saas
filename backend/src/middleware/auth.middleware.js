@@ -87,18 +87,39 @@ async function authenticate(req, res, next) {
 
     req.token = token;
 
-    // Block suspended chains (tenant users only; platform staff are outlet-less)
-    if (req.user.head_office_id && !isPlatformRole(req.user.role)) {
-      try {
-        const ho = await prisma.headOffice.findUnique({
-          where: { id: req.user.head_office_id },
-          select: { is_active: true },
+    // Block suspended chains (tenant users only; platform staff are outlet-less).
+    // Fail closed on scope: a tenant session with neither head_office_id nor
+    // outlet_id cannot be tenant-checked at all and must re-login (refreshed
+    // tokens now always carry head_office_id). When only outlet_id is present
+    // (legacy token), derive the head office from the outlet.
+    if (!isPlatformRole(req.user.role) && req.user.role !== 'super_admin') {
+      if (!req.user.head_office_id && !req.user.outlet_id) {
+        return res.status(403).json({
+          success: false,
+          message: 'Session is incomplete. Please log in again.',
         });
-        if (ho && ho.is_active === false) {
-          return res.status(403).json({
-            success: false,
-            message: 'Your account has been suspended. Contact support.',
+      }
+      try {
+        let headOfficeId = req.user.head_office_id;
+        if (!headOfficeId && req.user.outlet_id) {
+          const outlet = await prisma.outlet.findUnique({
+            where: { id: req.user.outlet_id },
+            select: { head_office_id: true },
           });
+          headOfficeId = outlet?.head_office_id || null;
+          if (headOfficeId) req.user.head_office_id = headOfficeId;
+        }
+        if (headOfficeId) {
+          const ho = await prisma.headOffice.findUnique({
+            where: { id: headOfficeId },
+            select: { is_active: true },
+          });
+          if (ho && ho.is_active === false) {
+            return res.status(403).json({
+              success: false,
+              message: 'Your account has been suspended. Contact support.',
+            });
+          }
         }
       } catch (_) {
         // DB unreachable — allow through to avoid blocking valid sessions

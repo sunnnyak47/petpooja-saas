@@ -5,6 +5,7 @@ import { useSelector } from 'react-redux';
 import ErrorBoundary from './components/ErrorBoundary';
 import DashboardLayout from './layouts/DashboardLayout';
 import LoginPage from './pages/LoginPage';
+import SignupPage from './pages/SignupPage';
 import DashboardPage from './pages/DashboardPage';
 import POSPage from './pages/POSPage';
 import OrdersPage from './pages/OrdersPage';
@@ -270,8 +271,8 @@ export default function App() {
       <Route path="/welcome" element={<WelcomePage />} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/superadmin-login" element={<SuperAdminLoginPage />} />
-      {/* TODO: Signup route is a placeholder — LoginPage does not use isSignup prop yet */}
-      <Route path="/signup" element={<LoginPage isSignup={true} />} />
+      {/* No self-serve signup yet — honest page, not the login form */}
+      <Route path="/signup" element={<SignupPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
 

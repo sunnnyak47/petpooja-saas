@@ -72,15 +72,6 @@ const CATEGORIES = [
   { label: 'Others', color: '#94a3b8' },
 ];
 
-const MOCK_INVENTORY = [
-  { id: '1', name: 'Tomatoes', category: 'Vegetables', current_stock: 2.5, unit: 'kg', reorder_point: 5, price: 40, status: 'low' },
-  { id: '2', name: 'Chicken', category: 'Proteins', current_stock: 15, unit: 'kg', reorder_point: 10, price: 280, status: 'ok' },
-  { id: '3', name: 'Basmati Rice', category: 'Grains', current_stock: 8, unit: 'kg', reorder_point: 5, price: 120, status: 'ok' },
-  { id: '4', name: 'Butter', category: 'Dairy', current_stock: 0.5, unit: 'kg', reorder_point: 2, price: 480, status: 'critical' },
-  { id: '5', name: 'Paneer', category: 'Dairy', current_stock: 3, unit: 'kg', reorder_point: 3, price: 320, status: 'ok' },
-  { id: '6', name: 'Onions', category: 'Vegetables', current_stock: 12, unit: 'kg', reorder_point: 8, price: 35, status: 'ok' },
-];
-
 const CATEGORY_COLOR_MAP = Object.fromEntries(
   CATEGORIES.map((c) => [c.label.toLowerCase(), c.color])
 );

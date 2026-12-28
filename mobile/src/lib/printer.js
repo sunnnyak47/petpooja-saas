@@ -170,9 +170,9 @@ export async function printKot(data) {
       return { success: true, method: 'airprint' };
     }
 
-    // Bluetooth stub — in future replace with actual BLE printer SDK
-    console.log('[Printer] Bluetooth print KOT:', data.orderId);
-    return { success: true, method: 'bluetooth_stub' };
+    // Bluetooth printing is NOT implemented (no BLE printer SDK yet).
+    // Report failure honestly — never claim a KOT printed when it did not.
+    return { success: false, method: 'bluetooth', error: 'Bluetooth printing is not supported yet. Use AirPrint/system print, or the kitchen display.' };
   } catch (err) {
     console.warn('[Printer] KOT print failed:', err.message);
     return { success: false, error: err.message };
@@ -189,21 +189,15 @@ export async function printReceipt(data) {
       return { success: true, method: 'airprint' };
     }
 
-    console.log('[Printer] Bluetooth print receipt:', data.orderId);
-    return { success: true, method: 'bluetooth_stub' };
+    return { success: false, method: 'bluetooth', error: 'Bluetooth printing is not supported yet. Use AirPrint/system print.' };
   } catch (err) {
     console.warn('[Printer] Receipt print failed:', err.message);
     return { success: false, error: err.message };
   }
 }
 
-// ─── Bluetooth device discovery (stub) ───────────────────────────────────────
-
+// ─── Bluetooth device discovery ──────────────────────────────────────────────
+// Not implemented: returns no devices rather than invented printers.
 export async function discoverBluetoothPrinters() {
-  // Stub — returns mock devices for UI demo
-  // In production, replace with react-native-ble-plx scan
-  return [
-    { id: 'mock_1', name: 'EPSON TM-T82', address: '00:11:22:33:44:55', rssi: -60 },
-    { id: 'mock_2', name: 'Generic Printer', address: 'AA:BB:CC:DD:EE:FF', rssi: -75 },
-  ];
+  return [];
 }

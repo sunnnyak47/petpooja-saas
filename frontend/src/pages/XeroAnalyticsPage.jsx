@@ -235,10 +235,13 @@ export default function XeroAnalyticsPage() {
   const orgName = connection?.org_name || 'Not Connected';
 
   const handleSeedDemo = async () => {
+    // Demo seeder writes sample financials into this outlet — confirm loudly
+    // so it is never run accidentally in a live restaurant.
+    if (!window.confirm('Load DEMO data? This seeds sample financial records into this outlet for demonstration only. Do NOT use in a live restaurant — demo figures will mix with real analytics.')) return;
     setSeeding(true);
     try {
       await api.post('/xero/seed-demo');
-      toast.success('Demo data loaded! Refreshing…');
+      toast.success('Demo data loaded (sample figures, not real Xero data). Refreshing…');
       await queryClient.invalidateQueries({ queryKey: ['xero-connection'] });
       await queryClient.invalidateQueries({ predicate: q => String(q.queryKey[0]).startsWith('xero-') });
     } catch (err) {
@@ -326,7 +329,7 @@ export default function XeroAnalyticsPage() {
               {/* Demo data fallback */}
               <button onClick={handleSeedDemo} disabled={seeding} className="btn-secondary btn-sm">
                 {seeding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
-                {seeding ? 'Loading…' : 'Load Demo Data'}
+                {seeding ? 'Loading…' : 'Load Demo Data (sample only)'}
               </button>
             </>
           )}

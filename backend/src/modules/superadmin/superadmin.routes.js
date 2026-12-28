@@ -41,6 +41,11 @@ const P = requirePlatformPermission;
 /** POST /api/superadmin/login */
 router.post('/login', validate(superadminLoginSchema), superadminController.login);
 
+/** GET /api/superadmin/config/public — public branding only (name/support contacts).
+ *  Must stay ABOVE the authenticate/isSuperAdmin wall below: guest QR pages
+ *  fetch this without a token. Service returns an allow-listed key set. */
+router.get('/config/public', superadminController.getPublicConfig);
+
 /** GET /api/superadmin/verify — Verify token (any logged-in platform staff) */
 router.get('/verify', authenticate, isSuperAdmin, superadminController.verifyToken);
 

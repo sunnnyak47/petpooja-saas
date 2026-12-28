@@ -507,10 +507,56 @@ async function assignStaff(req, res, next) {
   } catch (error) { next(error); }
 }
 
+/** PATCH /api/orders/:id/assign-customer — link/unlink a customer on an order. */
+async function assignCustomer(req, res, next) {
+  try {
+    const prisma = getDbClient();
+    const { id } = req.params;
+    const { customer_id } = req.body;
+
+    const order = await prisma.order.findFirst({
+      where: { id, is_deleted: false },
+      select: { id: true, outlet_id: true },
+    });
+    if (!order) return sendError(res, 404, 'Order not found');
+
+    let customer = null;
+    if (customer_id !== null) {
+      customer = await prisma.customer.findFirst({
+        where: { id: customer_id, is_deleted: false },
+        select: { id: true, full_name: true, phone: true, head_office_id: true },
+      });
+      if (!customer) return sendError(res, 404, 'Customer not found');
+      // Customers are global-by-phone; if one is stamped to a tenant, it may
+      // only be linked to that tenant's orders.
+      if (customer.head_office_id) {
+        const outlet = await prisma.outlet.findFirst({
+          where: { id: order.outlet_id },
+          select: { head_office_id: true },
+        });
+        if (outlet && outlet.head_office_id !== customer.head_office_id) {
+          return sendError(res, 404, 'Customer not found');
+        }
+      }
+    }
+
+    const updated = await prisma.order.update({
+      where: { id },
+      data: {
+        customer_id: customer ? customer.id : null,
+        customer_name: customer ? customer.full_name : null,
+        customer_phone: customer ? customer.phone : null,
+      },
+    });
+
+    sendSuccess(res, updated, customer ? 'Customer assigned to order' : 'Customer unassigned from order');
+  } catch (error) { next(error); }
+}
+
 module.exports = {
   createOrder, listOrders, getOrder, addItems,
   generateKOT, generateBill, updateStatus, processPayment,
   getBillSummary, splitPreview, recordTender,
   cancelOrder, voidOrder, refundOrder, transferTable, mergeOrder, syncOfflineOrders,
-  sendEBill, applyDiscount, updateNotes, assignStaff, voidItem, punchKOT, addTip,
+  sendEBill, applyDiscount, updateNotes, assignStaff, assignCustomer, voidItem, punchKOT, addTip,
 };

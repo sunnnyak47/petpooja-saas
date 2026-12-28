@@ -196,9 +196,12 @@ router.post('/webhook/:platform', webhookLimiter, express.raw({ type: '*/*' }), 
 /** POST /api/aggregators/simulate/:platform — fire a fake inbound order */
 router.post('/simulate/:platform', authenticate, enforceOutletScope, validate(simulateOrderSchema), async (req, res, next) => {
   try {
+    // Simulation only — gated off in production, always labelled not_live.
+    const { assertSimulationAllowed, labelSimulation } = require('../../utils/simulation');
+    assertSimulationAllowed('Aggregator order simulation');
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const order = await agg.simulateIncomingOrder(outletId, req.params.platform, req.body);
-    sendCreated(res, { order_id: order.id, order_number: order.order_number }, `Simulated ${req.params.platform} order created`);
+    sendCreated(res, labelSimulation({ order_id: order.id, order_number: order.order_number }), `Simulated ${req.params.platform} order created (simulation — not a live order)`);
   } catch (e) { next(e); }
 });
 

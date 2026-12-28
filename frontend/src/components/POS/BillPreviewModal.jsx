@@ -1,4 +1,5 @@
 import Modal from '../Modal';
+import toast from 'react-hot-toast';
 import { Printer, Share2, ClipboardCheck, X } from 'lucide-react';
 import useBranding from '../../hooks/useBranding';
 import { useCurrency } from '../../hooks/useCurrency';
@@ -12,6 +13,28 @@ export default function BillPreviewModal({ isOpen, onClose, order, onPrint }) {
   if (!order) return null;
 
   const formatDate = (date) => new Date(date).toLocaleString();
+
+  const handleShare = async () => {
+    const lines = [
+      order.outlet?.name || branding.platform_name,
+      `Bill ${order.invoice_number || order.order_number || ''}`,
+      ...(order.order_items || []).map(i => `${i.quantity} x ${i.name} — ${symbol}${Number(i.item_total || 0).toFixed(2)}`),
+      `Grand Total: ${symbol}${Number(order.grand_total || 0).toFixed(2)}`,
+    ];
+    const text = lines.join('\n');
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: 'Bill', text });
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        toast.success('Bill summary copied to clipboard');
+      } else {
+        toast.error('Sharing is not supported in this browser');
+      }
+    } catch (err) {
+      if (err?.name !== 'AbortError') toast.error('Could not share bill');
+    }
+  };
 
   // Derive the actual tax-component rate: prefer an explicit rate field on the
   // order, otherwise back it out from the component amount vs. the taxable base.
@@ -34,7 +57,7 @@ export default function BillPreviewModal({ isOpen, onClose, order, onPrint }) {
         <div className="flex-1 bg-white text-gray-900 p-8 rounded-xl shadow-inner overflow-y-auto mb-4 font-mono text-sm leading-tight">
           <div className="text-center mb-6">
             <h2 className="text-xl font-bold uppercase tracking-widest">{order.outlet?.name || `${branding.platform_name} Restaurant`}</h2>
-            <p className="text-[10px] mt-1">{order.outlet?.address || '123 Food Street, Main City'}</p>
+            {order.outlet?.address && <p className="text-[10px] mt-1">{order.outlet.address}</p>}
             {isAU
               ? order.outlet?.abn && <p className="text-[10px]">ABN: {order.outlet.abn}</p>
               : order.outlet?.gstin && <p className="text-[10px]">GSTIN: {order.outlet.gstin}</p>}
@@ -132,7 +155,7 @@ export default function BillPreviewModal({ isOpen, onClose, order, onPrint }) {
           <button onClick={onPrint} className="btn-brand flex-1 py-3 text-sm font-bold flex items-center justify-center gap-2">
             <Printer className="w-4 h-4" /> Print Bill
           </button>
-          <button className="btn-ghost p-3 rounded-xl border border-surface-700">
+          <button onClick={handleShare} title="Share bill summary" aria-label="Share bill summary" className="btn-ghost p-3 rounded-xl border border-surface-700">
             <Share2 className="w-5 h-5 text-surface-400" />
           </button>
         </div>

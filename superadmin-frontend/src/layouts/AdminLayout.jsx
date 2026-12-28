@@ -35,7 +35,6 @@ export default function AdminLayout({ user, onLogout }) {
   };
 
   const displayName = user?.full_name || 'Software Owner';
-  const activeSessions = 143; // Dynamic placeholder
 
   return (
     <div className="flex h-screen overflow-hidden font-sans" style={{ background: 'var(--bg-primary)', color: 'var(--text-primary)' }}>
@@ -143,10 +142,6 @@ export default function AdminLayout({ user, onLogout }) {
               <div className="text-right">
                 <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Server Time (UTC)</p>
                 <p className="text-xs font-mono font-bold text-white mt-0.5">{serverTime}</p>
-              </div>
-              <div className="flex items-center gap-3 px-4 py-2 bg-slate-900 border border-slate-800 rounded-xl" style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}>
-                 <Users size={16} style={{ color: 'var(--accent)' }} />
-                 <span className="text-xs font-black text-white">{activeSessions} Active Sessions</span>
               </div>
            </div>
         </header>

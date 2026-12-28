@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 import api from '../lib/api';
 import toast from 'react-hot-toast';
+import SimulationBanner from '../components/SimulationBanner';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle, XCircle, ArrowRight, X, Globe, Star, RefreshCw, ExternalLink, MessageSquare, TrendingUp, Download, FileSpreadsheet, Calculator, DownloadCloud, LineChart, CreditCard } from 'lucide-react';
 
@@ -281,7 +282,13 @@ export default function AUIntegrationsPage() {
 
   const replyMut = useMutation({
     mutationFn: ({ review_id, reply_text }) => api.post('/integrations/au/google-reviews/reply', { review_id, reply_text }),
-    onSuccess: () => { toast.success('Reply posted to Google!'); setReviewReply(null); setReplyText(''); },
+    onSuccess: (res) => {
+      // Backend Google Reviews is demo data until the Google Business Profile
+      // API is connected — never claim a reply reached Google unless it says so.
+      if (res?.data?.mock === false || res?.mock === false) toast.success('Reply posted to Google!');
+      else toast('Demo mode: reply was NOT posted to Google (integration not live yet).', { icon: '⚠️', duration: 5000 });
+      setReviewReply(null); setReplyText('');
+    },
     onError: e => toast.error(e.message),
   });
 
@@ -456,7 +463,14 @@ export default function AUIntegrationsPage() {
         })}
       </div>
 
-      {/* Google Reviews Panel */}
+      {/* Google Reviews Panel — demo data until GBP API is live */}
+      {status?.google_reviews?.connected && reviews?.mock !== false && (
+        <SimulationBanner title="Google Reviews:">
+          The reviews below are sample/demo data, not your real Google reviews,
+          and replies are not posted to Google until the Google Business Profile
+          integration is connected.
+        </SimulationBanner>
+      )}
       {status?.google_reviews?.connected && reviews?.reviews?.length > 0 && (
         <div className="rounded-2xl border" style={{ background: 'var(--bg-card)', borderColor: 'var(--border)' }}>
           <div className="p-5 border-b flex items-center justify-between" style={{ borderColor: 'var(--border)' }}>

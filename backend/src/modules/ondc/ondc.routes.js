@@ -54,7 +54,7 @@ router.post('/profile/toggle-live', authenticate, enforceOutletScope, validate(t
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const result = await ondcService.toggleLive(outletId, req.body.live);
-    sendSuccess(res, result, req.body.live ? 'Store is now LIVE on ONDC!' : 'Store taken offline');
+    sendSuccess(res, { ...result, simulation: true, not_live: true }, req.body.live ? 'Store marked live (simulation — ONDC integration is not live yet)' : 'Store taken offline');
   } catch (e) { next(e); }
 });
 
@@ -121,6 +121,8 @@ router.post('/webhook', async (req, res, next) => {
 // against another tenant's outlet.
 router.post('/simulate-order', authenticate, enforceOutletScope, validate(simulateOndcOrderSchema), async (req, res, next) => {
   try {
+    const { assertSimulationAllowed } = require('../../utils/simulation');
+    assertSimulationAllowed('ONDC order simulation');
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const profile = await ondcService.getSellerProfile(outletId);
     const { getDbClient } = require('../../config/database');
@@ -140,7 +142,7 @@ router.post('/simulate-order', authenticate, enforceOutletScope, validate(simula
         await getDbClient().ondcSellerProfile.update({ where: { id: profile.id }, data: originalState });
       }
     }
-    sendSuccess(res, result, 'Test ONDC order simulated');
+    sendSuccess(res, result, 'Test ONDC order simulated (simulation — not a live order)');
   } catch (e) { next(e); }
 });
 

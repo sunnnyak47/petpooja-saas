@@ -198,7 +198,9 @@ Object.assign(superadminService, {
       appConfig.jwt.secret,
       { expiresIn: '15m' }
     );
-    return { token, user };
+    // Never leak the owner's password_hash to platform support (T-P1-2).
+    const { password_hash: _ph, ...safeUser } = user;
+    return { token, user: safeUser };
   },
 
   /**

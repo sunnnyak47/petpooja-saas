@@ -20,7 +20,7 @@ async function listCustomers(req, res, next) {
 }
 
 async function getCustomer(req, res, next) {
-  try { sendSuccess(res, await customerService.getCustomer(req.params.id), 'Customer retrieved'); }
+  try { sendSuccess(res, await customerService.getCustomer(req.params.id, req.user), 'Customer retrieved'); }
   catch (e) { next(e); }
 }
 

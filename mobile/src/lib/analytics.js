@@ -1,5 +1,4 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import api from './api';
 
 const EVENTS_KEY = 'analytics_events';
 const BATCH_SIZE = 20;
@@ -44,32 +43,22 @@ class Analytics {
     const events = [...this.queue];
     this.queue = [];
 
+    // No /analytics/events endpoint exists on the backend, so events are
+    // kept on-device only (capped below) instead of POSTing into a 404.
+    // Wire this to a real ingestion endpoint before relying on the data.
     try {
-      // Try sending to backend
-      await api.post('/analytics/events', { events });
-    } catch {
-      // Store locally if offline
-      try {
-        const existing = await AsyncStorage.getItem(EVENTS_KEY);
-        const stored = existing ? JSON.parse(existing) : [];
-        stored.push(...events);
-        // Keep max 500 events locally
-        const trimmed = stored.slice(-500);
-        await AsyncStorage.setItem(EVENTS_KEY, JSON.stringify(trimmed));
-      } catch {}
-    }
+      const existing = await AsyncStorage.getItem(EVENTS_KEY);
+      const stored = existing ? JSON.parse(existing) : [];
+      stored.push(...events);
+      // Keep max 500 events locally
+      const trimmed = stored.slice(-500);
+      await AsyncStorage.setItem(EVENTS_KEY, JSON.stringify(trimmed));
+    } catch {}
   }
 
   async flushStored() {
-    try {
-      const stored = await AsyncStorage.getItem(EVENTS_KEY);
-      if (!stored) return;
-      const events = JSON.parse(stored);
-      if (events.length > 0) {
-        await api.post('/analytics/events', { events });
-        await AsyncStorage.removeItem(EVENTS_KEY);
-      }
-    } catch {}
+    // Nothing to flush to (see flush()); stored events stay on-device.
+    return;
   }
 }
 

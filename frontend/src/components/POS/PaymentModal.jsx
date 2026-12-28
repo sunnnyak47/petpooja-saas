@@ -254,7 +254,14 @@ export default function PaymentModal({
     }
 
     // Mock mode = backend has no real keys → test key, no real signature to verify.
+    // NEVER accept a mock checkout as paid: no money would move while the
+    // order closes as settled. Block honestly and steer to a real tender.
     const isMock = !!order.mock || order.key === 'rzp_test_mock' || String(order.id || '').startsWith('order_mock_');
+    if (isMock) {
+      toast.error('Card payment is not configured yet (mock mode) — payment NOT taken. Use cash or UPI, or configure Razorpay keys.', { duration: 7000 });
+      setProcessing(false);
+      return;
+    }
 
     // 3) Build options from the SERVER response (key + order_id are authoritative).
     const options = {
@@ -278,8 +285,7 @@ export default function PaymentModal({
             razorpay_payment_id: response.razorpay_payment_id,
             razorpay_signature:  response.razorpay_signature,
           });
-          // Accept server-verified signature, or mock mode (no real signature exists).
-          if (res?.data?.verified || isMock) {
+          if (res?.data?.verified) {
             toast.success(`Payment captured: ${response.razorpay_payment_id}`);
             await onSuccess('card', effectiveAmount, response.razorpay_payment_id);
             onClose();

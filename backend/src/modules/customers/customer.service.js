@@ -24,14 +24,21 @@ const notifications = require('../integrations/notification.service');
  *
  * @param {{ role?: string, head_office_id?: string }} [caller]
  * @returns {Promise<object>} A `where`-fragment to spread into the query.
- *   - super_admin (or no caller context): {} (sees all tenants).
- *   - tenant user: requires >=1 order in an outlet of the caller's head office.
+ *   - super_admin: {} (sees all tenants).
+ *   - tenant user: own head_office_id stamp or >=1 order in the head office.
+ *   - no scope: matches nothing (fail closed).
  */
 async function tenantScopeFilter(caller) {
-  // super_admin (and internal/unauthenticated callers) bypass tenant scoping.
-  if (!caller || caller.role === 'super_admin' || !caller.head_office_id) return {};
+  if (caller && caller.role === 'super_admin') return {};
+  // Fail closed (T-P0-5): a tenant caller without a head office (e.g. a
+  // scope-less refreshed token, or no caller context at all) must see NO
+  // customers — previously this returned {} = every tenant's PII.
+  if (!caller || !caller.head_office_id) return { id: { in: [] } };
   return {
-    orders: { some: { outlet: { head_office_id: caller.head_office_id } } },
+    OR: [
+      { head_office_id: caller.head_office_id },
+      { orders: { some: { outlet: { head_office_id: caller.head_office_id } } } },
+    ],
   };
 }
 

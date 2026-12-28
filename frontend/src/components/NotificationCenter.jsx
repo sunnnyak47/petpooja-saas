@@ -458,7 +458,7 @@ export default function NotificationCenter() {
                       No suppliers found.{' '}
                       <button
                         type="button"
-                        onClick={() => { setPoModal(null); setOpen(false); navigate('/suppliers'); }}
+                        onClick={() => { setPoModal(null); setOpen(false); navigate('/purchase-orders'); }}
                         className="underline font-semibold">
                         Add a supplier first →
                       </button>

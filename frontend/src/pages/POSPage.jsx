@@ -693,6 +693,22 @@ export default function POSPage() {
     if (cart.length === 0) return toast.error('Cart is empty');
     if (!ensureTableSelected()) return;
 
+    // Snapshot for the paper KOT before the cart is cleared on success.
+    // "PUNCH KOT & PRINT" must actually print on web (browser print via
+    // PrintService); Electron handles thermal printing in its own path.
+    const kotSnapshot = cart.map(c => ({ name: c.name, quantity: c.quantity, notes: c.notes || null }));
+    const kotTable = selectedTable?.table_number;
+    const kotCovers = covers;
+    const printPaperKOT = (orderId) => {
+      if (IS_ELECTRON) return; // desktop shell prints via IPC/offline engine
+      PrintService.printKOT(
+        { order_number: orderId ? String(orderId).slice(0, 8) : '', table: { table_number: kotTable ?? 'N/A' }, covers: kotCovers },
+        kotSnapshot,
+        null,
+        { name: user?.outlet_name || 'Kitchen' },
+      ).catch(() => toast.error('KOT sent to kitchen display, but paper KOT print failed — check printer/browser print settings.', { duration: 6000 }));
+    };
+
     // ── FAST PATH: new order — single combined punch-kot call ──────────────
     // Correctness over "fire-and-forget": we keep the cart until the server
     // confirms. Clearing instantly then re-adding on failure corrupted the NEXT
@@ -734,6 +750,7 @@ export default function POSPage() {
       // clean state (cart cleared, table released) as a normal punch.
       const finishPunch = (orderId, toastMsg) => {
         toast.success(toastMsg, { id: sendingToast, duration: 2000 });
+        printPaperKOT(orderId);
         dispatch(clearCart());
         setGratuity(0);
         setAppliedLoyaltyPoints(0);
@@ -902,6 +919,7 @@ export default function POSPage() {
       // Offline UX is identical to online — same success toast, no "Saved offline"
       // dead-end. The global OnlineStatusBar already signals offline + queued.
       toast.success('🚀 Sent to Kitchen!');
+      printPaperKOT(orderId);
       dispatch(clearCart());
       if (!selectedTable) {
         setTempOrderId(null);
@@ -1155,6 +1173,36 @@ export default function POSPage() {
     }
   };
 
+  // Fire KOT for a just-created order during payment. A failure here must
+  // NEVER be silent: a paid order that never reaches the kitchen is a
+  // launch-blocking defect. Warn visibly and offer a one-tap retry.
+  const fireKOTOrWarn = async (orderId) => {
+    const attempt = async () => {
+      if (IS_ELECTRON && !isOnline) await hybridAPI.generateKOT(orderId);
+      else await api.post(`/orders/${orderId}/kot`, { outlet_id: outletId });
+    };
+    try {
+      await attempt();
+    } catch (err) {
+      toast.error('⚠️ KOT may not have reached the kitchen! Check the kitchen display.', { duration: 8000 });
+      toast((t) => (
+        <span className="flex items-center gap-3 text-sm">
+          Kitchen ticket failed for this order.
+          <button
+            className="font-bold underline"
+            onClick={async () => {
+              toast.dismiss(t.id);
+              try { await attempt(); toast.success('KOT sent to kitchen ✓'); }
+              catch { toast.error('KOT retry failed — tell the kitchen manually and check KDS.', { duration: 8000 }); }
+            }}
+          >
+            Retry KOT
+          </button>
+        </span>
+      ), { duration: 15000 });
+    }
+  };
+
   const handlePayment = async () => {
     if (cart.length === 0 && !tempOrderId) return toast.error('Cart is empty');
     if (paymentMethod === 'due' && !selectedCustomer) return toast.error('Customer required for Due');
@@ -1164,11 +1212,7 @@ export default function POSPage() {
       if (!orderId) {
         const order = await handleCreateOrderCore('created');
         orderId = order.id;
-        if (IS_ELECTRON && !isOnline) {
-          await hybridAPI.generateKOT(orderId).catch(() => {});
-        } else {
-          await api.post(`/orders/${orderId}/kot`, { outlet_id: outletId }).catch(() => {});
-        }
+        await fireKOTOrWarn(orderId);
       }
 
       const payAmt = paymentMethod === 'part' ? Number(partPaymentAmount) : (billedOrder?.grand_total || cartTotals.total);
@@ -2299,11 +2343,7 @@ export default function POSPage() {
           if (!orderId) {
             const order = await handleCreateOrderCore('created');
             orderId = order.id;
-            if (IS_ELECTRON && !isOnline) {
-              await hybridAPI.generateKOT(orderId).catch(() => {});
-            } else {
-              await api.post(`/orders/${orderId}/kot`, { outlet_id: outletId }).catch(() => {});
-            }
+            await fireKOTOrWarn(orderId);
           }
 
           // ── Part payment → multi-tender endpoint. Records one tender; the order
@@ -2386,7 +2426,11 @@ export default function POSPage() {
           hasKots={tempOrderId && cart.length === 0} // Simplification: if cart is empty but order exists, assume KOTs sent
         />
       )}
-      {showBillPreview && <BillPreviewModal isOpen={showBillPreview} onClose={() => setShowBillPreview(false)} order={billedOrder} onPrint={() => { toast.success('Printing to Thermal...'); setShowBillPreview(false); }} />}
+      {showBillPreview && <BillPreviewModal isOpen={showBillPreview} onClose={() => setShowBillPreview(false)} order={billedOrder} onPrint={() => {
+        PrintService.printBill(billedOrder, { name: user?.outlet_name || 'Restaurant', gstin: user?.gstin, region: isAU ? 'AU' : 'IN' })
+          .then(() => setShowBillPreview(false))
+          .catch(() => toast.error('Print failed — check printer/browser print settings. Bill preview kept open.'));
+      }} />}
       
       {selectedItemForModifiers && (
         <ModifierModal

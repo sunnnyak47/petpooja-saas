@@ -647,7 +647,11 @@ export default function OffersScreen() {
       {/* Header */}
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Offers & Discounts</Text>
-        <TouchableOpacity style={styles.headerBtn}>
+        <TouchableOpacity
+          style={styles.headerBtn}
+          onPress={() => setFilter(FILTERS[(FILTERS.indexOf(filter) + 1) % FILTERS.length])}
+          accessibilityLabel={`Filter offers, currently ${filter}`}
+        >
           <Ionicons name="options-outline" size={20} color="#0f172a" />
         </TouchableOpacity>
       </View>

@@ -451,7 +451,7 @@ export default function POSScreen() {
         }
       }
 
-      // Auto-print KOT if enabled
+      // Auto-print KOT if enabled — surface failure, never assume it printed
       if (autoPrintKot) {
         printKot({
           table: selectedTable?.name || null,
@@ -460,7 +460,11 @@ export default function POSScreen() {
           notes: orderNotes.trim() || null,
           outletName: null,
           orderId: order.id || order.local_id,
-        });
+        }).then((result) => {
+          if (result && result.success === false) {
+            Alert.alert('KOT did not print', result.error || 'The order was sent to the kitchen display, but no paper KOT printed.');
+          }
+        }).catch(() => {});
       }
 
       clearCart();

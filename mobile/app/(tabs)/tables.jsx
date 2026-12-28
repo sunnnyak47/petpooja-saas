@@ -25,13 +25,6 @@ import QRScanner from '../../src/components/QRScanner';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const WAITERS = [
-  { id: 'w1', name: 'Rahul Sharma',  initials: 'RS', color: '#2563eb' },
-  { id: 'w2', name: 'Priya Patel',   initials: 'PP', color: '#475569' },
-  { id: 'w3', name: 'Amit Verma',    initials: 'AV', color: '#16a34a' },
-  { id: 'w4', name: 'Sneha Gupta',   initials: 'SG', color: '#d97706' },
-];
-
 // Floor plan positions — (left, top) in px on a 360-wide canvas (height ~480)
 const FLOOR_POSITIONS = {
   t1:  { left: 20,  top: 20  },
@@ -87,8 +80,6 @@ const formatElapsed = (sinceMs) => {
   return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
 };
 
-const getWaiter = (waiterId) => WAITERS.find(w => w.id === waiterId) || null;
-
 // ─── Skeleton ─────────────────────────────────────────────────────────────────
 
 function TablesSkeleton() {
@@ -105,18 +96,6 @@ function TablesSkeleton() {
           <SkeletonBox key={i} width="47%" height={110} borderRadius={16} color="#f1f5f9" />
         ))}
       </View>
-    </View>
-  );
-}
-
-// ─── WaiterBadge ─────────────────────────────────────────────────────────────
-
-function WaiterBadge({ waiterId, size = 22 }) {
-  const w = getWaiter(waiterId);
-  if (!w) return null;
-  return (
-    <View style={[styles.waiterBadge, { width: size, height: size, borderRadius: size / 2, backgroundColor: w.color }]}>
-      <Text style={[styles.waiterBadgeText, { fontSize: size * 0.36 }]}>{w.initials}</Text>
     </View>
   );
 }
@@ -207,13 +186,6 @@ function GridTableCard({ table, onPress, onLongPress, mergeMode, mergeSourceId }
         </View>
       )}
 
-      {/* Waiter badge bottom right */}
-      {table.waiterId && (
-        <View style={styles.waiterCorner}>
-          <WaiterBadge waiterId={table.waiterId} size={24} />
-        </View>
-      )}
-
       {/* Merged indicator */}
       {table.mergedWith && table.mergedWith.length > 0 && (
         <View style={styles.mergedTag}>
@@ -257,13 +229,7 @@ function FloorTableCard({ table, onPress, onLongPress, mergeMode, mergeSourceId,
       )}
       {table.status === 'reserved' && (
         <Text style={[styles.floorCovers, { color: st.color }]}>📅</Text>
-      )}
-      {table.waiterId && (
-        <View style={styles.floorWaiter}>
-          <WaiterBadge waiterId={table.waiterId} size={16} />
-        </View>
-      )}
-    </Pressable>
+      )}    </Pressable>
   );
 }
 
@@ -319,7 +285,6 @@ function TableDetailModal({
   const router = useRouter();
   const { symbol } = useCurrency();
   const [elapsed, setElapsed] = useState(0);
-  const [showWaiterPicker, setShowWaiterPicker] = useState(false);
 
   useEffect(() => {
     if (!table || !table.sinceMs) return;
@@ -331,7 +296,6 @@ function TableDetailModal({
   if (!table) return null;
   const st = STATUS[table.status] || STATUS.empty;
   const isActive = table.status === 'occupied' || table.status === 'bill_pending';
-  const waiter = getWaiter(table.waiterId);
 
   const orderTotal = table.orders.reduce((s, o) => s + o.price * o.qty, 0);
 
@@ -363,58 +327,22 @@ function TableDetailModal({
         </View>
 
         <ScrollView showsVerticalScrollIndicator={false}>
-          {/* Waiter row */}
+          {/* Waiter row — assignment is order-level on the server and is not
+              wired in mobile yet; do not offer invented waiter names. */}
           <View style={styles.detailGrid}>
             <View style={styles.detailRow}>
               <View style={styles.detailLeft}>
                 <Ionicons name="person-outline" size={14} color="#94a3b8" />
                 <Text style={styles.detailLabel}>Waiter</Text>
               </View>
-              <TouchableOpacity
-                style={styles.waiterPickerBtn}
-                onPress={() => setShowWaiterPicker(v => !v)}
-              >
-                {waiter ? (
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <WaiterBadge waiterId={table.waiterId} size={20} />
-                    <Text style={styles.detailValue}>{waiter.name}</Text>
-                  </View>
-                ) : (
-                  <Text style={[styles.detailValue, { color: '#94a3b8' }]}>Unassigned</Text>
-                )}
-                <Ionicons name="chevron-down" size={13} color="#94a3b8" style={{ marginLeft: 4 }} />
-              </TouchableOpacity>
+              <Text style={[styles.detailValue, { color: '#94a3b8' }]}>Assign from web POS</Text>
             </View>
-
-            {showWaiterPicker && (
-              <View style={styles.waiterDropdown}>
-                <TouchableOpacity
-                  style={styles.waiterOption}
-                  onPress={() => { onAssignWaiter(table.id, null); setShowWaiterPicker(false); }}
-                >
-                  <Text style={[styles.waiterOptionText, { color: '#94a3b8' }]}>None</Text>
-                </TouchableOpacity>
-                {WAITERS.map(w => (
-                  <TouchableOpacity
-                    key={w.id}
-                    style={[styles.waiterOption, table.waiterId === w.id && styles.waiterOptionActive]}
-                    onPress={() => { onAssignWaiter(table.id, w.id); setShowWaiterPicker(false); }}
-                  >
-                    <WaiterBadge waiterId={w.id} size={20} />
-                    <Text style={styles.waiterOptionText}>{w.name}</Text>
-                    {table.waiterId === w.id && (
-                      <Ionicons name="checkmark" size={14} color="#2563eb" style={{ marginLeft: 'auto' }} />
-                    )}
-                  </TouchableOpacity>
-                ))}
-              </View>
-            )}
 
             {/* Covers stepper */}
             <View style={styles.detailRow}>
               <View style={styles.detailLeft}>
                 <Ionicons name="people-outline" size={14} color="#94a3b8" />
-                <Text style={styles.detailLabel}>Covers</Text>
+                <Text style={styles.detailLabel}>Covers (this device only)</Text>
               </View>
               <View style={styles.stepper}>
                 <TouchableOpacity
@@ -593,14 +521,14 @@ function TableDetailModal({
 
           <View style={styles.actionRow}>
             <TouchableOpacity
-              style={[styles.btnOutline, { flex: 1 }]}
-              onPress={() => {
-                setMergeMode(true);
-                onClose();
-              }}
+              style={[styles.btnOutline, { flex: 1, opacity: 0.55 }]}
+              onPress={() => Alert.alert(
+                'Merge not available in mobile yet',
+                'Table merge is not wired to the server in the mobile app, so it is disabled here rather than pretending tables merged. Merge orders from the web POS (Running Orders).'
+              )}
             >
-              <Ionicons name="git-merge-outline" size={15} color="#2563eb" />
-              <Text style={[styles.btnOutlineText, { color: '#2563eb' }]}>Merge Table</Text>
+              <Ionicons name="git-merge-outline" size={15} color="#94a3b8" />
+              <Text style={[styles.btnOutlineText, { color: '#94a3b8' }]}>Merge Table (web only)</Text>
             </TouchableOpacity>
 
             {(table.status === 'bill_pending' || table.status === 'cleaning') && (
@@ -691,6 +619,10 @@ export default function TablesScreen() {
   const [quickVisible, setQuickVisible] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(true);
+  // Table merge is disabled in mobile (not wired to the server; the detail
+  // modal explains and points to web POS). mergeMode can no longer be
+  // entered from the UI; the state machine below is dormant until a real
+  // order-level merge is wired.
   const [mergeMode, setMergeMode] = useState(false);
   const [mergeSourceId, setMergeSourceId] = useState(null);
   const [showQRScanner, setShowQRScanner] = useState(false);

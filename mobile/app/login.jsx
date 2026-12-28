@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
   KeyboardAvoidingView, Platform, ActivityIndicator,
-  Pressable, StatusBar,
+  Pressable, StatusBar, Alert,
 } from 'react-native';
 import Animated, {
   useSharedValue, useAnimatedStyle, withTiming, withSpring,
@@ -11,7 +11,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { useAuth } from '../src/context/AuthContext';
-import { warmup } from '../src/lib/api';
+import api, { warmup } from '../src/lib/api';
 
 /* ── Design tokens — aligned 1:1 with the web MS-RM theme ─────────────── */
 const C = {
@@ -191,7 +191,23 @@ export default function LoginScreen() {
             />
           </View>
 
-          <TouchableOpacity style={styles.forgotRow} activeOpacity={0.7}>
+          <TouchableOpacity
+            style={styles.forgotRow}
+            activeOpacity={0.7}
+            onPress={async () => {
+              const target = email.trim();
+              if (!target) {
+                Alert.alert('Enter your email', 'Type your account email above first, then tap Forgot password.');
+                return;
+              }
+              try {
+                await api.post('/auth/forgot-password-email', { email: target });
+                Alert.alert('Check your email', `If an account exists for ${target}, a password reset link has been sent. Open it on any device to set a new password, then sign in here.`);
+              } catch (err) {
+                Alert.alert('Could not send reset email', err?.response?.data?.message || err?.message || 'Please try again, or reset from the web dashboard.');
+              }
+            }}
+          >
             <Text style={styles.forgotText}>Forgot password?</Text>
           </TouchableOpacity>
 
