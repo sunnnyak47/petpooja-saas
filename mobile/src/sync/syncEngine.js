@@ -24,7 +24,9 @@ import {
   markOrderSynced,
   markOrderSyncFailed,
   getOrderCount,
+  getAbandonedCount,
 } from '../db/offlineOrders';
+import { classifySyncResults } from '../lib/offlinePolicy';
 import { getDb } from '../db/sqlite';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -55,6 +57,7 @@ let _isPushing = false;
 let _lastSyncAt = null;
 let _lastError = null;
 let _pendingCount = 0;
+let _abandonedCount = 0;
 
 // Auto-sync handles
 let _syncInterval = null;
@@ -279,42 +282,29 @@ async function _pushBatch(orders) {
  * @param {Array<Object>} batch  The exact orders passed to _pushBatch, same order.
  */
 async function _handleSyncResponse(syncResult, batch) {
-  const results = Array.isArray(syncResult) ? syncResult : [];
+  const { synced, failed } = classifySyncResults(syncResult, batch);
+  const byId = new Map((batch || []).map((o) => [o.id, o]));
 
-  results.forEach((result, index) => {
-    const localOrder = batch[index];
-    if (!localOrder) return;
-
-    const status = result?.status;
-
-    // 'synced' → server created it now (result.id is the new server order id).
-    // 'exists' → server already had an order with our id from a prior push; treat
-    //            as success so we stop re-pushing (this is the dedup path).
-    if (status === 'synced' || status === 'exists') {
-      const cloudId = result.id || localOrder.cloud_id || localOrder.id;
-      try {
-        markOrderSynced(localOrder.id, cloudId);
-      } catch (e) {
-        console.warn('[SyncEngine] Failed to mark order synced:', localOrder.id, e.message);
-      }
-      return;
+  for (const { localId, cloudId } of synced) {
+    try {
+      markOrderSynced(localId, cloudId);
+    } catch (e) {
+      console.warn('[SyncEngine] Failed to mark order synced:', localId, e.message);
     }
+  }
 
-    // 'failed' (or anything unexpected) → back off and retry, or abandon after
-    // exhausting attempts. Never mark synced.
-    const newAttemptCount = (localOrder.sync_attempts || 0) + 1;
-    const reason = result?.error || `Unexpected sync status: ${status}`;
+  // 'failed' (or anything unexpected) → back off and retry, or abandon after
+  // exhausting attempts. Never mark synced.
+  for (const { localId, reason } of failed) {
+    const localOrder = byId.get(localId);
+    const newAttemptCount = (localOrder?.sync_attempts || 0) + 1;
     if (newAttemptCount >= MAX_RETRY_ATTEMPTS) {
-      markOrderSyncFailed(localOrder.id, `Max retries exceeded: ${reason}`);
-      _markOrderAbandoned(localOrder.id, `Failed after ${MAX_RETRY_ATTEMPTS} attempts`);
+      markOrderSyncFailed(localId, `Max retries exceeded: ${reason}`);
+      _markOrderAbandoned(localId, `Failed after ${MAX_RETRY_ATTEMPTS} attempts`);
     } else {
-      _setOrderRetry(
-        localOrder.id,
-        newAttemptCount,
-        Date.now() + _getBackoffDelay(newAttemptCount)
-      );
+      _setOrderRetry(localId, newAttemptCount, Date.now() + _getBackoffDelay(newAttemptCount));
     }
-  });
+  }
 
   // A shorter response than the batch means the server never reported on the tail
   // orders (partial failure). Leave them pending — a later push retries them; they
@@ -382,6 +372,7 @@ export const SyncEngine = {
     // Load initial pending count
     try {
       _pendingCount = getOrderCount(outletId, { synced: 0 });
+      _abandonedCount = getAbandonedCount(outletId);
     } catch (e) {
       _pendingCount = 0;
     }
@@ -478,9 +469,17 @@ export const SyncEngine = {
     _notifyListeners();
 
     try {
-      // Pull first so POS has fresh menu/tables, then push pending orders
-      await SyncEngine.pullData();
+      // Pull first so POS has fresh menu/tables — but a pull failure must
+      // never block pushing queued sales (they are the money path).
+      let pullError = null;
+      try {
+        await SyncEngine.pullData();
+      } catch (e) {
+        pullError = e;
+        console.warn('[SyncEngine] Pull failed, still pushing:', e.message);
+      }
       await SyncEngine.pushOrders();
+      if (pullError) throw pullError;
 
       await _persistLastSync();
       _lastError = null;
@@ -494,6 +493,7 @@ export const SyncEngine = {
       // Refresh pending count
       try {
         _pendingCount = getOrderCount(_outletId, { synced: 0 });
+        _abandonedCount = getAbandonedCount(_outletId);
       } catch (e) {
         // Non-critical
       }
@@ -571,7 +571,7 @@ export const SyncEngine = {
 
     try {
       // Get all pending orders (synced = 0) with their items
-      const allPending = getPendingOrders();
+      const allPending = getPendingOrders(_outletId);
 
       if (!allPending || allPending.length === 0) {
         _pendingCount = 0;
@@ -631,15 +631,12 @@ export const SyncEngine = {
         } catch (e) {
           console.warn('[SyncEngine] Batch push failed:', e.message);
 
-          // Network-level failure — increment attempt count for all in batch
+          // Batch-level failure = transport/auth/server trouble, NOT a
+          // per-order verdict (those come back as status:'failed'). Back
+          // off and retry later WITHOUT burning the abandon budget — a
+          // weekend of server 500s must not silently drop queued sales.
           for (const order of batch) {
-            const newAttemptCount = (order.sync_attempts || 0) + 1;
-            if (newAttemptCount >= MAX_RETRY_ATTEMPTS) {
-              markOrderSyncFailed(order.id, e.message);
-              _markOrderAbandoned(order.id, `Failed after ${MAX_RETRY_ATTEMPTS} attempts`);
-            } else {
-              _setOrderRetry(order.id, newAttemptCount, now + _getBackoffDelay(newAttemptCount));
-            }
+            _setOrderRetry(order.id, order.sync_attempts || 0, now + _getBackoffDelay(1));
           }
           totalFailed += batch.length;
 
@@ -666,6 +663,7 @@ export const SyncEngine = {
       // Update pending count
       try {
         _pendingCount = getOrderCount(_outletId, { synced: 0 });
+        _abandonedCount = getAbandonedCount(_outletId);
       } catch (e) {
         // Non-critical
       }
@@ -686,6 +684,7 @@ export const SyncEngine = {
       isSyncing: _isSyncing,
       lastSyncAt: _lastSyncAt,
       pendingCount: _pendingCount,
+      abandonedCount: _abandonedCount,
       lastError: _lastError,
       isOnline: _isOnline,
       isInitialized: _initialized,
@@ -729,6 +728,7 @@ export const SyncEngine = {
     _isPushing = false;
     _lastError = null;
     _pendingCount = 0;
+    _abandonedCount = 0;
     _lastSyncAt = null;
 
     console.warn('[SyncEngine] Destroyed');

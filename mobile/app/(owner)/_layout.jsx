@@ -274,6 +274,10 @@ export default function OwnerLayout() {
           options={{ title: 'SUPPORT', href: null }}
         />
         <Tabs.Screen
+          name="policy"
+          options={{ title: 'PRIVACY', href: null }}
+        />
+        <Tabs.Screen
           name="profile"
           options={{ title: 'PROFILE', href: null }}
         />

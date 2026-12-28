@@ -21,6 +21,7 @@ import {
   Pressable,
   Dimensions,
   RefreshControl,
+  Image,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -38,6 +39,13 @@ import { useOfflineMenu } from '../../src/hooks/useOfflineMenu';
 import { useOutlet } from '../../src/context/OutletContext';
 import { useCurrency } from '../../src/hooks/useCurrency';
 import { useCreateMenuItem, useUpdateMenuItem, useDeleteMenuItem } from '../../src/hooks/useApi';
+import api from '../../src/lib/api';
+import * as DocumentPicker from 'expo-document-picker';
+
+// Backend error message helper (Joi/server message, never silent).
+function errMsg(e, fallback) {
+  return e?.response?.data?.message || e?.response?.data?.error || e?.message || fallback;
+}
 
 // ─── Design Tokens ────────────────────────────────────────────────────────────
 const C = {
@@ -56,15 +64,8 @@ const C = {
 const { width: SCREEN_W } = Dimensions.get('window');
 
 // ─── Category Config ──────────────────────────────────────────────────────────
-const DEFAULT_CATEGORIES = [
-  'Starters',
-  'Mains',
-  'Breads',
-  'Rice',
-  'Desserts',
-  'Drinks',
-  'Specials',
-];
+// Categories come ONLY from the backend (/menu/categories via offline sync).
+// No hardcoded default list — fake categories could not create items.
 
 const CATEGORY_COLORS = {
   Starters: '#E07843',
@@ -214,7 +215,11 @@ function MenuItemCard({
 
           {/* Photo placeholder */}
           <View style={[styles.photoPlaceholder, { backgroundColor: catBg(item.category) }]}>
-            <Text style={styles.photoEmoji}>{item.isVeg ? '🥗' : '🍗'}</Text>
+            {item.image_url ? (
+              <Image source={{ uri: item.image_url }} style={{ width: '100%', height: '100%', borderRadius: 12 }} resizeMode="cover" />
+            ) : (
+              <Text style={styles.photoEmoji}>{item.foodType === 'egg' ? '🥚' : item.isVeg ? '🥗' : '🍗'}</Text>
+            )}
             {item.isSpecial && (
               <View style={styles.specialBadge}>
                 <Text style={{ fontSize: 9 }}>⭐</Text>
@@ -229,7 +234,7 @@ function MenuItemCard({
               <View
                 style={[
                   styles.vegDot,
-                  { backgroundColor: item.isVeg ? C.success : C.error },
+                  { backgroundColor: item.foodType === 'egg' ? C.gold : item.isVeg ? C.success : C.error },
                 ]}
               />
               <Text
@@ -240,7 +245,7 @@ function MenuItemCard({
               </Text>
               {item.isSeasonal && (
                 <View style={styles.seasonalBadge}>
-                  <Text style={styles.seasonalText}>SEASONAL</Text>
+                  <Text style={styles.seasonalText}>NEW</Text>
                 </View>
               )}
             </View>
@@ -264,13 +269,27 @@ function MenuItemCard({
               )}
             </View>
 
-            {/* Rating + orders */}
-            <View style={styles.metaRow}>
-              <Ionicons name="star" size={11} color={C.gold} />
-              <Text style={styles.ratingText}>{item.rating.toFixed(1)}</Text>
-              <Text style={styles.metaDot}>·</Text>
-              <Text style={styles.orderCountText}>{item.orders} orders</Text>
-            </View>
+            {/* Real meta only: description + flags (no fake rating/orders) */}
+            {(item.description || item.isBestseller || (item.addons?.length ?? 0) > 0) && (
+              <View style={styles.metaRow}>
+                {item.isBestseller && (
+                  <>
+                    <Ionicons name="flame" size={11} color={C.gold} />
+                    <Text style={styles.ratingText}>Bestseller</Text>
+                    <Text style={styles.metaDot}>·</Text>
+                  </>
+                )}
+                {(item.addons?.length ?? 0) > 0 && (
+                  <>
+                    <Text style={styles.orderCountText}>{item.addons.length} add-ons</Text>
+                    {item.description ? <Text style={styles.metaDot}>·</Text> : null}
+                  </>
+                )}
+                {item.description ? (
+                  <Text style={styles.orderCountText} numberOfLines={1}>{item.description}</Text>
+                ) : null}
+              </View>
+            )}
           </View>
 
           {/* Right: price + toggle */}
@@ -323,7 +342,7 @@ function LineItemRow({ item, onDelete, onChangeName, onChangePrice }) {
 }
 
 // ─── Add / Edit Modal ─────────────────────────────────────────────────────────
-function MenuItemModal({ visible, item, categories, onClose, onSave, onDelete }) {
+function MenuItemModal({ visible, item, categories, outletId, onClose, onSave, onDelete }) {
   const isEdit = !!item;
   const insets = useSafeAreaInsets();
   const { symbol } = useCurrency();
@@ -332,12 +351,18 @@ function MenuItemModal({ visible, item, categories, onClose, onSave, onDelete })
   const [description, setDescription] = useState('');
   const [price, setPrice] = useState('');
   const [category, setCategory] = useState('');
-  const [isVeg, setIsVeg] = useState(true);
+  const [foodType, setFoodType] = useState('veg');
   const [available, setAvailable] = useState(true);
-  const [isSeasonal, setIsSeasonal] = useState(false);
-  const [isSpecial, setIsSpecial] = useState(false);
+  const [isSeasonal, setIsSeasonal] = useState(false); // backend: is_new
+  const [isSpecial, setIsSpecial] = useState(false); // backend: is_recommended
+  const [isBestseller, setIsBestseller] = useState(false);
+  const [imageUrl, setImageUrl] = useState('');
+  const [uploading, setUploading] = useState(false);
   const [variants, setVariants] = useState([]);
   const [addons, setAddons] = useState([]);
+  const [addonGroups, setAddonGroups] = useState([]);
+  const [addonGroupId, setAddonGroupId] = useState(null);
+  const [newGroupName, setNewGroupName] = useState('');
 
   useEffect(() => {
     if (visible) {
@@ -346,23 +371,33 @@ function MenuItemModal({ visible, item, categories, onClose, onSave, onDelete })
         setDescription(item.description ?? '');
         setPrice(String(item.price ?? ''));
         setCategory(item.category ?? '');
-        setIsVeg(item.isVeg !== false);
+        setFoodType(item.foodType || (item.isVeg === false ? 'non_veg' : 'veg'));
         setAvailable(item.available !== false);
         setIsSeasonal(!!item.isSeasonal);
         setIsSpecial(!!item.isSpecial);
-        setVariants((item.variants ?? []).map((v) => ({ ...v })));
-        setAddons((item.addons ?? []).map((a) => ({ ...a })));
+        setIsBestseller(!!item.isBestseller);
+        setImageUrl(item.image_url || '');
+        // Backend variants carry price_addition (delta vs base); UI edits full price.
+        setVariants((item.variants ?? []).map((v) => ({
+          ...v,
+          price: v.price != null ? Number(v.price) : (Number(item.price) || 0) + (Number(v.price_addition) || 0),
+        })));
+        setAddons((item.addons ?? []).map((a) => ({ ...a, price: Number(a.price) || 0 })));
+        setAddonGroupId(item.addons?.[0]?.addon_group_id || null);
       } else {
         setName('');
         setDescription('');
         setPrice('');
         setCategory('');
-        setIsVeg(true);
+        setFoodType('veg');
         setAvailable(true);
         setIsSeasonal(false);
         setIsSpecial(false);
+        setIsBestseller(false);
+        setImageUrl('');
         setVariants([]);
         setAddons([]);
+        setAddonGroupId(null);
       }
     }
   }, [visible, item]);
@@ -409,6 +444,60 @@ function MenuItemModal({ visible, item, categories, onClose, onSave, onDelete })
     );
   }, []);
 
+  // Addons REQUIRE a real addon_group_id (backend Joi). Load groups when open.
+  useEffect(() => {
+    if (!visible || !outletId) return;
+    let cancelled = false;
+    api.get('/menu/addon-groups', { params: { outlet_id: outletId } })
+      .then((res) => {
+        if (cancelled) return;
+        const raw = res?.data?.data ?? res?.data ?? [];
+        const groups = Array.isArray(raw) ? raw : (raw.groups || []);
+        setAddonGroups(groups);
+        setAddonGroupId((prev) => prev || groups[0]?.id || null);
+      })
+      .catch(() => { if (!cancelled) setAddonGroups([]); });
+    return () => { cancelled = true; };
+  }, [visible, outletId]);
+
+  const createAddonGroup = useCallback(async () => {
+    const groupName = newGroupName.trim();
+    if (groupName.length < 2) { Alert.alert('Validation', 'Addon group name needs at least 2 characters.'); return; }
+    if (!outletId) { Alert.alert('No outlet', 'Select an outlet first.'); return; }
+    try {
+      const res = await api.post('/menu/addon-groups', { outlet_id: outletId, name: groupName, min_selection: 0, max_selection: 5, is_required: false });
+      const group = res?.data?.data ?? res?.data;
+      if (group?.id) {
+        setAddonGroups((prev) => [...prev, group]);
+        setAddonGroupId(group.id);
+        setNewGroupName('');
+      } else {
+        Alert.alert('Could not create group', 'Server did not return the new group. Pull to refresh and retry.');
+      }
+    } catch (e) {
+      Alert.alert('Could not create group', errMsg(e, 'Please retry.'));
+    }
+  }, [newGroupName, outletId]);
+
+  const pickPhoto = useCallback(async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({ type: 'image/*', copyToCacheDirectory: true });
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      setUploading(true);
+      const form = new FormData();
+      form.append('image', { uri: asset.uri, name: asset.name || 'menu-item.jpg', type: asset.mimeType || 'image/jpeg' });
+      const res = await api.post('/menu/upload-image', form, { headers: { 'Content-Type': 'multipart/form-data' } });
+      const url = res?.data?.data?.url || res?.data?.url;
+      if (url) setImageUrl(url);
+      else Alert.alert('Upload failed', 'Server did not return an image URL.');
+    } catch (e) {
+      Alert.alert('Upload failed', errMsg(e, 'Please retry.'));
+    } finally {
+      setUploading(false);
+    }
+  }, []);
+
   const handleSave = useCallback(() => {
     if (!name.trim()) {
       Alert.alert('Validation', 'Item name is required.');
@@ -423,19 +512,27 @@ function MenuItemModal({ visible, item, categories, onClose, onSave, onDelete })
       Alert.alert('Validation', 'Please enter a valid price.');
       return;
     }
+    const cleanAddons = addons.filter((a) => a.name.trim());
+    if (cleanAddons.length > 0 && !addonGroupId && !cleanAddons.every((a) => a.addon_group_id)) {
+      Alert.alert('Pick an addon group', 'Add-ons must belong to a group. Select one above or create a new group first.');
+      return;
+    }
     onSave({
       name: name.trim(),
       description: description.trim(),
       price: parsedPrice,
       category,
-      isVeg,
+      foodType,
+      isVeg: foodType === 'veg',
       available,
       isSeasonal,
       isSpecial,
+      isBestseller,
+      image_url: imageUrl || null,
       variants: variants.filter((v) => v.name.trim()),
-      addons: addons.filter((a) => a.name.trim()),
+      addons: cleanAddons.map((a) => ({ ...a, addon_group_id: a.addon_group_id || addonGroupId })),
     });
-  }, [name, description, price, category, isVeg, available, isSeasonal, isSpecial, variants, addons, onSave]);
+  }, [name, description, price, category, foodType, available, isSeasonal, isSpecial, isBestseller, imageUrl, variants, addons, addonGroupId, onSave]);
 
   const confirmDelete = useCallback(() => {
     Alert.alert(
@@ -484,10 +581,17 @@ function MenuItemModal({ visible, item, categories, onClose, onSave, onDelete })
             <TouchableOpacity
               style={ms.photoPlaceholder}
               activeOpacity={0.75}
-              onPress={() => Alert.alert('Photo upload not available', 'Item photos cannot be uploaded from the mobile app yet. Add the photo from the web dashboard; it will then show here.')}
+              onPress={pickPhoto}
+              disabled={uploading}
             >
-              <Ionicons name="camera-outline" size={28} color={C.text3} />
-              <Text style={ms.addPhotoText}>Add Photo (web only)</Text>
+              {imageUrl ? (
+                <Image source={{ uri: imageUrl }} style={{ width: '100%', height: 120, borderRadius: 12 }} resizeMode="cover" />
+              ) : (
+                <>
+                  <Ionicons name="camera-outline" size={28} color={C.text3} />
+                  <Text style={ms.addPhotoText}>{uploading ? 'Uploading…' : 'Add Photo'}</Text>
+                </>
+              )}
             </TouchableOpacity>
 
             {/* Item Name */}
@@ -567,40 +671,28 @@ function MenuItemModal({ visible, item, categories, onClose, onSave, onDelete })
               </View>
             </View>
 
-            {/* Veg / Non-Veg */}
+            {/* Veg / Egg / Non-Veg (backend food_type enum) */}
             <View style={ms.fieldGroup}>
               <Text style={ms.fieldLabel}>TYPE</Text>
               <View style={ms.twoButtonRow}>
-                <TouchableOpacity
-                  style={[ms.typeBtn, isVeg && { backgroundColor: C.success, borderColor: C.success }]}
-                  onPress={() => setIsVeg(true)}
-                  activeOpacity={0.75}
-                >
-                  <View
-                    style={[
-                      ms.vegDotBtn,
-                      { backgroundColor: isVeg ? '#FFF' : C.success },
-                    ]}
-                  />
-                  <Text style={[ms.typeBtnText, isVeg && { color: '#FFF' }]}>
-                    Veg
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[ms.typeBtn, !isVeg && { backgroundColor: C.error, borderColor: C.error }]}
-                  onPress={() => setIsVeg(false)}
-                  activeOpacity={0.75}
-                >
-                  <View
-                    style={[
-                      ms.vegDotBtn,
-                      { backgroundColor: !isVeg ? '#FFF' : C.error },
-                    ]}
-                  />
-                  <Text style={[ms.typeBtnText, !isVeg && { color: '#FFF' }]}>
-                    Non-Veg
-                  </Text>
-                </TouchableOpacity>
+                {[
+                  { key: 'veg', label: 'Veg', color: C.success },
+                  { key: 'egg', label: 'Egg', color: C.gold },
+                  { key: 'non_veg', label: 'Non-Veg', color: C.error },
+                ].map((t) => {
+                  const active = foodType === t.key;
+                  return (
+                    <TouchableOpacity
+                      key={t.key}
+                      style={[ms.typeBtn, active && { backgroundColor: t.color, borderColor: t.color }]}
+                      onPress={() => setFoodType(t.key)}
+                      activeOpacity={0.75}
+                    >
+                      <View style={[ms.vegDotBtn, { backgroundColor: active ? '#FFF' : t.color }]} />
+                      <Text style={[ms.typeBtnText, active && { color: '#FFF' }]}>{t.label}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
             </View>
 
@@ -614,17 +706,24 @@ function MenuItemModal({ visible, item, categories, onClose, onSave, onDelete })
                 separator
               />
               <ToggleRow
-                label="Seasonal"
-                sub='Shows "SEASONAL" badge'
+                label="New / Seasonal"
+                sub='Shows "NEW" badge'
                 value={isSeasonal}
                 onChange={setIsSeasonal}
                 separator
               />
               <ToggleRow
                 label="Chef's Special"
-                sub="Shows ⭐ on card"
+                sub="Recommended — shows ⭐ on card"
                 value={isSpecial}
                 onChange={setIsSpecial}
+                separator
+              />
+              <ToggleRow
+                label="Bestseller"
+                sub="Shows Bestseller tag on card"
+                value={isBestseller}
+                onChange={setIsBestseller}
                 separator={false}
               />
             </View>
@@ -633,7 +732,7 @@ function MenuItemModal({ visible, item, categories, onClose, onSave, onDelete })
             <View style={ms.fieldGroup}>
               <View style={ms.sectionHeader}>
                 <Text style={ms.sectionTitle}>VARIANTS</Text>
-                <Text style={ms.sectionSub}>e.g. Half / Full</Text>
+                <Text style={ms.sectionSub}>full price per variant, e.g. Half / Full</Text>
               </View>
               {variants.map((v) => (
                 <LineItemRow
@@ -659,6 +758,36 @@ function MenuItemModal({ visible, item, categories, onClose, onSave, onDelete })
               <View style={ms.sectionHeader}>
                 <Text style={ms.sectionTitle}>ADD-ONS</Text>
                 <Text style={ms.sectionSub}>e.g. Extra Cheese +30</Text>
+              </View>
+              {/* Addons need a real group (backend addon_group_id) */}
+              <View style={ms.pillsRow}>
+                {addonGroups.map((g) => {
+                  const active = addonGroupId === g.id;
+                  return (
+                    <PressCard
+                      key={g.id}
+                      scaleDown={0.93}
+                      onPress={() => setAddonGroupId(g.id)}
+                      style={[ms.categoryPill, active && { backgroundColor: C.indigo, borderColor: C.indigo }]}
+                    >
+                      <Text style={[ms.categoryPillText, active && ms.categoryPillTextActive]}>{g.name}</Text>
+                    </PressCard>
+                  );
+                })}
+              </View>
+              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+                <TextInput
+                  style={[ms.input, { flex: 1 }]}
+                  placeholder="New addon group (e.g. Extras)"
+                  placeholderTextColor="#AAAAAA"
+                  value={newGroupName}
+                  onChangeText={setNewGroupName}
+                  returnKeyType="done"
+                  onSubmitEditing={createAddonGroup}
+                />
+                <TouchableOpacity style={ms.addLineBtn} onPress={createAddonGroup} activeOpacity={0.75}>
+                  <Text style={ms.addLineBtnText}>Create group</Text>
+                </TouchableOpacity>
               </View>
               {addons.map((a) => (
                 <LineItemRow
@@ -730,44 +859,49 @@ function ToggleRow({ label, sub, value, onChange, separator }) {
 }
 
 // ─── Category Management Modal ────────────────────────────────────────────────
-function CategoryModal({ visible, categories, itemCounts, onClose, onSave }) {
-  const [cats, setCats] = useState([]);
-
-  useEffect(() => {
-    if (visible) setCats([...categories]);
-  }, [visible, categories]);
-
+// Real backend CRUD: POST/PATCH/DELETE /menu/categories. Each action saves
+// immediately (no local-only list that vanishes / blocks item creation).
+function CategoryModal({ visible, categoryObjs, itemCounts, onClose, onAdd, onRename, onDelete }) {
   const [newCat, setNewCat] = useState('');
+  const [editingId, setEditingId] = useState(null);
+  const [editName, setEditName] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => { if (!visible) { setNewCat(''); setEditingId(null); } }, [visible]);
+
+  const run = useCallback(async (fn) => {
+    setBusy(true);
+    try { await fn(); } finally { setBusy(false); }
+  }, []);
 
   const addCat = useCallback(() => {
     const trimmed = newCat.trim();
-    if (!trimmed) return;
-    if (cats.includes(trimmed)) {
-      Alert.alert('Duplicate', 'Category already exists.');
-      return;
+    if (trimmed.length < 2) { Alert.alert('Validation', 'Category name needs at least 2 characters.'); return; }
+    if (categoryObjs.some((c) => c.name.toLowerCase() === trimmed.toLowerCase())) {
+      Alert.alert('Duplicate', 'Category already exists.'); return;
     }
-    setCats((prev) => [...prev, trimmed]);
-    setNewCat('');
-  }, [newCat, cats]);
+    run(async () => { if (await onAdd(trimmed)) setNewCat(''); });
+  }, [newCat, categoryObjs, onAdd, run]);
+
+  const saveRename = useCallback((cat) => {
+    const trimmed = editName.trim();
+    if (trimmed.length < 2) { Alert.alert('Validation', 'Category name needs at least 2 characters.'); return; }
+    run(async () => { if (await onRename(cat, trimmed)) setEditingId(null); });
+  }, [editName, onRename, run]);
 
   const removeCat = useCallback((cat) => {
-    if ((itemCounts[cat] ?? 0) > 0) {
-      Alert.alert(
-        'Cannot Delete',
-        `"${cat}" has ${itemCounts[cat]} item(s). Reassign them first.`
-      );
+    if ((itemCounts[cat.name] ?? 0) > 0) {
+      Alert.alert('Cannot Delete', `"${cat.name}" has ${itemCounts[cat.name]} item(s). Reassign them first.`);
       return;
     }
-    setCats((prev) => prev.filter((c) => c !== cat));
-  }, [itemCounts]);
+    Alert.alert('Delete Category', `Delete "${cat.name}"?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => run(() => onDelete(cat)) },
+    ]);
+  }, [itemCounts, onDelete, run]);
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
-    >
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <Pressable style={cm.overlay} onPress={onClose} />
       <View style={cm.sheet}>
         <View style={cm.handleBar} />
@@ -777,31 +911,51 @@ function CategoryModal({ visible, categories, itemCounts, onClose, onSave }) {
             <Ionicons name="close" size={18} color={C.text1} />
           </TouchableOpacity>
         </View>
-        <ScrollView
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={cm.scrollContent}
-          keyboardShouldPersistTaps="handled"
-        >
-          {cats.map((cat) => (
-            <View key={cat} style={cm.catRow}>
-              <View
-                style={[cm.catDot, { backgroundColor: catColor(cat) }]}
-              />
-              <Text style={cm.catName}>{cat}</Text>
-              <View style={cm.catCount}>
-                <Text style={cm.catCountText}>{itemCounts[cat] ?? 0}</Text>
-              </View>
-              <TouchableOpacity
-                onPress={() => removeCat(cat)}
-                hitSlop={8}
-                style={cm.catDeleteBtn}
-              >
-                <Ionicons name="trash-outline" size={16} color={C.error} />
-              </TouchableOpacity>
+        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={cm.scrollContent} keyboardShouldPersistTaps="handled">
+          {categoryObjs.length === 0 && (
+            <Text style={{ color: C.text3, marginBottom: 12 }}>No categories yet — add your first one below.</Text>
+          )}
+          {categoryObjs.map((cat) => (
+            <View key={cat.id} style={cm.catRow}>
+              <View style={[cm.catDot, { backgroundColor: catColor(cat.name) }]} />
+              {editingId === cat.id ? (
+                <>
+                  <TextInput
+                    style={[cm.input, { flex: 1 }]}
+                    value={editName}
+                    onChangeText={setEditName}
+                    autoFocus
+                    returnKeyType="done"
+                    onSubmitEditing={() => saveRename(cat)}
+                  />
+                  <TouchableOpacity onPress={() => saveRename(cat)} hitSlop={8} disabled={busy} style={cm.catDeleteBtn}>
+                    <Ionicons name="checkmark" size={18} color={C.success} />
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => setEditingId(null)} hitSlop={8} style={cm.catDeleteBtn}>
+                    <Ionicons name="close" size={18} color={C.text3} />
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <>
+                  <Text style={cm.catName}>{cat.name}</Text>
+                  <View style={cm.catCount}>
+                    <Text style={cm.catCountText}>{itemCounts[cat.name] ?? 0}</Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => { setEditingId(cat.id); setEditName(cat.name); }}
+                    hitSlop={8}
+                    style={cm.catDeleteBtn}
+                  >
+                    <Ionicons name="pencil-outline" size={16} color={C.indigo} />
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => removeCat(cat)} hitSlop={8} disabled={busy} style={cm.catDeleteBtn}>
+                    <Ionicons name="trash-outline" size={16} color={C.error} />
+                  </TouchableOpacity>
+                </>
+              )}
             </View>
           ))}
 
-          {/* Add new category */}
           <View style={cm.addCatRow}>
             <TextInput
               style={[cm.input, { flex: 1 }]}
@@ -812,21 +966,13 @@ function CategoryModal({ visible, categories, itemCounts, onClose, onSave }) {
               returnKeyType="done"
               onSubmitEditing={addCat}
             />
-            <TouchableOpacity
-              style={cm.addCatBtn}
-              onPress={addCat}
-              activeOpacity={0.8}
-            >
+            <TouchableOpacity style={cm.addCatBtn} onPress={addCat} activeOpacity={0.8} disabled={busy}>
               <Ionicons name="add" size={20} color="#FFF" />
             </TouchableOpacity>
           </View>
 
-          <TouchableOpacity
-            style={cm.saveBtn}
-            onPress={() => onSave(cats)}
-            activeOpacity={0.85}
-          >
-            <Text style={cm.saveBtnText}>Save Categories</Text>
+          <TouchableOpacity style={cm.saveBtn} onPress={onClose} activeOpacity={0.85}>
+            <Text style={cm.saveBtnText}>Done</Text>
           </TouchableOpacity>
         </ScrollView>
       </View>
@@ -885,7 +1031,7 @@ export default function MenuItemsScreen() {
   }, [offlineCategories]);
 
   const [items, setItems] = useState([]);
-  const [categories, setCategories] = useState(DEFAULT_CATEGORIES);
+  const [categories, setCategories] = useState([]); // backend names only
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState('All');
   const [loading, setLoading] = useState(true);
@@ -900,17 +1046,16 @@ export default function MenuItemsScreen() {
         category: offlineCategories?.find(c => c.id === item.category_id)?.name || 'Uncategorized',
         category_id: item.category_id,
         isVeg: item.is_veg || false,
+        foodType: item.data?.food_type || (item.is_veg ? 'veg' : 'non_veg'),
         available: item.is_available !== false,
         is_available: item.is_available !== false,
-        image_url: item.image_url,
+        image_url: item.image_url || item.data?.image_url || null,
         variants: item.variants || [],
         addons: item.addons || [],
-        description: item.description || '',
-        rating: item.rating || 0,
-        orders: item.orders || 0,
-        isSeasonal: item.is_seasonal || false,
-        isSpecial: item.is_special || false,
-        ...item,
+        description: item.description || item.data?.description || '',
+        isSeasonal: !!(item.is_new ?? item.data?.is_new),
+        isSpecial: !!(item.is_recommended ?? item.data?.is_recommended),
+        isBestseller: !!(item.is_bestseller ?? item.data?.is_bestseller),
       })));
     }
   }, [offlineItems, offlineCategories]);
@@ -925,12 +1070,9 @@ export default function MenuItemsScreen() {
 
   // Populate categories from offline data
   useEffect(() => {
-    if (offlineCategories && offlineCategories.length > 0) {
-      const catNames = offlineCategories.map(c => c.name).filter(Boolean);
-      if (catNames.length > 0) {
-        setCategories(catNames);
-      }
-    }
+    const catNames = (offlineCategories || []).map(c => c.name).filter(Boolean);
+    setCategories(catNames);
+    setActiveCategory((prev) => (prev === 'All' || catNames.includes(prev) ? prev : 'All'));
   }, [offlineCategories]);
 
   // Auto-refresh if stale
@@ -995,9 +1137,16 @@ export default function MenuItemsScreen() {
     setItems((prev) =>
       prev.map((i) => (i.id === id ? { ...i, available: val } : i))
     );
-    // Persist the availability flip to the backend (real field: is_available).
     if (outletId && id) {
-      updateMenuItem({ id, data: { is_available: val, outlet_id: outletId } });
+      updateMenuItem(
+        { id, data: { is_available: val, outlet_id: outletId } },
+        {
+          onError: (e) => {
+            setItems((prev) => prev.map((i) => (i.id === id ? { ...i, available: !val } : i)));
+            Alert.alert('Could not update availability', errMsg(e, 'Please retry.'));
+          },
+        }
+      );
     }
   }, [outletId, updateMenuItem]);
 
@@ -1020,12 +1169,30 @@ export default function MenuItemsScreen() {
     (formData) => {
       // Map the UI form → the backend's real menu-item fields.
       const catId = categoryIdByName[formData.category];
+      const basePrice = Number(formData.price) || 0;
       const base = {
         name: formData.name,
         description: formData.description || '',
-        base_price: Number(formData.price) || 0,
-        food_type: formData.isVeg ? 'veg' : 'non_veg',
+        base_price: basePrice,
+        food_type: formData.foodType || (formData.isVeg ? 'veg' : 'non_veg'),
         is_available: formData.available,
+        is_new: !!formData.isSeasonal,
+        is_recommended: !!formData.isSpecial,
+        is_bestseller: !!formData.isBestseller,
+        image_url: formData.image_url || null,
+        // Variants: UI price is the FULL price; backend stores price_addition delta.
+        variants: (formData.variants || []).map((v, idx) => ({
+          name: v.name.trim(),
+          price_addition: Math.round(((Number(v.price) || 0) - basePrice) * 100) / 100,
+          is_default: idx === 0,
+          is_active: true,
+        })),
+        // Addons: group id is mandatory server-side (picked/created in modal).
+        addons: (formData.addons || []).map((a) => ({
+          addon_group_id: a.addon_group_id,
+          name: a.name.trim(),
+          price: Number(a.price) || 0,
+        })),
       };
 
       if (editingItem) {
@@ -1038,7 +1205,13 @@ export default function MenuItemsScreen() {
               id: editingItem.id,
               data: { ...base, ...(catId ? { category_id: catId } : {}), outlet_id: outletId },
             },
-            { onSuccess: () => refreshMenu?.() }
+            {
+              onSuccess: () => refreshMenu?.(),
+              onError: (e) => {
+                Alert.alert('Could not save item', errMsg(e, 'Please retry.'));
+                refreshMenu?.();
+              },
+            }
           );
         }
       } else {
@@ -1053,18 +1226,17 @@ export default function MenuItemsScreen() {
           );
           return;
         }
-        setItems((prev) => [
-          {
-            ...formData,
-            id: 'm' + Date.now(),
-            rating: 0,
-            orders: 0,
-          },
-          ...prev,
-        ]);
+        const tempId = 'm' + Date.now();
+        setItems((prev) => [{ ...formData, id: tempId }, ...prev]);
         createMenuItem(
           { ...base, category_id: catId, outlet_id: outletId },
-          { onSuccess: () => refreshMenu?.() }
+          {
+            onSuccess: () => refreshMenu?.(),
+            onError: (e) => {
+              setItems((prev) => prev.filter((i) => i.id !== tempId));
+              Alert.alert('Could not create item', errMsg(e, 'Please retry.'));
+            },
+          }
         );
       }
       closeItemModal();
@@ -1078,7 +1250,13 @@ export default function MenuItemsScreen() {
       if (outletId && editingItem.id) {
         deleteMenuItem(
           { id: editingItem.id, outlet_id: outletId },
-          { onSuccess: () => refreshMenu?.() }
+          {
+            onSuccess: () => refreshMenu?.(),
+            onError: (e) => {
+              Alert.alert('Could not delete item', errMsg(e, 'Please retry.'));
+              refreshMenu?.();
+            },
+          }
         );
       }
     }
@@ -1105,20 +1283,25 @@ export default function MenuItemsScreen() {
     setSelectedIds(new Set());
   }, []);
 
-  const bulkMarkOutOfStock = useCallback(() => {
+  const bulkSetAvailability = useCallback(async (isAvailable) => {
     const ids = [...selectedIds];
-    setItems((prev) =>
-      prev.map((i) =>
-        selectedIds.has(i.id) ? { ...i, available: false } : i
-      )
-    );
-    if (outletId) {
-      ids.forEach((id) =>
-        updateMenuItem({ id, data: { is_available: false, outlet_id: outletId } })
-      );
-    }
+    setItems((prev) => prev.map((i) => (selectedIds.has(i.id) ? { ...i, available: isAvailable } : i)));
     exitSelection();
-  }, [selectedIds, outletId, updateMenuItem, exitSelection]);
+    if (!outletId || ids.length === 0) return;
+    try {
+      await api.post('/menu/items/bulk-availability', {
+        outlet_id: outletId,
+        items: ids.map((id) => ({ item_id: id, is_available: isAvailable })),
+      });
+      refreshMenu?.();
+    } catch (e) {
+      Alert.alert('Bulk update failed', errMsg(e, 'Please retry.'));
+      refreshMenu?.();
+    }
+  }, [selectedIds, outletId, exitSelection, refreshMenu]);
+
+  const bulkMarkOutOfStock = useCallback(() => bulkSetAvailability(false), [bulkSetAvailability]);
+  const bulkMarkAvailable = useCallback(() => bulkSetAvailability(true), [bulkSetAvailability]);
 
   const bulkDelete = useCallback(() => {
     Alert.alert(
@@ -1129,27 +1312,63 @@ export default function MenuItemsScreen() {
         {
           text: 'Delete',
           style: 'destructive',
-          onPress: () => {
+          onPress: async () => {
             const ids = [...selectedIds];
             setItems((prev) => prev.filter((i) => !selectedIds.has(i.id)));
-            if (outletId) {
-              ids.forEach((id) => deleteMenuItem({ id, outlet_id: outletId }));
-            }
             exitSelection();
+            if (!outletId) return;
+            const results = await Promise.allSettled(
+              ids.map((id) => api.delete(`/menu/items/${id}`, { params: { outlet_id: outletId } }))
+            );
+            const failed = results.filter((r) => r.status === 'rejected').length;
+            if (failed > 0) Alert.alert('Some deletes failed', `${failed} of ${ids.length} item(s) could not be deleted.`);
+            refreshMenu?.();
           },
         },
       ]
     );
-  }, [selectedIds, outletId, deleteMenuItem, exitSelection]);
+  }, [selectedIds, outletId, exitSelection, refreshMenu]);
 
-  const handleSaveCategories = useCallback((newCats) => {
-    setCategories(newCats);
-    // Reset active category if it was removed
-    if (activeCategory !== 'All' && !newCats.includes(activeCategory)) {
-      setActiveCategory('All');
+  const categoryObjs = useMemo(
+    () => (offlineCategories || []).filter((c) => c?.id && c?.name),
+    [offlineCategories]
+  );
+
+  const handleAddCategory = useCallback(async (name) => {
+    if (!outletId) { Alert.alert('No outlet', 'Select an outlet first.'); return false; }
+    try {
+      await api.post('/menu/categories', { outlet_id: outletId, name, display_order: categoryObjs.length });
+      await refreshMenu?.();
+      return true;
+    } catch (e) {
+      Alert.alert('Could not add category', errMsg(e, 'Please retry.'));
+      return false;
     }
-    setCatModalVisible(false);
-  }, [activeCategory]);
+  }, [outletId, categoryObjs.length, refreshMenu]);
+
+  const handleRenameCategory = useCallback(async (cat, name) => {
+    try {
+      await api.patch(`/menu/categories/${cat.id}`, { name, outlet_id: outletId });
+      if (activeCategory === cat.name) setActiveCategory(name);
+      await refreshMenu?.();
+      return true;
+    } catch (e) {
+      Alert.alert('Could not rename category', errMsg(e, 'Please retry.'));
+      return false;
+    }
+  }, [outletId, activeCategory, refreshMenu]);
+
+  const handleDeleteCategory = useCallback(async (cat) => {
+    try {
+      await api.delete(`/menu/categories/${cat.id}`, { params: outletId ? { outlet_id: outletId } : {} });
+      if (activeCategory === cat.name) setActiveCategory('All');
+      await refreshMenu?.();
+      return true;
+    } catch (e) {
+      Alert.alert('Could not delete category', errMsg(e, 'Please retry.'));
+      return false;
+    }
+  }, [outletId, activeCategory, refreshMenu]);
 
   const allCategoryTabs = useMemo(() => ['All', ...categories], [categories]);
 
@@ -1367,13 +1586,23 @@ export default function MenuItemsScreen() {
       {selectionMode && selectedIds.size > 0 && (
         <View style={[styles.bulkBar, { bottom: insets.bottom + 16 }]}>
           <TouchableOpacity
+            style={[styles.bulkBtn, { backgroundColor: C.success + '14', borderColor: C.success + '44' }]}
+            onPress={bulkMarkAvailable}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="checkmark-circle-outline" size={15} color={C.success} />
+            <Text style={[styles.bulkBtnText, { color: C.success }]}>
+              Available
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
             style={[styles.bulkBtn, { backgroundColor: C.error + '14', borderColor: C.error + '44' }]}
             onPress={bulkMarkOutOfStock}
             activeOpacity={0.8}
           >
             <Ionicons name="ban-outline" size={15} color={C.error} />
             <Text style={[styles.bulkBtnText, { color: C.error }]}>
-              Mark Out of Stock
+              Out of Stock
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
@@ -1399,16 +1628,19 @@ export default function MenuItemsScreen() {
         visible={itemModalVisible}
         item={editingItem}
         categories={categories}
+        outletId={outletId}
         onClose={closeItemModal}
         onSave={handleSave}
         onDelete={handleDeleteItem}
       />
       <CategoryModal
         visible={catModalVisible}
-        categories={categories}
+        categoryObjs={categoryObjs}
         itemCounts={itemCounts}
         onClose={() => setCatModalVisible(false)}
-        onSave={handleSaveCategories}
+        onAdd={handleAddCategory}
+        onRename={handleRenameCategory}
+        onDelete={handleDeleteCategory}
       />
     </View>
   );

@@ -19,13 +19,12 @@
       "bundleIdentifier": "com.petpooja.owner",
       "buildNumber": "1",
       "infoPlist": {
-        "NSCameraUsageDescription": "MSRM needs camera access to scan barcodes and capture product images.",
-        "NSPhotoLibraryUsageDescription": "MSRM needs photo library access to upload product and menu images.",
-        "NSLocationWhenInUseUsageDescription": "MSRM uses your location to identify your outlet and provide location-based insights.",
+        "NSCameraUsageDescription": "MSRM needs camera access to scan table QR codes.",
         "NSFaceIDUsageDescription": "Use Face ID to securely sign in to MSRM.",
         "UIBackgroundModes": [
           "remote-notification"
-        ]
+        ],
+        "NSMicrophoneUsageDescription": "MSRM needs microphone access for voice input in the assistant."
       },
       "config": {
         "usesNonExemptEncryption": false
@@ -40,10 +39,7 @@
       },
       "permissions": [
         "CAMERA",
-        "READ_EXTERNAL_STORAGE",
-        "WRITE_EXTERNAL_STORAGE",
-        "ACCESS_FINE_LOCATION",
-        "ACCESS_COARSE_LOCATION",
+        "RECORD_AUDIO",
         "RECEIVE_BOOT_COMPLETED",
         "VIBRATE",
         "USE_BIOMETRIC",
@@ -69,6 +65,12 @@
         "expo-camera",
         {
           "cameraPermission": "Allow MSRM to use the camera to scan table QR codes."
+        }
+      ],
+      [
+        "expo-av",
+        {
+          "microphonePermission": "Allow MSRM to use the microphone for voice input in the assistant."
         }
       ]
     ],

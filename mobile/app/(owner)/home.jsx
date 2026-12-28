@@ -235,12 +235,19 @@ export default function OwnerHomeScreen() {
   const totalAlertCount = alerts.totalAlerts || 0;
 
   // Revenue growth
-  const growth = d.revenueGrowth ?? 0;
-  const growthPositive = growth >= 0;
+  const growth = d.revenueGrowth ?? null;
+  const hasGrowth = growth != null && Number.isFinite(Number(growth));
+  const growthPositive = hasGrowth && Number(growth) >= 0;
 
   // Hourly data for bar chart (memoized)
-  const hourly = useMemo(() => d.hourlyRevenue || [], [d.hourlyRevenue]);
-  const maxHourly = useMemo(() => Math.max(...hourly, 1), [hourly]);
+  const hourly = useMemo(() => {
+    const pts = (d.hourlyRevenue || []).map((h, i) =>
+      typeof h === 'number' ? { hour: i, revenue: h } : { hour: Number(h.hour ?? i), revenue: Number(h.revenue ?? 0) }
+    );
+    return pts.filter((pt) => pt.hour >= 6 || pt.revenue > 0);
+  }, [d.hourlyRevenue]);
+  const maxHourly = useMemo(() => Math.max(...hourly.map((h) => h.revenue), 1), [hourly]);
+  const nowHour = new Date().getHours();
 
   // Top items (memoized)
   const topItems = useMemo(() => (d.topItems || []).slice(0, 5), [d.topItems]);
@@ -355,37 +362,39 @@ export default function OwnerHomeScreen() {
 
             <View style={s.heroAmountRow}>
               <Text style={[s.heroAmount, { color: colors.text }]}>{fmtFull(animatedRevenue)}</Text>
-              <View style={[s.growthPill, growthPositive ? s.growthUp : s.growthDown]}>
-                <Ionicons
-                  name={growthPositive ? 'arrow-up' : 'arrow-down'}
-                  size={11}
-                  color={growthPositive ? LC.successText : LC.errorText}
-                />
-                <Text style={[s.growthText, { color: growthPositive ? LC.successText : LC.errorText }]}>
-                  {growthPositive ? '+' : ''}{growth.toFixed(1)}%
-                </Text>
-              </View>
+              {hasGrowth && (
+                <View style={[s.growthPill, growthPositive ? s.growthUp : s.growthDown]}>
+                  <Ionicons
+                    name={growthPositive ? 'arrow-up' : 'arrow-down'}
+                    size={11}
+                    color={growthPositive ? LC.successText : LC.errorText}
+                  />
+                  <Text style={[s.growthText, { color: growthPositive ? LC.successText : LC.errorText }]}>
+                    {growthPositive ? '+' : ''}{Number(growth).toFixed(1)}%
+                  </Text>
+                </View>
+              )}
             </View>
 
             {/* Hourly bar chart (inline SVG) */}
             {hourly.length > 0 && (
               <View style={s.barChartWrap}>
                 <Svg width={CONTENT_W - 64} height={48}>
-                  {hourly.map((val, i) => {
+                  {hourly.map((pt, i) => {
                     const barW = Math.floor((CONTENT_W - 64 - (hourly.length - 1) * 6) / hourly.length);
-                    const barH = Math.max((val / maxHourly) * 40, 3);
+                    const barH = Math.max((pt.revenue / maxHourly) * 40, 3);
                     const x = i * (barW + 6);
                     const y = 48 - barH;
                     return (
                       <Rect
-                        key={i}
+                        key={pt.hour}
                         x={x}
                         y={y}
                         width={barW}
                         height={barH}
                         rx={4}
                         ry={4}
-                        fill={i === hourly.length - 1 ? LC.accent : LC.bg3}
+                        fill={pt.hour === nowHour ? LC.accent : LC.bg3}
                       />
                     );
                   })}

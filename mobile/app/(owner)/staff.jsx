@@ -238,7 +238,7 @@ export default function StaffScreen() {
                 headers: ['Name', 'Hours', 'Cost'],
                 rows: (labour.breakdown || []).map(b => [
                   b.name,
-                  `${b.hours}`,
+                  `${b.orders ?? 0} orders`,
                   `${symbol}${(b.cost || 0).toLocaleString(locale)}`,
                 ]),
               } : undefined,
@@ -436,7 +436,7 @@ export default function StaffScreen() {
                       {item.name}
                     </Text>
                     <Text style={[s.breakdownMeta, { color: colors.textMuted }]}>
-                      {item.hours} hrs · {fmtFull(item.cost)}
+                      {item.orders ?? 0} orders · est. {fmtFull(item.cost)}
                     </Text>
                   </View>
                   <View style={[s.barTrack, { backgroundColor: colors.pillBg }]}>

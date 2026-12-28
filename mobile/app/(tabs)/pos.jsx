@@ -62,6 +62,7 @@ import { useCreateOfflineOrder } from '../../src/hooks/useCreateOfflineOrder';
 import { T, R, FS, FW } from '../../src/constants/theme';
 import { printKot, getPrinterSettings } from '../../src/lib/printer';
 import QRScanner from '../../src/components/QRScanner';
+import { estimateCartTotals, round2 } from '../../src/lib/posMoney';
 
 // ─── Safe haptics import ──────────────────────────────────────────────────────
 let Haptics = null;
@@ -128,6 +129,7 @@ const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
 function ItemCard({ item, qty, onAdd, onRemove }) {
   const { symbol } = useCurrency();
   const price = item.price ?? item.selling_price ?? 0;
+  const unavailable = item.is_available === false;
   const scale = useSharedValue(1);
 
   const handleAdd = () => {
@@ -152,7 +154,7 @@ function ItemCard({ item, qty, onAdd, onRemove }) {
         <Text style={styles.itemName} numberOfLines={2}>
           {item.name || item.item_name}
         </Text>
-        <Text style={styles.itemPrice}>{symbol}{price}</Text>
+        <Text style={styles.itemPrice}>{symbol}{round2(price).toFixed(2)}</Text>
       </View>
 
       {qty > 0 ? (
@@ -165,6 +167,10 @@ function ItemCard({ item, qty, onAdd, onRemove }) {
             <Ionicons name="add" size={16} color={T.accentDark} />
           </TouchableOpacity>
         </Animated.View>
+      ) : unavailable ? (
+        <View style={[styles.addBtn, { backgroundColor: T.surfaceMuted }]}>
+          <Text style={{ fontSize: 10, fontWeight: '700', color: T.textMuted }}>86'd</Text>
+        </View>
       ) : (
         <TouchableOpacity style={styles.addBtn} onPress={handleAdd} activeOpacity={0.7}>
           <Ionicons name="add" size={20} color={T.textOnDark} />
@@ -175,7 +181,7 @@ function ItemCard({ item, qty, onAdd, onRemove }) {
 }
 
 // ─── Cart item row ────────────────────────────────────────────────────────────
-function CartItemRow({ item, onAdd, onRemove, onRemoveAll }) {
+function CartItemRow({ item, onAdd, onRemove }) {
   const { symbol } = useCurrency();
   const price = item.price ?? 0;
   return (
@@ -183,7 +189,7 @@ function CartItemRow({ item, onAdd, onRemove, onRemoveAll }) {
       <FoodTypeDot type={item.food_type} />
       <View style={{ flex: 1, marginHorizontal: 10 }}>
         <Text style={styles.cartItemName} numberOfLines={1}>{item.name}</Text>
-        <Text style={styles.cartItemPrice}>{symbol}{price} × {item.qty}</Text>
+        <Text style={styles.cartItemPrice}>{symbol}{round2(price).toFixed(2)} × {item.qty}</Text>
       </View>
       <View style={styles.cartQtyRow}>
         <TouchableOpacity
@@ -206,7 +212,7 @@ function CartItemRow({ item, onAdd, onRemove, onRemoveAll }) {
           <Ionicons name="add" size={15} color={T.textSecondary} />
         </TouchableOpacity>
       </View>
-      <Text style={styles.cartItemTotal}>{symbol}{price * item.qty}</Text>
+      <Text style={styles.cartItemTotal}>{symbol}{round2(price * item.qty).toFixed(2)}</Text>
     </View>
   );
 }
@@ -298,7 +304,9 @@ export default function POSScreen() {
   const { createOrder, isCreating } = useCreateOfflineOrder();
 
   // ── State ──────────────────────────────────────────────────────────────────
-  const [orderType, setOrderType] = useState(params.order_type || 'dine_in');
+  const [orderType, setOrderType] = useState(
+    ORDER_TYPES.some((t) => t.key === params.order_type) ? params.order_type : 'dine_in'
+  );
   const [selectedTable, setSelectedTable] = useState(
     params.table_id
       ? { id: params.table_id, name: params.table_name || 'Table' }
@@ -336,15 +344,16 @@ export default function POSScreen() {
     () => cart.reduce((s, i) => s + i.qty, 0),
     [cart]
   );
-  const cartSubtotal = useMemo(
-    () => cart.reduce((s, i) => s + i.price * i.qty, 0),
-    [cart]
+  // Paise-exact estimate mirroring backend (per-line tax, IN whole-rupee
+  // round-off). Was: tax rounded to whole rupees, no round-off — estimate
+  // could differ from the billed total by more than the slab difference.
+  const cartTotals = useMemo(
+    () => estimateCartTotals(cart, estTaxRate, isAU),
+    [cart, estTaxRate, isAU]
   );
-  const cartTax = useMemo(
-    () => Math.round(cartSubtotal * estTaxRate),
-    [cartSubtotal, estTaxRate]
-  );
-  const cartTotal = cartSubtotal + cartTax;
+  const cartSubtotal = cartTotals.subtotal;
+  const cartTax = cartTotals.tax;
+  const cartTotal = cartTotals.total;
 
   const displayItems = useMemo(() => {
     let list = selectedCategory
@@ -358,7 +367,7 @@ export default function POSScreen() {
       );
     }
     // Available items first
-    return list.sort((a, b) => {
+    return [...list].sort((a, b) => {
       const aAvail = a.is_available !== false ? 0 : 1;
       const bAvail = b.is_available !== false ? 0 : 1;
       return aAvail - bAvail;
@@ -367,7 +376,8 @@ export default function POSScreen() {
 
   // ── Cart operations ────────────────────────────────────────────────────────
   const addItem = useCallback((item) => {
-    const price = item.price ?? item.selling_price ?? 0;
+    if (item.is_available === false) return;
+    const price = round2(item.price ?? item.selling_price ?? 0);
     setCart((prev) => {
       const existing = prev.find((c) => c.id === item.id);
       if (existing) {
@@ -744,7 +754,7 @@ export default function POSScreen() {
               {cartCount === 1 ? '1 item' : `${cartCount} items`}
             </Text>
             <Text style={styles.cartBarDot}>•</Text>
-            <Text style={styles.cartBarTotal}>{symbol}{cartSubtotal}</Text>
+            <Text style={styles.cartBarTotal}>{symbol}{cartSubtotal.toFixed(2)}</Text>
           </View>
           <TouchableOpacity
             style={styles.cartBarBtn}
@@ -863,15 +873,21 @@ export default function POSScreen() {
           <View style={styles.totalsSection}>
             <View style={styles.totalRow}>
               <Text style={styles.totalLabel}>Subtotal</Text>
-              <Text style={styles.totalValue}>{symbol}{cartSubtotal}</Text>
+              <Text style={styles.totalValue}>{symbol}{cartSubtotal.toFixed(2)}</Text>
             </View>
             <View style={styles.totalRow}>
               <Text style={styles.totalLabel}>{estTaxLabel}</Text>
-              <Text style={styles.totalValue}>{symbol}{cartTax}</Text>
+              <Text style={styles.totalValue}>{symbol}{cartTax.toFixed(2)}</Text>
             </View>
+            {cartTotals.roundOff !== 0 && (
+              <View style={styles.totalRow}>
+                <Text style={styles.totalLabel}>Round Off</Text>
+                <Text style={styles.totalValue}>{symbol}{cartTotals.roundOff.toFixed(2)}</Text>
+              </View>
+            )}
             <View style={[styles.totalRow, styles.totalGrandRow]}>
               <Text style={styles.totalGrandLabel}>Total</Text>
-              <Text style={styles.totalGrandValue}>{symbol}{cartTotal}</Text>
+              <Text style={styles.totalGrandValue}>{symbol}{cartTotal.toFixed(2)}</Text>
             </View>
           </View>
 

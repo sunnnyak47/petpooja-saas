@@ -22,7 +22,7 @@ import { useSyncStatus } from '../hooks/useSyncStatus';
  */
 export function SyncStatusBar() {
   const { colors } = useTheme();
-  const { isSyncing, pendingCount, lastError, syncNow, isOnline } =
+  const { isSyncing, pendingCount, abandonedCount, lastError, syncNow, isOnline } =
     useSyncStatus();
 
   const handlePress = useCallback(() => {
@@ -32,7 +32,7 @@ export function SyncStatusBar() {
   }, [isSyncing, isOnline, syncNow]);
 
   // Determine display state
-  const state = getDisplayState({ isSyncing, pendingCount, lastError, isOnline });
+  const state = getDisplayState({ isSyncing, pendingCount, abandonedCount, lastError, isOnline });
 
   return (
     <TouchableOpacity
@@ -82,13 +82,24 @@ export function SyncStatusBar() {
 /**
  * Determine which visual state to display.
  */
-function getDisplayState({ isSyncing, pendingCount, lastError, isOnline }) {
+function getDisplayState({ isSyncing, pendingCount, abandonedCount, lastError, isOnline }) {
   // Actively syncing
   if (isSyncing) {
     return {
       dotColor: null,
       showSpinner: true,
       message: 'Syncing...',
+      showRetry: false,
+    };
+  }
+
+  // Abandoned orders are lost sales until a human re-enters them — never
+  // let the bar read "Synced" while any exist.
+  if (abandonedCount > 0) {
+    return {
+      dotColor: '#F05252',
+      showSpinner: false,
+      message: `${abandonedCount} offline ${abandonedCount === 1 ? 'order' : 'orders'} failed to sync — re-enter manually`,
       showRetry: false,
     };
   }
@@ -130,7 +141,7 @@ function getDisplayState({ isSyncing, pendingCount, lastError, isOnline }) {
 
 const styles = StyleSheet.create({
   container: {
-    height: 36,
+    minHeight: 44, // touch target (was 36)
     paddingHorizontal: 12,
     justifyContent: 'center',
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -157,7 +168,7 @@ const styles = StyleSheet.create({
   },
   retryBtn: {
     paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingVertical: 8,
     borderRadius: 4,
     borderWidth: 1,
   },

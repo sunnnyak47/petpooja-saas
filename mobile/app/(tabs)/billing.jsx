@@ -19,7 +19,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { PressCard } from '../../src/components/PressCard';
 import SkeletonBox from '../../src/components/SkeletonBox';
-import { useOpenOrders, useSettleOrder } from '../../src/hooks/useBilling';
+import { useOpenOrders, useSettleOrder, useRecordTender, useBillAdjustments } from '../../src/hooks/useBilling';
+import { splitEqual, cashChange, round2 } from '../../src/lib/posMoney';
 import { useOutlet } from '../../src/context/OutletContext';
 import { printReceipt } from '../../src/lib/printer';
 import { useCurrency } from '../../src/hooks/useCurrency';
@@ -28,7 +29,8 @@ import QRCode from 'react-native-qrcode-svg';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const RESTAURANT_NAME = 'MS Restaurant';
+// Batch 7: was hardcoded 'MS Restaurant' on bills/WhatsApp/print — use outlet name.
+const FALLBACK_NAME = 'Restaurant';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -50,14 +52,14 @@ function orderLabel(order) {
     : (order.orderType || 'order').replace(/_/g, ' ');
 }
 
-function formatWhatsAppBill({ order, symbol, locale, methodLabel, isAU }) {
+function formatWhatsAppBill({ order, symbol, locale, methodLabel, isAU, outletName }) {
   const sym = symbol || '';
   const loc = locale || 'en-IN';
   const itemLines = order.items
     .map((i) => `  • ${i.name} x${i.qty}  ${sym}${i.total.toLocaleString(loc)}`)
     .join('\n');
   return encodeURIComponent(
-    `🍽 *${RESTAURANT_NAME}*\n` +
+    `🍽 *${outletName || FALLBACK_NAME}*\n` +
     `${orderLabel(order)} | Order #${order.orderNumber}\n` +
     `${fmtDateTime(order.createdAt, loc)}\n\n` +
     `*Items:*\n${itemLines}\n\n` +
@@ -128,7 +130,7 @@ function OpenBillCard({ order, onPress }) {
         </View>
       </View>
       <View style={styles.tableCardBody}>
-        <Text style={styles.subtotalText}>{symbol}{order.grandTotal.toLocaleString(locale)}</Text>
+        <Text style={styles.subtotalText}>{symbol}{Math.max(order.balanceDue, 0).toLocaleString(locale)}</Text>
         <Text style={styles.tableTitle}>{orderLabel(order)}</Text>
         <Text style={styles.tableWaiter}>
           #{order.orderNumber}{order.waiter ? ` · ${order.waiter}` : ''}
@@ -186,12 +188,19 @@ function SettledBillRow({ bill }) {
 
 // ─── Bill / Settle Modal (operates on a REAL order) ───────────────────────────
 
-function BillModal({ order, visible, onClose, onSettle, isSettling }) {
+function BillModal({ order, visible, onClose, onSettle, isSettling, onTender, onAdjust }) {
   const insets = useSafeAreaInsets();
   const { symbol, locale, isAU } = useCurrency();
   const { outletId, currentOutlet } = useOutlet();
   const [paymentMode, setPaymentMode] = useState('cash');
   const [amountTendered, setAmountTendered] = useState('');
+  const [partialAmt, setPartialAmt] = useState('');
+  const [splitPeople, setSplitPeople] = useState(2);
+  const [discountPct, setDiscountPct] = useState('');
+  const [managerPin, setManagerPin] = useState('');
+  const [tipAmt, setTipAmt] = useState('');
+  const [loyaltyPts, setLoyaltyPts] = useState('');
+  const [adjustBusy, setAdjustBusy] = useState(false);
   // Outlet UPI VPA from settings (same upi_vpa the web Settings page saves).
   // null = not loaded / not configured / no permission -> honest manual note.
   const [upiVpa, setUpiVpa] = useState(null);
@@ -210,28 +219,34 @@ function BillModal({ order, visible, onClose, onSettle, isSettling }) {
   useEffect(() => {
     if (order) {
       setPaymentMode('cash');
-      setAmountTendered('');
+      setAmountTendered(''); setPartialAmt(''); setDiscountPct('');
+      setManagerPin(''); setTipAmt(''); setLoyaltyPts(''); setSplitPeople(2);
     }
   }, [order?.id]);
 
   if (!order) return null;
 
   const grandTotal = order.grandTotal;
-  const change = Math.max(0, (parseFloat(amountTendered) || 0) - grandTotal);
+  // Batch 7: every collect-amount surface (change, UPI QR, confirm) must use
+  // balance due, not grand total — partial/split bills were over-collected.
+  const amountDue = round2(order.balanceDue);
+  const change = cashChange(parseFloat(amountTendered) || 0, amountDue);
+  const outletName = currentOutlet?.name || FALLBACK_NAME;
+  const shares = splitEqual(amountDue, splitPeople);
 
   const handleSettle = () => {
     Alert.alert(
       'Settle Bill',
-      `Record ${symbol}${grandTotal.toFixed(2)} (${paymentMode.toUpperCase()}) for order #${order.orderNumber}?`,
+      `Record ${symbol}${amountDue.toFixed(2)} (${paymentMode.toUpperCase()}) for order #${order.orderNumber}?`,
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Confirm', style: 'default', onPress: () => onSettle(order, paymentMode) },
+        { text: 'Confirm', style: 'default', onPress: () => onSettle(order, paymentMode, parseInt(loyaltyPts, 10) || 0) },
       ]
     );
   };
 
   const handleWhatsApp = () => {
-    const text = formatWhatsAppBill({ order, symbol, locale, isAU, methodLabel: paymentMode.toUpperCase() });
+    const text = formatWhatsAppBill({ order, symbol, locale, isAU, outletName, methodLabel: paymentMode.toUpperCase() });
     Linking.openURL(`whatsapp://send?text=${text}`).catch(() =>
       Alert.alert('WhatsApp not available', 'Please install WhatsApp to share the bill.')
     );
@@ -239,7 +254,7 @@ function BillModal({ order, visible, onClose, onSettle, isSettling }) {
 
   const handlePrintReceipt = () => {
     printReceipt({
-      outletName: RESTAURANT_NAME,
+      outletName,
       table: order.tableNumber != null ? `Table ${order.tableNumber}` : null,
       items: order.items.map((i) => ({ name: i.name, qty: i.qty, price: i.price })),
       subtotal: order.subtotal,
@@ -269,7 +284,7 @@ function BillModal({ order, visible, onClose, onSettle, isSettling }) {
           {/* Modal Header */}
           <View style={styles.modalHeader}>
             <View>
-              <Text style={styles.modalRestaurant}>{RESTAURANT_NAME}</Text>
+              <Text style={styles.modalRestaurant}>{outletName}</Text>
               <Text style={styles.modalTitle}>{orderLabel(order)} · Bill</Text>
             </View>
             <TouchableOpacity
@@ -376,7 +391,7 @@ function BillModal({ order, visible, onClose, onSettle, isSettling }) {
                 {order.alreadyPaid > 0 ? 'BALANCE DUE' : 'GRAND TOTAL'}
               </Text>
               <Text style={styles.grandTotalValue}>
-                {symbol}{(order.balanceDue > 0 ? order.balanceDue : order.grandTotal).toFixed(2)}
+                {symbol}{Math.max(order.balanceDue, 0).toFixed(2)}
               </Text>
             </View>
 
@@ -407,7 +422,7 @@ function BillModal({ order, visible, onClose, onSettle, isSettling }) {
                   <Text style={styles.cashLabel}>Amount Tendered</Text>
                   <TextInput
                     style={styles.cashInput}
-                    placeholder={`${symbol}${Math.ceil(grandTotal)}`}
+                    placeholder={`${symbol}${Math.ceil(amountDue)}`}
                     placeholderTextColor="#94a3b8"
                     keyboardType="numeric"
                     value={amountTendered}
@@ -429,23 +444,57 @@ function BillModal({ order, visible, onClose, onSettle, isSettling }) {
                 {upiVpa ? (
                   <>
                     <QRCode
-                      value={`upi://pay?pa=${encodeURIComponent(upiVpa)}&pn=${encodeURIComponent(currentOutlet?.name || RESTAURANT_NAME)}&am=${grandTotal.toFixed(2)}&cu=INR`}
+                      value={`upi://pay?pa=${encodeURIComponent(upiVpa)}&pn=${encodeURIComponent(outletName)}&am=${amountDue.toFixed(2)}&cu=INR`}
                       size={180}
                     />
                     <Text style={styles.qrBoxText}>{upiVpa}</Text>
-                    <Text style={styles.qrBoxSub}>Customer scans &amp; pays {symbol}{grandTotal.toFixed(2)} — confirm receipt in your UPI app before settling</Text>
+                    <Text style={styles.qrBoxSub}>Customer scans &amp; pays {symbol}{amountDue.toFixed(2)} — confirm receipt in your UPI app before settling</Text>
                   </>
                 ) : (
                   <>
                     <Ionicons name="qr-code-outline" size={48} color="#cbd5e1" />
                     <Text style={styles.qrBoxText}>No UPI ID configured</Text>
-                    <Text style={styles.qrBoxSub}>Set the outlet UPI VPA in web Settings to show a scannable QR here. Until then, collect {symbol}{grandTotal.toFixed(2)} on your own UPI QR/app and settle manually.</Text>
+                    <Text style={styles.qrBoxSub}>Set the outlet UPI VPA in web Settings to show a scannable QR here. Until then, collect {symbol}{amountDue.toFixed(2)} on your own UPI QR/app and settle manually.</Text>
                   </>
                 )}
               </View>
             )}
 
             <View style={styles.separator} />
+
+            {/* Split / partial / discount / tip / loyalty (Batch 7 — backend
+                endpoints existed, mobile had no UI; dead split styles removed) */}
+            <Text style={styles.sectionHeading}>Split &amp; Adjustments</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+              <Text style={styles.calcLabel}>Split equally between</Text>
+              <TouchableOpacity onPress={() => setSplitPeople(Math.max(2, splitPeople - 1))} hitSlop={8}><Text style={{ fontSize: 18, fontWeight: '700', color: '#2563eb' }}>−</Text></TouchableOpacity>
+              <Text style={{ fontWeight: '800' }}>{splitPeople}</Text>
+              <TouchableOpacity onPress={() => setSplitPeople(Math.min(20, splitPeople + 1))} hitSlop={8}><Text style={{ fontSize: 18, fontWeight: '700', color: '#2563eb' }}>+</Text></TouchableOpacity>
+              <Text style={styles.calcLabel}>{shares.length ? shares.map((x) => `${symbol}${x.toFixed(2)}`).join(' / ') : ''}</Text>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+              <TextInput style={[styles.cashInput, { flex: 1 }]} placeholder="Partial amount" placeholderTextColor="#94a3b8" keyboardType="numeric" value={partialAmt} onChangeText={setPartialAmt} />
+              <TouchableOpacity style={[styles.actionBtnPrint, { paddingHorizontal: 14 }]} disabled={adjustBusy}
+                onPress={async () => { setAdjustBusy(true); try { await onTender(order, paymentMode, parseFloat(partialAmt)); setPartialAmt(''); } finally { setAdjustBusy(false); } }}>
+                <Text style={styles.actionBtnPrintText}>Record partial</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+              <TextInput style={[styles.cashInput, { flex: 1 }]} placeholder="Discount %" placeholderTextColor="#94a3b8" keyboardType="numeric" value={discountPct} onChangeText={setDiscountPct} />
+              <TextInput style={[styles.cashInput, { flex: 1 }]} placeholder="Manager PIN (if needed)" placeholderTextColor="#94a3b8" keyboardType="numeric" secureTextEntry value={managerPin} onChangeText={setManagerPin} />
+              <TouchableOpacity style={[styles.actionBtnPrint, { paddingHorizontal: 14 }]} disabled={adjustBusy}
+                onPress={async () => { setAdjustBusy(true); try { await onAdjust('discount', order, { discountType: 'percentage', discountValue: parseFloat(discountPct), managerPin }); } finally { setAdjustBusy(false); } }}>
+                <Text style={styles.actionBtnPrintText}>Apply</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+              <TextInput style={[styles.cashInput, { flex: 1 }]} placeholder="Tip amount" placeholderTextColor="#94a3b8" keyboardType="numeric" value={tipAmt} onChangeText={setTipAmt} />
+              <TouchableOpacity style={[styles.actionBtnPrint, { paddingHorizontal: 14 }]} disabled={adjustBusy}
+                onPress={async () => { setAdjustBusy(true); try { await onAdjust('tip', order, { amount: parseFloat(tipAmt) }); } finally { setAdjustBusy(false); } }}>
+                <Text style={styles.actionBtnPrintText}>Add tip</Text>
+              </TouchableOpacity>
+              <TextInput style={[styles.cashInput, { flex: 1 }]} placeholder="Loyalty points" placeholderTextColor="#94a3b8" keyboardType="numeric" value={loyaltyPts} onChangeText={setLoyaltyPts} />
+            </View>
 
             {/* Action Buttons */}
             <PressCard
@@ -497,6 +546,8 @@ export default function BillingScreen() {
     isRefetching,
   } = useOpenOrders(outletId);
   const settleMutation = useSettleOrder(outletId);
+  const tenderMutation = useRecordTender(outletId);
+  const { applyDiscount, addTip } = useBillAdjustments(outletId);
 
   // Settled bills accumulate in-session as orders are paid (handleSettle).
   const [settledBills, setSettledBills] = useState([]);
@@ -519,7 +570,7 @@ export default function BillingScreen() {
     [settledBills]
   );
   const outstandingAmt = useMemo(
-    () => openOrders.reduce((s, o) => s + o.grandTotal, 0),
+    () => openOrders.reduce((s, o) => s + Math.max(o.balanceDue, 0), 0),
     [openOrders]
   );
 
@@ -533,17 +584,17 @@ export default function BillingScreen() {
     setSelectedOrder(null);
   }, []);
 
-  const handleSettle = useCallback(async (order, method) => {
+  const handleSettle = useCallback(async (order, method, loyaltyPoints = 0) => {
     try {
-      await settleMutation.mutateAsync({ order, method });
-      const paid = order.balanceDue > 0 ? order.balanceDue : order.grandTotal;
+      await settleMutation.mutateAsync({ order, method, loyaltyPoints });
+      const paid = order.balanceDue;
       setSettledBills((prev) => [
         {
           id: `b-${order.id}`,
           label: orderLabel(order),
           meta: `${order.orderNumber} · ${new Date().toLocaleTimeString(locale || 'en-IN', { hour: '2-digit', minute: '2-digit' })}`,
           total: Math.round(paid),
-          payMode: method === 'upi' ? 'UPI' : method === 'card' ? 'Card' : 'Cash',
+          payMode: method === 'upi' ? 'UPI' : method === 'card' ? 'Card' : method === 'eftpos' ? 'EFTPOS' : 'Cash',
         },
         ...prev,
       ]);
@@ -555,6 +606,33 @@ export default function BillingScreen() {
       Alert.alert('Payment Failed', msg);
     }
   }, [settleMutation, symbol, locale]);
+
+  const refreshSelected = useCallback(async (orderId) => {
+    const { data } = await refetch();
+    const fresh = (data || []).find((o) => o.id === orderId);
+    if (fresh) setSelectedOrder(fresh);
+    else { setModalVisible(false); setSelectedOrder(null); }
+  }, [refetch]);
+
+  const handleTender = useCallback(async (order, method, amount) => {
+    try {
+      await tenderMutation.mutateAsync({ order, method, amount });
+      Alert.alert('Partial payment recorded', `${symbol}${round2(amount).toFixed(2)} recorded. Balance updates below.`);
+      await refreshSelected(order.id);
+    } catch (err) {
+      Alert.alert('Partial payment failed', err?.message || 'Please try again.');
+    }
+  }, [tenderMutation, refreshSelected, symbol]);
+
+  const handleAdjust = useCallback(async (kind, order, payload) => {
+    try {
+      if (kind === 'discount') await applyDiscount.mutateAsync({ orderId: order.id, ...payload });
+      else await addTip.mutateAsync({ orderId: order.id, ...payload });
+      await refreshSelected(order.id);
+    } catch (err) {
+      Alert.alert(kind === 'discount' ? 'Discount not applied' : 'Tip not added', err?.message || 'Please try again.');
+    }
+  }, [applyDiscount, addTip, refreshSelected]);
 
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
@@ -640,6 +718,8 @@ export default function BillingScreen() {
         onClose={closeBill}
         onSettle={handleSettle}
         isSettling={settleMutation.isPending}
+        onTender={handleTender}
+        onAdjust={handleAdjust}
       />
     </View>
   );
@@ -1053,15 +1133,6 @@ const styles = StyleSheet.create({
     fontSize: 26, fontWeight: '900', color: '#FFFFFF', letterSpacing: -0.8,
   },
 
-  // Split Bill
-  splitBillBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
-    backgroundColor: '#eff6ff',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  splitBillBtnText: { flex: 1, fontSize: 14, fontWeight: '700', color: '#2563eb' },
 
   // Payment
   payGrid: {

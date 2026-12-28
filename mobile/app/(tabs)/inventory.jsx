@@ -37,6 +37,22 @@ import { FlashList } from '@shopify/flash-list';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useInventory, useUpdateInventory, useCreateInventoryItem, useAdjustStock } from '../../src/hooks/useApi';
+import api from '../../src/lib/api';
+import { useRouter } from 'expo-router';
+
+function errMsg(e, fallback) {
+  return e?.response?.data?.message || e?.response?.data?.error || e?.message || fallback;
+}
+// Backend VALID_UNITS (inventory.validation.js) — free text 400s server-side.
+const VALID_UNITS = ['kg', 'g', 'gm', 'l', 'ltr', 'ml', 'pcs', 'dozen', 'box', 'packet', 'pkt', 'bunch', 'roll', 'sleeve', 'ctn', 'tray'];
+function stepForUnit(unit) {
+  if (['kg', 'l', 'ltr'].includes(unit)) return 0.5;
+  if (['g', 'gm', 'ml'].includes(unit)) return 100;
+  return 1;
+}
+function isLowStock(current, minQty) {
+  return minQty > 0 && current <= minQty;
+}
 import { useOutlet } from '../../src/context/OutletContext';
 import { useCurrency } from '../../src/hooks/useCurrency';
 import { PressCard } from '../../src/components/PressCard';
@@ -67,8 +83,10 @@ const CATEGORIES = [
   { label: 'Vegetables', color: '#4CAF82' },
   { label: 'Grains', color: '#D4A027' },
   { label: 'Dairy', color: '#2196F3' },
+  { label: 'Proteins', color: '#dc2626' },
   { label: 'Spices', color: '#E07843' },
   { label: 'Beverages', color: '#9B59B6' },
+  { label: 'Oils', color: '#b45309' },
   { label: 'Others', color: '#94a3b8' },
 ];
 
@@ -133,8 +151,8 @@ function SummaryCard({ label, value, color, icon, pulse }) {
 function StockBar({ current, minQty, maxQty }) {
   const max = maxQty > 0 ? maxQty : Math.max(minQty * 3, 1);
   const pct = Math.min(Math.max(current / max, 0), 1);
-  const isLow = current <= minQty;
-  const isCritical = current <= minQty * 0.5;
+  const isLow = isLowStock(current, minQty);
+  const isCritical = minQty > 0 && current <= minQty * 0.5;
   const barColor = isCritical ? '#dc2626' : isLow ? '#d97706' : '#16a34a';
 
   const width = useSharedValue(0);
@@ -155,7 +173,7 @@ function StockBar({ current, minQty, maxQty }) {
 }
 
 // ─── Inventory Row ────────────────────────────────────────────────────────────
-function InventoryRow({ item, index, onUpdate, onEdit }) {
+function InventoryRow({ item, index, onUpdate, onEdit, onReorder }) {
   const { symbol } = useCurrency();
   const isWeb = Platform.OS === 'web';
   const [expanded, setExpanded] = useState(false);
@@ -183,8 +201,9 @@ function InventoryRow({ item, index, onUpdate, onEdit }) {
   const current = parseFloat(item.current_stock ?? item.quantity ?? 0);
   const minQty = parseFloat(item.reorder_point ?? item.min_quantity ?? 0);
   const maxQty = parseFloat(item.max_quantity ?? 0);
-  const isLow = current <= minQty;
-  const isCritical = current <= minQty * 0.5;
+  const isLow = isLowStock(current, minQty);
+  const isCritical = minQty > 0 && current <= minQty * 0.5;
+  const step = stepForUnit(item.unit);
   const catColor = getCategoryColor(item.category);
 
   const handleQtyChange = useCallback(
@@ -204,13 +223,9 @@ function InventoryRow({ item, index, onUpdate, onEdit }) {
       <PressCard
         style={styles.rowInner}
         onPress={toggleExpand}
+        // (long-press edit removed: absolute-fill overlay swallowed taps; Edit button is in expanded row)
         scaleDown={0.98}
       >
-        {/* Long press handled separately via Pressable wrapping — kept as onLongPress on the PressCard via a wrapper */}
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onLongPress={() => onEdit && onEdit(item)}
-        />
 
         {/* Left: color dot */}
         <View style={[styles.catDot, { backgroundColor: catColor }]} />
@@ -267,7 +282,7 @@ function InventoryRow({ item, index, onUpdate, onEdit }) {
         <View style={styles.editBar}>
           <TouchableOpacity
             style={styles.qtyBtn}
-            onPress={() => handleQtyChange(-1)}
+            onPress={() => handleQtyChange(-step)}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
             <Ionicons name="remove" size={18} color={C.text1} />
@@ -277,16 +292,17 @@ function InventoryRow({ item, index, onUpdate, onEdit }) {
           </Text>
           <TouchableOpacity
             style={styles.qtyBtn}
-            onPress={() => handleQtyChange(1)}
+            onPress={() => handleQtyChange(step)}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
             <Ionicons name="add" size={18} color={C.text1} />
           </TouchableOpacity>
+          {/* Reorder = real purchase order (prefilled), NOT instant stock magic */}
           <TouchableOpacity
             style={styles.editReorderBtn}
-            onPress={() => handleQtyChange(minQty - current)}
+            onPress={() => onReorder && onReorder(item, Math.max(step, Math.ceil((minQty - current) * 2) || step))}
           >
-            <Text style={styles.editReorderText}>Reorder</Text>
+            <Text style={styles.editReorderText}>Reorder (PO)</Text>
           </TouchableOpacity>
           {/* Phase 2: Edit button uses PressCard scaleDown=0.95 */}
           <PressCard
@@ -307,7 +323,7 @@ function InventoryRow({ item, index, onUpdate, onEdit }) {
 const ITEM_CATEGORIES = ['Vegetables', 'Grains', 'Dairy', 'Proteins', 'Spices', 'Beverages', 'Oils', 'Others'];
 
 // ─── EditItemModal ────────────────────────────────────────────────────────────
-function EditItemModal({ visible, item, onClose, onSave, isSaving }) {
+function EditItemModal({ visible, item, onClose, onSave, onDelete, isSaving }) {
   const isEdit = !!item;
   const { symbol } = useCurrency();
 
@@ -316,6 +332,7 @@ function EditItemModal({ visible, item, onClose, onSave, isSaving }) {
   const [stock, setStock] = useState('');
   const [unit, setUnit] = useState('');
   const [reorderPoint, setReorderPoint] = useState('');
+  const [maxThreshold, setMaxThreshold] = useState('');
   const [price, setPrice] = useState('');
 
   // Populate fields when item changes (edit mode) or reset for add mode
@@ -325,15 +342,17 @@ function EditItemModal({ visible, item, onClose, onSave, isSaving }) {
         setName(item.name ?? '');
         setCategory(item.category ?? '');
         setStock(String(item.current_stock ?? item.quantity ?? ''));
-        setUnit(item.unit ?? '');
+        setUnit(VALID_UNITS.includes(item.unit) ? item.unit : 'pcs');
         setReorderPoint(String(item.reorder_point ?? item.min_quantity ?? ''));
+        setMaxThreshold(String(item.max_quantity ?? item.max_threshold ?? ''));
         setPrice(String(item.price ?? item.cost_per_unit ?? ''));
       } else {
         setName('');
         setCategory('');
         setStock('');
-        setUnit('');
+        setUnit('kg');
         setReorderPoint('');
+        setMaxThreshold('');
         setPrice('');
       }
     }
@@ -344,15 +363,20 @@ function EditItemModal({ visible, item, onClose, onSave, isSaving }) {
       Alert.alert('Validation', 'Item name is required.');
       return;
     }
+    if (!VALID_UNITS.includes(unit)) {
+      Alert.alert('Validation', 'Pick a unit from the list.');
+      return;
+    }
     onSave({
       name: name.trim(),
       category,
       current_stock: parseFloat(stock) || 0,
-      unit: unit.trim(),
+      unit,
       reorder_point: parseFloat(reorderPoint) || 0,
+      max_threshold: parseFloat(maxThreshold) || 0,
       price: parseFloat(price) || 0,
     });
-  }, [name, category, stock, unit, reorderPoint, price, onSave]);
+  }, [name, category, stock, unit, reorderPoint, maxThreshold, price, onSave]);
 
   return (
     <Modal
@@ -437,16 +461,24 @@ function EditItemModal({ visible, item, onClose, onSave, isSaving }) {
                   returnKeyType="next"
                 />
               </View>
-              <View style={[modalStyles.fieldGroup, { flex: 1 }]}>
-                <Text style={modalStyles.fieldLabel}>Unit</Text>
-                <TextInput
-                  style={modalStyles.input}
-                  placeholder="kg"
-                  placeholderTextColor="#94a3b8"
-                  value={unit}
-                  onChangeText={setUnit}
-                  returnKeyType="next"
-                />
+            </View>
+            {/* Unit picker — backend enum only */}
+            <View style={modalStyles.fieldGroup}>
+              <Text style={modalStyles.fieldLabel}>Unit</Text>
+              <View style={modalStyles.pillsRow}>
+                {VALID_UNITS.map((u) => {
+                  const active = unit === u;
+                  return (
+                    <TouchableOpacity
+                      key={u}
+                      style={[modalStyles.categoryPill, active && modalStyles.categoryPillActive]}
+                      onPress={() => setUnit(u)}
+                      activeOpacity={0.75}
+                    >
+                      <Text style={[modalStyles.categoryPillText, active && modalStyles.categoryPillTextActive]}>{u}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
             </View>
 
@@ -478,6 +510,19 @@ function EditItemModal({ visible, item, onClose, onSave, isSaving }) {
               </View>
             </View>
 
+            <View style={modalStyles.fieldGroup}>
+              <Text style={modalStyles.fieldLabel}>Max Stock (optional)</Text>
+              <TextInput
+                style={modalStyles.input}
+                placeholder="0"
+                placeholderTextColor="#94a3b8"
+                value={maxThreshold}
+                onChangeText={setMaxThreshold}
+                keyboardType="decimal-pad"
+                returnKeyType="done"
+              />
+            </View>
+
             {/* Save button */}
             <TouchableOpacity
               style={[modalStyles.saveBtn, isSaving && { opacity: 0.6 }]}
@@ -489,6 +534,18 @@ function EditItemModal({ visible, item, onClose, onSave, isSaving }) {
                 {isSaving ? 'Saving…' : 'Save Item'}
               </Text>
             </TouchableOpacity>
+            {isEdit && onDelete && (
+              <TouchableOpacity
+                style={[modalStyles.saveBtn, { backgroundColor: '#fef2f2', marginTop: 10 }]}
+                onPress={() => Alert.alert('Delete Item', `Delete "${name}" from inventory?`, [
+                  { text: 'Cancel', style: 'cancel' },
+                  { text: 'Delete', style: 'destructive', onPress: onDelete },
+                ])}
+                activeOpacity={0.85}
+              >
+                <Text style={[modalStyles.saveBtnText, { color: C.error }]}>Delete Item</Text>
+              </TouchableOpacity>
+            )}
           </ScrollView>
         </View>
       </KeyboardAvoidingView>
@@ -538,7 +595,8 @@ export default function InventoryScreen() {
 
   const { outletId } = useOutlet();
   const { symbol } = useCurrency();
-  const { data: rawData, isLoading, refetch, isRefetching } = useInventory();
+  const router = useRouter();
+  const { data: rawData, isLoading, isError, error, refetch, isRefetching } = useInventory();
   const { mutate: updateInventory, isPending: isPatching } = useUpdateInventory();
   const { mutate: createInventoryItem, isPending: isCreating } = useCreateInventoryItem();
   const { mutate: adjustStock, isPending: isAdjusting } = useAdjustStock();
@@ -557,13 +615,23 @@ export default function InventoryScreen() {
 
   const lowStockItems = useMemo(
     () =>
-      allItems.filter(
-        (i) =>
-          parseFloat(i.current_stock ?? i.quantity ?? 0) <=
+      allItems.filter((i) =>
+        isLowStock(
+          parseFloat(i.current_stock ?? i.quantity ?? 0),
           parseFloat(i.reorder_point ?? i.min_quantity ?? 0)
+        )
       ),
     [allItems]
   );
+
+  // Filter pills: standard set + any real category present in data.
+  const categoryPills = useMemo(() => {
+    const known = new Set(CATEGORIES.map((c) => c.label.toLowerCase()));
+    const extra = [...new Set(allItems.map((i) => i.category).filter(Boolean))]
+      .filter((c) => !known.has(c.toLowerCase()))
+      .map((label) => ({ label, color: C.text3 }));
+    return [...CATEGORIES, ...extra];
+  }, [allItems]);
 
   const lowStockCount = lowStockItems.length;
 
@@ -605,12 +673,15 @@ export default function InventoryScreen() {
         Alert.alert('No outlet', 'Select an outlet before adjusting stock.');
         return;
       }
-      adjustStock({
-        outlet_id: outletId,
-        item_id: itemId,
-        quantity: delta,
-        reason: 'Manual adjustment (mobile)',
-      });
+      adjustStock(
+        {
+          outlet_id: outletId,
+          item_id: itemId,
+          quantity: delta,
+          reason: 'Manual adjustment (mobile)',
+        },
+        { onError: (e) => Alert.alert('Stock update failed', errMsg(e, 'Please retry.')) }
+      );
     },
     [adjustStock, outletId]
   );
@@ -642,9 +713,10 @@ export default function InventoryScreen() {
       const itemPayload = {
         name: formData.name,
         category: formData.category || null,
-        unit: (formData.unit || '').trim() || 'kg', // required enum server-side; default matches the field placeholder
+        unit: VALID_UNITS.includes(formData.unit) ? formData.unit : 'pcs',
         cost_per_unit: parseFloat(formData.price) || 0,
         min_threshold: parseFloat(formData.reorder_point) || 0,
+        max_threshold: parseFloat(formData.max_threshold) || 0,
         outlet_id: outletId,
       };
 
@@ -669,7 +741,7 @@ export default function InventoryScreen() {
               closeModal();
             },
             onError: (err) => {
-              Alert.alert('Error', err?.message ?? 'Failed to update item.');
+              Alert.alert('Error', errMsg(err, 'Failed to update item.'));
             },
           }
         );
@@ -689,7 +761,7 @@ export default function InventoryScreen() {
             closeModal();
           },
           onError: (err) => {
-            Alert.alert('Error', err?.message ?? 'Failed to create item.');
+            Alert.alert('Error', errMsg(err, 'Failed to create item.'));
           },
         });
       }
@@ -697,11 +769,36 @@ export default function InventoryScreen() {
     [editingItem, outletId, updateInventory, createInventoryItem, adjustStock, closeModal]
   );
 
+  const handleDeleteItem = useCallback(async () => {
+    if (!editingItem) return;
+    const itemId = editingItem.id ?? editingItem._id;
+    try {
+      await api.delete(`/inventory/items/${itemId}`, { params: outletId ? { outlet_id: outletId } : {} });
+      closeModal();
+      refetch();
+    } catch (e) {
+      Alert.alert('Could not delete item', errMsg(e, 'Please retry.'));
+    }
+  }, [editingItem, outletId, closeModal, refetch]);
+
+  const handleReorder = useCallback((item, qty) => {
+    router.push({
+      pathname: '/purchase-orders',
+      params: {
+        prefill_item_id: String(item.id ?? item._id ?? ''),
+        prefill_name: item.name || '',
+        prefill_qty: String(qty || 1),
+        prefill_price: String(item.price ?? item.cost_per_unit ?? ''),
+        prefill_unit: item.unit || '',
+      },
+    });
+  }, [router]);
+
   const renderItem = useCallback(
     ({ item, index }) => (
-      <InventoryRow item={item} index={index} onUpdate={handleUpdate} onEdit={openEditModal} />
+      <InventoryRow item={item} index={index} onUpdate={handleUpdate} onEdit={openEditModal} onReorder={handleReorder} />
     ),
-    [handleUpdate, openEditModal]
+    [handleUpdate, openEditModal, handleReorder]
   );
 
   const keyExtractor = useCallback(
@@ -714,6 +811,22 @@ export default function InventoryScreen() {
     return (
       <View style={styles.screen}>
         <InventorySkeleton />
+      </View>
+    );
+  }
+
+  if (isError) {
+    return (
+      <View style={[styles.screen, { alignItems: 'center', justifyContent: 'center', padding: 24 }]}>
+        <Ionicons name="cloud-offline-outline" size={44} color={C.text3} />
+        <Text style={{ fontSize: 16, fontWeight: '700', color: C.text1, marginTop: 12 }}>Could not load inventory</Text>
+        <Text style={{ color: C.text2, textAlign: 'center', marginTop: 6 }}>{errMsg(error, 'Check your connection and retry.')}</Text>
+        <TouchableOpacity
+          onPress={() => refetch()}
+          style={{ marginTop: 16, backgroundColor: C.indigo, paddingHorizontal: 20, paddingVertical: 10, borderRadius: 999 }}
+        >
+          <Text style={{ color: '#FFF', fontWeight: '700' }}>Retry</Text>
+        </TouchableOpacity>
       </View>
     );
   }
@@ -768,7 +881,7 @@ export default function InventoryScreen() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.pillsScroll}
         >
-          {CATEGORIES.map((cat) => {
+          {categoryPills.map((cat) => {
             const isActive = activeCategory === cat.label;
             return (
               <TouchableOpacity
@@ -873,6 +986,7 @@ export default function InventoryScreen() {
         item={editingItem}
         onClose={closeModal}
         onSave={handleModalSave}
+        onDelete={handleDeleteItem}
         isSaving={isSaving}
       />
     </View>

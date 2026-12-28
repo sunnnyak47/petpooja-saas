@@ -659,7 +659,7 @@ function CampaignsTab({ colors, s, symbol, fmtDate }) {
         setComposer(false);
         resetForm();
         const recipients = res?.data?.total_recipients ?? res?.data?.sent_count ?? 0;
-        Alert.alert('Campaign sent', recipients ? `Delivered to ${recipients} customers.` : 'Your campaign is on its way.');
+        Alert.alert('Campaign sent', recipients ? `Sent to ${recipients} customers (delivery depends on their WhatsApp/SMS).` : 'Your campaign is on its way.');
       },
       onError: (err) => Alert.alert('Could not send', err?.message || 'Please try again.'),
     });

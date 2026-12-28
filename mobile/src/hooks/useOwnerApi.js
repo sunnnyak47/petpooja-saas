@@ -67,13 +67,13 @@ function transformDashboard(raw) {
     readyOrders: ready,
     completedOrders: completed,
     avgOrderValue: paidOrders > 0 ? Math.round(todayRevenue / paidOrders) : 0,
-    revenueGrowth: 0, // Not available from /dashboard/summary; would need comparison endpoint
+    revenueGrowth: null, // Not available from /dashboard/summary — hide, don't fake +0.0%
     topItems: (raw.top_items || []).map((item) => ({
       name: item.name || 'Unknown',
       count: item.quantity_sold || item.count || 0,
       revenue: item.revenue || 0,
     })),
-    hourlyRevenue: (raw.hourly_breakdown || []).map((h) => h.revenue || 0),
+    hourlyRevenue: (raw.hourly_breakdown || []).map((h, i) => ({ hour: Number(h.hour ?? i), revenue: Number(h.revenue ?? 0) })),
   };
 }
 
@@ -209,7 +209,8 @@ function transformWhoIsIn(raw) {
       return {
         id: r.user_id || r.id,
         name: r.user?.full_name || 'Unknown',
-        role: r.shift?.name || 'Staff',
+        // Real role if present; shift name is a shift, not a role — label it as such.
+        role: r.user?.user_roles?.[0]?.role?.name || r.designation || (r.shift?.name ? `Shift: ${r.shift.name}` : 'Staff'),
         clockedInAt,
       };
     });
@@ -242,7 +243,7 @@ function transformLabourCost(raw) {
     breakdown: items.map((i) => ({
       name: i.name || 'Unknown',
       role: '',
-      hours: i.orders ? Math.round(i.orders * 0.5) : 0, // Rough estimate: 30min per order
+      orders: i.orders || 0, // real order count; hours are not tracked here — don't invent them
       cost: Math.round((i.revenue || 0) * 0.3),
     })),
   };
@@ -1135,9 +1136,14 @@ export function useOutletDetails(outletId) {
           currency: raw.currency || '—',
           timezone: raw.timezone || 'Asia/Kolkata',
           tables: raw.table_count || 0,
-          terminals: raw.terminal_count || 0,
+          abn: raw.abn || '—',
+          // Key-value outlet settings (service_charge_pct, footer_text, …)
+          settings: raw.settings || {},
         };
-      } catch { return null; }
+      } catch (e) {
+        // Surface real failures so the screen's error/retry state can show.
+        throw e;
+      }
     },
     enabled: !!outletId,
     staleTime: 5 * 60 * 1000,

@@ -1395,8 +1395,10 @@ async function startApp() {
         const secret = require('./config/app').jwt.secret;
         const decoded = jwt.verify(token, secret);
         ws.userId = decoded.id || decoded.sub;
-        ws.outletId = decoded.outlet_id;
-        ws.restaurantId = decoded.restaurant_id || decoded.headOfficeId;
+        ws.outletId = decoded.outlet_id || null;
+        ws.headOfficeId = decoded.head_office_id || decoded.headOfficeId || null;
+        ws.restaurantId = decoded.restaurant_id || ws.headOfficeId;
+        ws.role = decoded.role || null;
       } catch (err) {
         ws.close(4003, 'Invalid token');
         return;
@@ -1422,29 +1424,45 @@ async function startApp() {
 
     wss.on('close', () => clearInterval(heartbeat));
 
-    // Global broadcaster — available to controllers via global.broadcastOrderUpdate(order)
+    // Fail-closed tenant scoping (Batch 7): a socket receives an outlet's
+    // broadcast ONLY if its token outlet matches, or it is an owner/head-office
+    // token whose head_office owns that outlet. Previously outlet-less (owner)
+    // tokens received EVERY outlet's broadcasts — cross-tenant leak.
+    const outletHeadOfficeCache = new Map();
+    async function headOfficeOfOutlet(outletId) {
+      if (!outletId) return null;
+      if (outletHeadOfficeCache.has(outletId)) return outletHeadOfficeCache.get(outletId);
+      try {
+        const outlet = await getDbClient().outlet.findUnique({
+          where: { id: outletId }, select: { head_office_id: true },
+        });
+        const ho = outlet?.head_office_id || null;
+        outletHeadOfficeCache.set(outletId, ho);
+        return ho;
+      } catch { return null; }
+    }
+    async function socketMayReceive(ws, outletId) {
+      if (ws.outletId) return ws.outletId === outletId;
+      if (ws.headOfficeId) return (await headOfficeOfOutlet(outletId)) === ws.headOfficeId;
+      return false;
+    }
+    async function broadcastScoped(outletId, payload) {
+      for (const ws of wss.clients) {
+        if (ws.readyState === 1 && await socketMayReceive(ws, outletId)) ws.send(payload);
+      }
+    }
+
     global.broadcastOrderUpdate = (order) => {
-      const payload = JSON.stringify({ type: 'ORDER_UPDATE', data: order });
-      wss.clients.forEach((ws) => {
-        // Scope broadcast to the same outlet if possible
-        if (ws.readyState === 1 && (!ws.outletId || ws.outletId === order.outlet_id)) {
-          ws.send(payload);
-        }
-      });
+      const outletId = order?.outlet_id || order?.order?.outlet_id;
+      if (!outletId) return;
+      broadcastScoped(outletId, JSON.stringify({ type: 'ORDER_UPDATE', data: order }))
+        .catch((err) => logger.warn('WS broadcast failed:', err.message));
     };
 
-    // Generic outlet-scoped broadcaster — available to services via
-    // global.broadcastToOutlet(outletId, type, data). Mirrors the outlet-scoping
-    // used by broadcastOrderUpdate: sends to every socket whose outletId matches
-    // (or is unset). Call sites must guard with typeof === 'function' and wrap in
-    // try/catch so a broadcast failure never breaks the originating request.
     global.broadcastToOutlet = (outletId, type, data) => {
-      const payload = JSON.stringify({ type, data });
-      wss.clients.forEach((ws) => {
-        if (ws.readyState === 1 && (!ws.outletId || ws.outletId === outletId)) {
-          ws.send(payload);
-        }
-      });
+      if (!outletId) return;
+      broadcastScoped(outletId, JSON.stringify({ type, data }))
+        .catch((err) => logger.warn('WS broadcast failed:', err.message));
     };
 
     logger.info('Native WebSocket server initialised at /ws');
