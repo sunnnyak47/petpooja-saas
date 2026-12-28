@@ -42,9 +42,17 @@ router.get('/', authenticate, hasRole('super_admin', 'owner', 'manager'), enforc
       is_deleted: false,
     };
 
-    // Scope to outlet (non-superadmins see only their outlet)
-    if (req.user.outlet_id) {
-      where.outlet_id = req.user.outlet_id;
+    // Tenant scope: staff own outlet, owner own head office (an owner token
+    // has no outlet_id and previously saw EVERY tenant's audit trail),
+    // super_admin unrestricted, no scope = fail closed.
+    const { outletScopeWhere } = require('../../utils/tenant-scope');
+    Object.assign(where, outletScopeWhere(req.user));
+    if (req.query.outlet_id && req.user.role === 'super_admin') where.outlet_id = req.query.outlet_id;
+    if (req.query.search) {
+      where.OR = [
+        { entity_type: { contains: req.query.search, mode: 'insensitive' } },
+        { action: { contains: req.query.search, mode: 'insensitive' } },
+      ];
     }
 
     if (req.query.entity_type) {
@@ -67,14 +75,17 @@ router.get('/', authenticate, hasRole('super_admin', 'owner', 'manager'), enforc
         where.created_at.gte = new Date(req.query.start_date);
       }
       if (req.query.end_date) {
-        where.created_at.lte = new Date(req.query.end_date);
+        // Date-only end = inclusive whole day (was midnight, excluding the day).
+        const end = new Date(req.query.end_date);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(req.query.end_date)) end.setUTCHours(23, 59, 59, 999);
+        where.created_at.lte = end;
       }
     }
 
     const [logs, total] = await Promise.all([
       prisma.auditLog.findMany({
         where,
-        orderBy: { created_at: 'desc' },
+        orderBy: req.query.sort === 'oldest' ? { created_at: 'asc' } : { created_at: 'desc' },
         skip,
         take: limit,
         include: {

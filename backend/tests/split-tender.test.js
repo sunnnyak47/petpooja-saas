@@ -137,7 +137,9 @@ describe('partial tenders', () => {
 describe('split by amount / equal', () => {
   test('computeSplit equal portions sum exactly; amount mode validates sum', () => {
     const equal = split.computeSplit(100, { mode: 'equal', count: 3 });
-    expect(equal.portions.map((p) => p.amount)).toEqual([33.33, 33.33, 33.34]);
+    // Batch 6: remainder paise spread one each to the first guests
+    // (was all on the last guest: 839/3 gave 279.66/279.66/279.68).
+    expect(equal.portions.map((p) => p.amount)).toEqual([33.34, 33.33, 33.33]);
     expect(() => split.computeSplit(100, { mode: 'amount', amounts: [60, 30] }))
       .toThrow(/must sum/);
   });

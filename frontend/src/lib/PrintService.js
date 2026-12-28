@@ -75,14 +75,19 @@ function append(buf, ...bytes) {
  * @param {object} options — { paperWidth: 58|80, region: 'IN'|'AU', currency: '₹'|'A$' }
  * @returns {string} HTML string ready for window.open + document.write
  */
+function savedPrintSettings() {
+  try { return JSON.parse(localStorage.getItem('msrm_settings') || '{}'); } catch { return {}; }
+}
+
 function generateBillHTML(order, outlet, options = {}) {
+  const saved = savedPrintSettings();
   // Region resolution order: explicit option/outlet.region → the order's outlet currency
   // (AUD) → IN. Falling back to the order's currency means even a caller that forgets to
   // pass region still prints the right symbol.
   const resolvedRegion = outlet?.region
     ?? ((order?.outlet?.currency || order?.currency) === 'AUD' ? 'AU' : 'IN');
   const {
-    paperWidth = 58,
+    paperWidth = Number(saved.paper_width) === 80 ? 80 : 58,
     region = resolvedRegion,
     currency = region === 'AU' ? 'A$' : '₹',
   } = options;
@@ -138,12 +143,17 @@ function generateBillHTML(order, outlet, options = {}) {
       </tr>`;
   }).join('');
 
+  const taxBase = Number(order?.taxable_amount ?? order?.subtotal ?? 0);
+  const rateLabel = (explicit, amt) => {
+    const r = Number(explicit) > 0 ? Number(explicit) : (taxBase > 0 && amt > 0 ? (amt / taxBase) * 100 : null);
+    return r ? ` (${Number(r.toFixed(2))}%)` : '';
+  };
   const auGst = (Math.round(grandTotal * 100 / 11) / 100);
   const taxSection = isAU
     ? (grandTotal > 0 ? `<tr><td colspan="2" style="opacity:.7">GST (10%) incl.</td><td style="text-align:right;opacity:.7">${currency}${auGst.toFixed(2)}</td></tr>` : '')
     : `
-      ${cgst > 0 ? `<tr><td colspan="2" style="opacity:.7">CGST (2.5%)</td><td style="text-align:right;opacity:.7">${currency}${cgst.toFixed(2)}</td></tr>` : ''}
-      ${sgst > 0 ? `<tr><td colspan="2" style="opacity:.7">SGST (2.5%)</td><td style="text-align:right;opacity:.7">${currency}${sgst.toFixed(2)}</td></tr>` : ''}
+      ${cgst > 0 ? `<tr><td colspan="2" style="opacity:.7">CGST${rateLabel(order?.cgst_rate ?? order?.cgst_percent, cgst)}</td><td style="text-align:right;opacity:.7">${currency}${cgst.toFixed(2)}</td></tr>` : ''}
+      ${sgst > 0 ? `<tr><td colspan="2" style="opacity:.7">SGST${rateLabel(order?.sgst_rate ?? order?.sgst_percent, sgst)}</td><td style="text-align:right;opacity:.7">${currency}${sgst.toFixed(2)}</td></tr>` : ''}
     `;
 
   const taxId = isAU
@@ -168,7 +178,7 @@ function generateBillHTML(order, outlet, options = {}) {
   <!-- Header -->
   <div style="text-align:center;margin-bottom:6px;">
     <div style="font-size:${paperWidth === 80 ? '16px' : '13px'};font-weight:bold;text-transform:uppercase;letter-spacing:1px;">${outletName}</div>
-    ${outletAddr ? `<div style="margin-top:2px;font-size:9px;">${outletAddr}</div>` : ''}
+    ${outletAddr && saved.print_address !== false ? `<div style="margin-top:2px;font-size:9px;">${outletAddr}</div>` : ''}
     ${outletPhone ? `<div style="font-size:9px;">Tel: ${outletPhone}</div>` : ''}
     ${taxId}
   </div>
@@ -233,7 +243,7 @@ function generateBillHTML(order, outlet, options = {}) {
 
   <!-- Footer -->
   <div style="text-align:center;margin-top:6px;font-size:9px;">
-    <p style="font-weight:bold;text-transform:uppercase;letter-spacing:1px;">Thank You! Visit Again</p>
+    <p style="font-weight:bold;text-transform:uppercase;letter-spacing:1px;">${saved.footer_text || 'Thank You! Visit Again'}</p>
     <p>Order #${order?.order_number ?? ''}</p>
   </div>
 
@@ -405,7 +415,12 @@ function encodeBillESCPOS(order, outlet, paperWidth = 58) {
 
   if (isAU) {
     if (grandTotal > 0) {
-      const auGst = (Math.round(grandTotal * 100 / 11) / 100);
+      const taxBase = Number(order?.taxable_amount ?? order?.subtotal ?? 0);
+  const rateLabel = (explicit, amt) => {
+    const r = Number(explicit) > 0 ? Number(explicit) : (taxBase > 0 && amt > 0 ? (amt / taxBase) * 100 : null);
+    return r ? ` (${Number(r.toFixed(2))}%)` : '';
+  };
+  const auGst = (Math.round(grandTotal * 100 / 11) / 100);
       append(buf, ...encodeText(alignColumns('GST (10%) incl.', `${currency} ${auGst.toFixed(2)}`, lineWidth)), LF);
     }
   } else {

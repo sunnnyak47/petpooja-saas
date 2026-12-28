@@ -306,7 +306,7 @@ router.get('/summary', authenticate, hasPermission('VIEW_REPORTS'), enforceOutle
     try {
       const dash = await reportsService.getDashboard(outletId);
       if (dash && typeof dash === 'object') {
-        totalOrders = dash.total_orders || dash.orders || totalOrders;
+        totalOrders = dash.today?.orders ?? dash.total_orders ?? totalOrders;
       }
     } catch (_) { /* non-fatal */ }
 

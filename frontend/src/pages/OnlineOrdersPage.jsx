@@ -245,7 +245,7 @@ export default function OnlineOrdersPage() {
   const acceptMutation = useMutation({
     mutationFn: ({ id, prepTime }) => api.post(`/aggregators/orders/${id}/accept`, { prep_time: prepTime }),
     onSuccess: () => {
-      queryClient.invalidateQueries(['agg-orders-active', outletId]);
+      queryClient.invalidateQueries({ queryKey: ['agg-orders-active', outletId] });
       toast.success('Order accepted');
     },
     onError: () => toast.error('Failed to accept order'),
@@ -262,7 +262,7 @@ export default function OnlineOrdersPage() {
   const rejectMutation = useMutation({
     mutationFn: (id) => api.post(`/aggregators/orders/${id}/reject`, { reason: 'Rejected by restaurant' }),
     onSuccess: () => {
-      queryClient.invalidateQueries(['agg-orders-active', outletId]);
+      queryClient.invalidateQueries({ queryKey: ['agg-orders-active', outletId] });
       toast.success('Order rejected');
     },
     onError: () => toast.error('Failed to reject order'),
@@ -271,7 +271,7 @@ export default function OnlineOrdersPage() {
   const readyMutation = useMutation({
     mutationFn: (id) => api.post(`/aggregators/orders/${id}/ready`),
     onSuccess: () => {
-      queryClient.invalidateQueries(['agg-orders-active', outletId]);
+      queryClient.invalidateQueries({ queryKey: ['agg-orders-active', outletId] });
       toast.success('Order marked ready for pickup');
     },
     onError: () => toast.error('Failed to update order'),

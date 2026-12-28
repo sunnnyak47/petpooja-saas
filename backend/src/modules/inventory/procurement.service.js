@@ -318,10 +318,23 @@ async function deleteItemPreset(id, outletId) {
 
 async function listPurchaseOrders(outletId, query = {}) {
   const prisma = getDbClient();
-  const { offset, limit } = parsePagination(query);
+  const { offset, limit, page } = parsePagination(query);
   const where = { outlet_id: outletId, is_deleted: false };
   if (query.status)      where.status      = query.status;
   if (query.supplier_id) where.supplier_id = query.supplier_id;
+  if (query.search) where.OR = [
+    { po_number: { contains: query.search, mode: 'insensitive' } },
+    { reference_number: { contains: query.search, mode: 'insensitive' } },
+    { supplier: { name: { contains: query.search, mode: 'insensitive' } } },
+  ];
+  if (query.from || query.to) {
+    where.created_at = {};
+    if (query.from) where.created_at.gte = new Date(query.from);
+    if (query.to) { const d=new Date(query.to); d.setHours(23,59,59,999); where.created_at.lte=d; }
+  }
+  const orderBy = query.sort === 'grand_total_desc' ? { grand_total: 'desc' }
+    : query.sort === 'grand_total_asc' ? { grand_total: 'asc' }
+    : query.sort === 'oldest' ? { created_at: 'asc' } : { created_at: 'desc' };
 
   const [items, total] = await Promise.all([
     prisma.purchaseOrder.findMany({
@@ -330,11 +343,11 @@ async function listPurchaseOrders(outletId, query = {}) {
         supplier: { select: { id: true, name: true, phone: true } },
         _count: { select: { po_items: true } },
       },
-      orderBy: { created_at: 'desc' },
+      orderBy,
     }),
     prisma.purchaseOrder.count({ where }),
   ]);
-  return { items, total };
+  return { items, total, page, limit };
 }
 
 async function getPurchaseOrder(id, outletId) {
@@ -368,6 +381,10 @@ async function createPurchaseOrder(outletId, data, userId) {
 
   const { subtotal, taxTotal, grandTotal } = calcTotals(data.items);
   const discount = Number(data.discount_amount || 0);
+  if (discount < 0 || discount > grandTotal) throw new BadRequestError('Discount cannot exceed the PO total');
+  if (data.status && !['draft','submitted','approved','cancelled'].includes(data.status)) {
+    throw new BadRequestError('A PO cannot be created directly in received state; use GRN receive');
+  }
   const poNumber = generatePONumber();
 
   const po = await prisma.purchaseOrder.create({
@@ -424,6 +441,17 @@ async function updatePurchaseOrder(id, outletId, data) {
   const po = await prisma.purchaseOrder.findFirst({ where: { id, is_deleted: false } });
   await assertOwned(po, actorFromOutletArg(outletId), { label: 'Purchase Order' });
   if (po.status === 'received') throw new BadRequestError('Cannot edit a received PO');
+  if (data.status && ['received','partially_received'].includes(data.status)) {
+    throw new BadRequestError('Received status is set by GRN receive, not by editing the PO');
+  }
+  if (po.status === 'partially_received' && data.items?.length) {
+    throw new BadRequestError('Cannot replace items on a partially received PO');
+  }
+  if (data.discount_amount !== undefined && !data.items?.length) {
+    const disc = Number(data.discount_amount);
+    const gross = Number(po.total_amount || 0) + Number(po.tax_amount || 0);
+    if (disc < 0 || disc > gross) throw new BadRequestError('Discount cannot exceed the PO total');
+  }
 
   const upd = {};
   const scalar = ['notes','terms','reference_number','status','supplier_id'];
@@ -431,9 +459,14 @@ async function updatePurchaseOrder(id, outletId, data) {
   if (data.expected_date !== undefined) upd.expected_date = data.expected_date ? new Date(data.expected_date) : null;
   if (data.delivery_date !== undefined) upd.delivery_date = data.delivery_date ? new Date(data.delivery_date) : null;
 
+  if (data.discount_amount !== undefined && !data.items?.length) {
+    upd.discount_amount = Number(data.discount_amount);
+    upd.grand_total = Number(po.total_amount || 0) + Number(po.tax_amount || 0) - upd.discount_amount;
+  }
   if (data.items?.length) {
     const { subtotal, taxTotal, grandTotal } = calcTotals(data.items);
     const discount = Number(data.discount_amount ?? po.discount_amount ?? 0);
+    if (discount < 0 || discount > grandTotal) throw new BadRequestError('Discount cannot exceed the PO total');
     upd.total_amount = subtotal; upd.tax_amount = taxTotal;
     upd.discount_amount = discount; upd.grand_total = grandTotal - discount;
 
@@ -451,6 +484,9 @@ async function approvePurchaseOrder(id, userId, outletId) {
   const prisma = getDbClient();
   const po = await prisma.purchaseOrder.findFirst({ where: { id, is_deleted: false } });
   await assertOwned(po, actorFromOutletArg(outletId), { label: 'Purchase Order' });
+  if (!['draft','submitted'].includes(po.status)) {
+    throw new BadRequestError(`Only a draft/submitted PO can be approved (current: ${po.status})`);
+  }
   return prisma.purchaseOrder.update({
     where: { id },
     data: { status: 'approved', approved_at: new Date(), approved_by: userId },
@@ -462,7 +498,7 @@ async function deletePurchaseOrder(id, outletId) {
   const prisma = getDbClient();
   const po = await prisma.purchaseOrder.findFirst({ where: { id, is_deleted: false } });
   await assertOwned(po, actorFromOutletArg(outletId), { label: 'Purchase Order' });
-  if (po.status === 'received') throw new BadRequestError('Cannot delete a received PO');
+  if (['received','partially_received'].includes(po.status)) throw new BadRequestError('Cannot delete a received/partially received PO');
   return prisma.purchaseOrder.update({ where: { id }, data: { is_deleted: true } });
 }
 
@@ -553,83 +589,172 @@ async function sendPOWhatsApp(id, outletId, phone, message) {
 
 async function receivePurchaseOrder(outletId, poId, data, userId) {
   const prisma = getDbClient();
-  return prisma.$transaction(async (tx) => {
+  let acceptedValue = 0;
+  let acceptedTax = 0;
+  const grn = await prisma.$transaction(async (tx) => {
     const po = await tx.purchaseOrder.findFirst({
-      where: { id: poId, outlet_id: outletId },
+      where: { id: poId, outlet_id: outletId, is_deleted: false },
       include: { po_items: { where: { is_deleted: false } } },
     });
     if (!po) throw new NotFoundError('Purchase Order not found');
     if (po.status === 'received') throw new BadRequestError('PO already received');
+    if (po.status === 'cancelled') throw new BadRequestError('Cannot receive a cancelled PO');
 
-    // Support both field-name conventions from different callers:
-    // - `received_items` (from validation schema / full-receipt PO page)
-    // - `items`          (legacy alias)
-    // - No body          (simple "mark received" from inventory quick-action — receive all at ordered qty)
     const override = data?.received_items || data?.items;
-
-    // Build receive list: if caller provides overrides, use them; else use PO's own items at ordered qty.
-    // GRNItem.inventory_item_id is NOT NULL, but POItem.inventory_item_id is nullable (free-text lines),
-    // so we MUST drop unlinked/zero-qty lines or the GRN create hits a null-FK 500. The PO still receives.
-    const receiveList = (override && override.length > 0
-      ? override.map(ri => ({
-          inventory_item_id: ri.inventory_item_id || ri.item_id,
+    // Normalise to PO lines. Explicit receipts must reference a line on
+    // THIS PO (by po_item_id or inventory_item_id); foreign items are
+    // rejected instead of being stocked into this outlet.
+    let receiveList;
+    if (override && override.length > 0) {
+      receiveList = override.map((ri) => {
+        const invId = ri.inventory_item_id || ri.item_id || null;
+        const line = ri.po_item_id
+          ? po.po_items.find((pi) => pi.id === ri.po_item_id)
+          : po.po_items.find((pi) => pi.inventory_item_id && pi.inventory_item_id === invId);
+        if (!line) throw new BadRequestError('Received item is not a line on this purchase order');
+        return {
+          line,
           quantity: Number(ri.received_quantity ?? ri.quantity ?? 0),
-          unit_cost: Number(ri.unit_cost ?? ri.unit_price ?? 0),
+          unit_cost: Number(ri.unit_cost ?? ri.unit_price ?? line.unit_cost ?? 0),
           quality_status: ri.quality_status || 'accepted',
-        }))
-      : po.po_items.map(pi => ({
-          inventory_item_id: pi.inventory_item_id,
-          quantity: Number(pi.ordered_quantity ?? 0),
-          unit_cost: Number(pi.unit_cost ?? 0),
-          quality_status: 'accepted',
-        }))
-    ).filter((x) => x.inventory_item_id && x.quantity > 0);
+        };
+      });
+    } else {
+      // Quick receive: remaining quantity per line (not full ordered qty,
+      // so a second quick-receive after a partial GRN does not double-stock).
+      receiveList = po.po_items.map((pi) => ({
+        line: pi,
+        quantity: Math.max(0, Number(pi.ordered_quantity || 0) - Number(pi.received_quantity || 0)),
+        unit_cost: Number(pi.unit_cost || 0),
+        quality_status: 'accepted',
+      }));
+    }
+    receiveList = receiveList.filter((x) => x.quantity > 0);
+    if (!receiveList.length) throw new BadRequestError('Nothing to receive: quantities are zero or the PO is fully received');
 
-    const grnNumber = `GRN-${Date.now().toString().slice(-6)}`;
-    const grn = await tx.goodsReceivedNote.create({
+    // Validate cumulative accepted quantities before writing anything.
+    for (const entry of receiveList) {
+      if (!(entry.quantity > 0)) throw new BadRequestError('Received quantity must be positive');
+      if (entry.quality_status !== 'rejected') {
+        const already = Number(entry.line.received_quantity || 0);
+        const ordered = Number(entry.line.ordered_quantity || 0);
+        if (already + entry.quantity > ordered + 1e-9) {
+          throw new BadRequestError(
+            `Over-receipt for ${entry.line.item_name}: ordered ${ordered}, already received ${already}, receiving ${entry.quantity}`
+          );
+        }
+      }
+    }
+
+    const grnNumber = `GRN-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    // Resolve/create inventory items first (free-text PO lines become real
+    // inventory items on receipt instead of being silently dropped).
+    for (const entry of receiveList) {
+      let invId = entry.line.inventory_item_id;
+      if (!invId) {
+        const created = await tx.inventoryItem.create({
+          data: {
+            outlet_id: outletId, name: entry.line.item_name,
+            category: entry.line.category || null, unit: entry.line.unit || 'kg',
+            cost_per_unit: entry.unit_cost || Number(entry.line.unit_cost || 0),
+          },
+        });
+        invId = created.id;
+        await tx.pOItem.update({ where: { id: entry.line.id }, data: { inventory_item_id: invId } });
+        entry.line.inventory_item_id = invId;
+      } else {
+        const owned = await tx.inventoryItem.findFirst({
+          where: { id: invId, outlet_id: outletId, is_deleted: false }, select: { id: true },
+        });
+        if (!owned) throw new BadRequestError('Inventory item does not belong to this outlet');
+      }
+      entry.inventory_item_id = invId;
+    }
+
+    const createdGrn = await tx.goodsReceivedNote.create({
       data: {
         outlet_id: outletId, purchase_order_id: poId,
         grn_number: grnNumber, received_by: userId, notes: data?.notes || null,
         grn_items: {
-          create: receiveList.map(item => ({
+          create: receiveList.map((item) => ({
             inventory_item_id: item.inventory_item_id,
+            po_item_id: item.line.id,
             received_quantity: item.quantity,
             unit_cost: item.unit_cost,
             quality_status: item.quality_status,
           })),
         },
       },
+      include: { grn_items: true },
     });
 
     for (const item of receiveList) {
-      if (!item.inventory_item_id || item.quantity <= 0) continue;
+      // Rejected goods are recorded on the GRN but never stocked and do not
+      // fulfil the PO line.
+      if (item.quality_status === 'rejected') continue;
+      const stockRow = await tx.inventoryStock.findFirst({
+        where: { outlet_id: outletId, inventory_item_id: item.inventory_item_id, is_deleted: false },
+      });
+      const onHand = stockRow ? Number(stockRow.current_stock) : 0;
+      const invItem = await tx.inventoryItem.findUnique({
+        where: { id: item.inventory_item_id }, select: { cost_per_unit: true },
+      });
       await tx.inventoryStock.upsert({
         where: { outlet_id_inventory_item_id: { outlet_id: outletId, inventory_item_id: item.inventory_item_id } },
         create: { outlet_id: outletId, inventory_item_id: item.inventory_item_id, current_stock: item.quantity },
         update: { current_stock: { increment: item.quantity } },
       });
+      // Weighted-average cost so valuation/food-cost use the latest blend.
+      if (item.unit_cost > 0) {
+        const oldCost = Number(invItem?.cost_per_unit || 0);
+        const denom = Math.max(onHand, 0) + item.quantity;
+        const blended = denom > 0
+          ? (Math.max(onHand, 0) * oldCost + item.quantity * item.unit_cost) / denom
+          : item.unit_cost;
+        await tx.inventoryItem.update({
+          where: { id: item.inventory_item_id },
+          data: { cost_per_unit: Math.round(blended * 100) / 100 },
+        });
+      }
       await tx.stockTransaction.create({
         data: {
           outlet_id: outletId, inventory_item_id: item.inventory_item_id,
           transaction_type: 'receipt', quantity: item.quantity, unit_cost: item.unit_cost,
-          reference_type: 'grn', reference_id: grn.id, performed_by: userId,
+          reference_type: 'grn', reference_id: createdGrn.id, performed_by: userId,
         },
       });
+      await tx.pOItem.update({
+        where: { id: item.line.id },
+        data: { received_quantity: { increment: item.quantity } },
+      });
+      item.line.received_quantity = Number(item.line.received_quantity || 0) + item.quantity;
+      const lineValue = item.quantity * item.unit_cost;
+      acceptedValue += lineValue;
+      acceptedTax += lineValue * Number(item.line.tax_rate || 0) / 100;
     }
-    await tx.purchaseOrder.update({ where: { id: poId }, data: { status: 'received' } });
-    return grn;
-  }).then((grn) => {
-    // Post the bill (Dr COGS/GST, Cr Accounts Payable) to the native ledger.
-    // Fire-and-forget — never let accounting break PO receipt.
-    setImmediate(async () => {
-      try {
-        const prisma = getDbClient();
-        const po = await prisma.purchaseOrder.findUnique({ where: { id: poId } });
-        if (po) await require('../accounting/accounting.posting.service').postPurchaseOrderReceived(po);
-      } catch (e) { logger.warn('Ledger postPurchaseOrderReceived failed', { error: e.message }); }
+
+    const fullyReceived = po.po_items.every(
+      (pi) => Number(pi.received_quantity || 0) >= Number(pi.ordered_quantity || 0) - 1e-9
+    );
+    const anyReceived = po.po_items.some((pi) => Number(pi.received_quantity || 0) > 0);
+    await tx.purchaseOrder.update({
+      where: { id: poId },
+      data: { status: fullyReceived ? 'received' : (anyReceived ? 'partially_received' : po.status) },
     });
-    return grn;
+    createdGrn.po_status = fullyReceived ? 'received' : (anyReceived ? 'partially_received' : po.status);
+    createdGrn.accepted_value = Math.round(acceptedValue * 100) / 100;
+    createdGrn.accepted_tax = Math.round(acceptedTax * 100) / 100;
+    return createdGrn;
   });
+  // Post only the accepted receipt value to the ledger (not full PO total).
+  setImmediate(async () => {
+    try {
+      const po = await prisma.purchaseOrder.findUnique({ where: { id: poId } });
+      if (po) await require('../accounting/accounting.posting.service')
+        .postPurchaseOrderReceived(po, { grnId: grn.id, acceptedValue, acceptedTax });
+    } catch (e) { logger.warn('Ledger postPurchaseOrderReceived failed', { error: e.message }); }
+  });
+  return grn;
 }
 
 async function deleteSupplier(id, outletId) {
@@ -639,7 +764,25 @@ async function deleteSupplier(id, outletId) {
   return prisma.supplier.update({ where: { id }, data: { is_deleted: true, updated_at: new Date() } });
 }
 
+
+/** Duplicate a PO as a fresh draft (received quantities reset). */
+async function duplicatePurchaseOrder(id, outletId, userId) {
+  const po = await getPurchaseOrder(id, outletId);
+  return createPurchaseOrder(po.outlet_id, {
+    supplier_id: po.supplier_id,
+    notes: po.notes, terms: po.terms,
+    discount_amount: Number(po.discount_amount || 0),
+    items: (po.po_items || []).map((pi) => ({
+      inventory_item_id: pi.inventory_item_id, item_name: pi.item_name,
+      category: pi.category, quantity: Number(pi.ordered_quantity),
+      unit: pi.unit, unit_cost: Number(pi.unit_cost), tax_rate: Number(pi.tax_rate || 0),
+      hsn_code: pi.hsn_code, notes: pi.notes,
+    })),
+  }, userId);
+}
+
 module.exports = {
+  duplicatePurchaseOrder,
   listSuppliers, createSupplier, updateSupplier, deleteSupplier,
   listItemPresets, createItemPreset, updateItemPreset, deleteItemPreset,
   listPurchaseOrders, getPurchaseOrder, createPurchaseOrder,

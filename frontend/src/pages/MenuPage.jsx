@@ -150,7 +150,7 @@ export default function MenuPage() {
   // Data queries
   const { data: categories } = useQuery({
     queryKey: ['menuCategories', outletId],
-    queryFn: () => api.get(`/menu/categories?outlet_id=${outletId}`).then(r => r.data),
+    queryFn: () => api.get(`/menu/categories?outlet_id=${outletId}`).then(r => Array.isArray(r.data) ? r.data : (r.data?.categories || [])),
     enabled: !!outletId,
   });
 
@@ -164,7 +164,7 @@ export default function MenuPage() {
 
   const { data: addonGroups } = useQuery({
     queryKey: ['addonGroups', outletId],
-    queryFn: () => api.get(`/menu/addon-groups?outlet_id=${outletId}`).then(r => r.data),
+    queryFn: () => api.get(`/menu/addon-groups?outlet_id=${outletId}`).then(r => Array.isArray(r.data) ? r.data : (r.data?.groups || [])),
     enabled: !!outletId,
   });
 
@@ -348,6 +348,20 @@ export default function MenuPage() {
     onError: (e) => toast.error(e.message || 'Bulk update failed')
   });
 
+  const bulkAvailabilityMutation = useMutation({
+    mutationFn: (isAvailable) => api.post('/menu/items/bulk-availability', {
+      outlet_id: outletId,
+      items: Array.from(selectedItems).map((id) => ({ item_id: id, is_available: isAvailable })),
+    }),
+    onSuccess: (_res, isAvailable) => {
+      toast.success(isAvailable ? 'Selected items marked available' : 'Selected items marked unavailable (86)');
+      queryClient.invalidateQueries({ queryKey: ['menuItemsAll'] });
+      setSelectedItems(new Set());
+      setSelectionMode(false);
+    },
+    onError: (e) => toast.error(e.message || 'Bulk availability update failed'),
+  });
+
   // Photo Upload — compress to base64 data URL so it persists in DB
   const [imageUploading, setImageUploading] = useState(false);
   const compressImage = (file, maxW = 480, maxH = 480, quality = 0.75) =>
@@ -506,9 +520,17 @@ export default function MenuPage() {
                {selectionMode ? 'Cancel Selection' : 'Bulk Edit'}
             </button>
             {selectionMode && selectedItems.size > 0 && (
+               <>
                <button onClick={() => setIsBulkOpen(true)} className="btn-primary flex items-center gap-2">
                  <Percent className="w-4 h-4"/> Update Prices ({selectedItems.size})
                </button>
+               <button onClick={() => bulkAvailabilityMutation.mutate(true)} disabled={bulkAvailabilityMutation.isPending} className="btn-secondary flex items-center gap-2 disabled:opacity-50">
+                 Mark Available
+               </button>
+               <button onClick={() => bulkAvailabilityMutation.mutate(false)} disabled={bulkAvailabilityMutation.isPending} className="btn-secondary flex items-center gap-2 disabled:opacity-50">
+                 Mark 86
+               </button>
+               </>
             )}
             <button data-tour="menu.aiscan" onClick={() => setIsAISyncOpen(true)} className="btn-secondary flex items-center gap-2">
                <Sparkles className="w-4 h-4" /> AI Sync

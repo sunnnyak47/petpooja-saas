@@ -14,6 +14,7 @@
 
 const { getDbClient } = require('../../config/database');
 const logger = require('../../config/logger');
+const { BadRequestError } = require('../../utils/errors');
 const period = require('./accounting.period.service');
 
 // ---------------------------------------------------------------------------
@@ -108,7 +109,12 @@ async function getAccountMap(outletId) {
     where: { outlet_id: outletId, is_deleted: false },
   });
 
-  if (accounts.length === 0) {
+  // Seed any MISSING standard accounts, not only when the chart is empty.
+  // Payroll creates its own accounts first; the old empty-only check then
+  // left 090/200/400/... missing forever and every journal failed with
+  // "unknown account code".
+  const present = new Set(accounts.map((a) => a.code));
+  if (STANDARD_CHART.some((a) => !present.has(a.code))) {
     await seedChartOfAccounts(outletId);
     accounts = await prisma.chartAccount.findMany({
       where: { outlet_id: outletId, is_deleted: false },
@@ -127,7 +133,7 @@ async function getAccountMap(outletId) {
 // ---------------------------------------------------------------------------
 async function postJournal(
   outletId,
-  { entry_date, source, source_id, reference, memo, created_by, lines } = {}
+  { entry_date, source, source_id, reference, memo, created_by, lines, allowDuplicate } = {}
 ) {
   const prisma = getDbClient();
 
@@ -136,7 +142,7 @@ async function postJournal(
   }
 
   if (!Array.isArray(lines) || lines.length === 0) {
-    throw new Error('postJournal: at least one line is required');
+    throw new BadRequestError('postJournal: at least one line is required');
   }
 
   const accountMap = await getAccountMap(outletId);
@@ -147,7 +153,7 @@ async function postJournal(
   const lineData = lines.map((ln) => {
     const account = accountMap.get(ln.account_code);
     if (!account) {
-      throw new Error(
+      throw new BadRequestError(
         `postJournal: unknown account code "${ln.account_code}" for outlet ${outletId}`
       );
     }
@@ -167,7 +173,7 @@ async function postJournal(
   if (Math.abs(debitCents - creditCents) > 0) {
     // Within rounding tolerance of half a cent => treat as balanced only if 0.
     if (Math.abs(fromCents(debitCents) - fromCents(creditCents)) > 0.005) {
-      throw new Error(
+      throw new BadRequestError(
         `postJournal: entry not balanced — debit ${fromCents(debitCents)} != credit ${fromCents(
           creditCents
         )} (source=${source} source_id=${source_id})`
@@ -176,7 +182,7 @@ async function postJournal(
   }
 
   // Idempotency for system-generated sources.
-  if (source && source !== 'manual' && source_id) {
+  if (source && source !== 'manual' && source_id && !allowDuplicate) {
     const existing = await prisma.journalEntry.findFirst({
       where: {
         outlet_id: outletId,
@@ -221,7 +227,10 @@ async function postOrderPaid(order) {
 
     const grandTotalCents = toCents(order.grand_total);
     const taxCents = toCents(order.total_tax);
-    const salesCents = grandTotalCents - taxCents;
+    // Loyalty discount is never tendered: sales = grand - loyalty - tax.
+    const loyaltyCents = toCents(order.loyalty_discount);
+    const salesCents = grandTotalCents - loyaltyCents - taxCents;
+    const collectibleCents = grandTotalCents - loyaltyCents;
 
     const lines = [];
 
@@ -231,18 +240,45 @@ async function postOrderPaid(order) {
     let paidCents = 0;
     const byAccount = new Map(); // account_code -> cents
     for (const p of payments) {
-      const amtCents = toCents(p && p.amount);
+      if (!p || p.status === 'pending' || p.status === 'failed') continue;
+      const splits = (p.splits || []).filter((x) => !x.is_deleted && x.status !== 'failed');
+      if (String(p.method || '').toLowerCase() === 'split' && splits.length) {
+        for (const sp of splits) {
+          const amtCents = toCents(sp.amount);
+          if (!amtCents) continue;
+          const code = String(sp.method || '').toLowerCase() === 'cash' ? '090' : '091';
+          byAccount.set(code, (byAccount.get(code) || 0) + amtCents);
+          paidCents += amtCents;
+        }
+        continue;
+      }
+      const amtCents = toCents(p.amount);
       if (amtCents === 0) continue;
-      const method = String((p && p.method) || '').toLowerCase();
+      const method = String(p.method || '').toLowerCase();
+      if (method === 'due') continue;
       const code = method === 'cash' ? '090' : '091';
       byAccount.set(code, (byAccount.get(code) || 0) + amtCents);
       paidCents += amtCents;
     }
 
-    if (byAccount.size === 0 || paidCents !== grandTotalCents) {
-      // No payment detail (or mismatch) — book the whole grand total to bank.
-      byAccount.clear();
-      byAccount.set('091', grandTotalCents);
+    if (byAccount.size === 0) {
+      // No payment detail — book collectible amount to bank (not grand:
+      // loyalty portion was never received).
+      byAccount.set('091', collectibleCents);
+      paidCents = collectibleCents;
+    } else if (paidCents < collectibleCents) {
+      // Partial/due remainder is a receivable, not bank cash.
+      byAccount.set('610', (byAccount.get('610') || 0) + (collectibleCents - paidCents));
+    } else if (paidCents > collectibleCents) {
+      // Over-tender (tip/change not modelled): trim bank first, then cash.
+      let excess = paidCents - collectibleCents;
+      for (const code of ['091', '090', '610']) {
+        const cur = byAccount.get(code) || 0;
+        const cut = Math.min(cur, excess);
+        if (cut) byAccount.set(code, cur - cut);
+        excess -= cut;
+        if (!excess) break;
+      }
     }
 
     for (const [code, cents] of byAccount.entries()) {
@@ -250,7 +286,7 @@ async function postOrderPaid(order) {
         account_code: code,
         debit: fromCents(cents),
         credit: 0,
-        description: code === '090' ? 'Cash received' : 'Bank/card received',
+        description: code === '090' ? 'Cash received' : code === '610' ? 'Amount receivable (due)' : 'Bank/card received',
       });
     }
 
@@ -287,15 +323,27 @@ async function postOrderPaid(order) {
   }
 }
 
-async function postPurchaseOrderReceived(po) {
+async function postPurchaseOrderReceived(po, receipt = null) {
   try {
     if (!po || !po.outlet_id || !po.id) {
       return { posted: false, error: 'invalid purchase order' };
     }
 
-    const grandTotalCents = toCents(po.grand_total);
-    const taxCents = toCents(po.tax_amount);
-    const cogsCents = grandTotalCents - taxCents;
+    let grandTotalCents = toCents(po.grand_total);
+    let taxCents = toCents(po.tax_amount);
+    let cogsCents = grandTotalCents - taxCents;
+    if (receipt && receipt.acceptedValue != null) {
+      // Partial/rejected GRN: book only accepted goods + their tax, less a
+      // pro-rata share of PO discount. Idempotency is per-GRN below.
+      cogsCents = toCents(receipt.acceptedValue);
+      taxCents = toCents(receipt.acceptedTax);
+      const poGrossCents = toCents(po.total_amount) + toCents(po.tax_amount);
+      const discountCents = toCents(po.discount_amount);
+      const discountShare = poGrossCents > 0
+        ? Math.round(discountCents * (cogsCents + taxCents) / poGrossCents) : 0;
+      grandTotalCents = cogsCents + taxCents - discountShare;
+      cogsCents -= discountShare;
+    }
 
     const lines = [
       {
@@ -325,7 +373,7 @@ async function postPurchaseOrderReceived(po) {
     const result = await postJournal(po.outlet_id, {
       entry_date: po.created_at,
       source: 'purchase_order',
-      source_id: po.id,
+      source_id: receipt?.grnId || po.id,
       reference: po.po_number,
       memo: `Purchase order ${po.po_number || po.id} received`,
       created_by: po.created_by || null,
@@ -350,7 +398,7 @@ function expenseAccountForCategory(category) {
   return '700';
 }
 
-async function postExpense(expense) {
+async function postExpense(expense, opts = {}) {
   try {
     if (!expense || !expense.outlet_id || !expense.id) {
       return { posted: false, error: 'invalid expense' };
@@ -367,10 +415,10 @@ async function postExpense(expense) {
         description: expense.description || expense.category || 'Expense',
       },
       {
-        account_code: '090',
+        account_code: String(expense.payment_method || 'Cash').toLowerCase() === 'cash' ? '090' : '091',
         debit: 0,
         credit: fromCents(amountCents),
-        description: 'Cash paid',
+        description: String(expense.payment_method || 'Cash').toLowerCase() === 'cash' ? 'Cash paid' : 'Bank/UPI/card paid',
       },
     ];
 
@@ -378,6 +426,7 @@ async function postExpense(expense) {
       entry_date: expense.expense_date || expense.created_at,
       source: 'expense',
       source_id: expense.id,
+      allowDuplicate: !!opts.allowDuplicate,
       reference: null,
       memo: expense.description || expense.title || 'Expense',
       created_by: expense.created_by || null,
@@ -391,7 +440,51 @@ async function postExpense(expense) {
   }
 }
 
-async function reverseOrderRefund(order, refundAmount) {
+/**
+ * Reverse the live journal for an expense (edit/delete): posts a mirror
+ * entry so P&L/cash return to pre-expense state. Returns posted:false when
+ * no journal exists (e.g. posting had failed) — caller may then re-post.
+ */
+async function reverseExpenseJournal(expense) {
+  try {
+    const prisma = getDbClient();
+    const entries = await prisma.journalEntry.findMany({
+      where: { outlet_id: expense.outlet_id, source: 'expense', source_id: expense.id, is_deleted: false },
+      include: { lines: { include: { account: { select: { code: true } } } } },
+      orderBy: { created_at: 'desc' },
+    });
+    // Only reverse entries not already reversed.
+    const reversed = await prisma.journalEntry.findMany({
+      where: { outlet_id: expense.outlet_id, source: 'expense_reversal', is_deleted: false },
+      select: { source_id: true },
+    });
+    const reversedIds = new Set(reversed.map((r) => r.source_id));
+    let count = 0;
+    for (const entry of entries) {
+      if (reversedIds.has(entry.id)) continue;
+      await postJournal(expense.outlet_id, {
+        entry_date: new Date(),
+        source: 'expense_reversal',
+        source_id: entry.id,
+        reference: null,
+        memo: `Reversal of expense journal ${entry.id}`,
+        lines: entry.lines.map((ln) => ({
+          account_code: ln.account.code,
+          debit: Number(ln.credit || 0),
+          credit: Number(ln.debit || 0),
+          description: 'Expense reversal',
+        })),
+      });
+      count += 1;
+    }
+    return { posted: count > 0, reversed: count };
+  } catch (err) {
+    logger.error(`reverseExpenseJournal failed for expense ${expense && expense.id}: ${err.message}`);
+    return { posted: false, error: err.message };
+  }
+}
+
+async function reverseOrderRefund(order, refundAmount, opts = {}) {
   try {
     if (!order || !order.outlet_id || !order.id) {
       return { posted: false, error: 'invalid order' };
@@ -448,7 +541,10 @@ async function reverseOrderRefund(order, refundAmount) {
     const result = await postJournal(order.outlet_id, {
       entry_date: order.paid_at || order.created_at,
       source: 'refund',
-      source_id: order.id,
+      // Each partial refund is its own journal (source_id is UUID-typed, so
+      // uniqueness comes from allowDuplicate, not a composite key).
+      source_id: opts.refundId || order.id,
+      allowDuplicate: !opts.refundId,
       reference: order.order_number,
       memo: 'Refund for ' + order.order_number,
       created_by: order.staff_id || null,
@@ -482,7 +578,7 @@ async function backfill(outletId) {
         status: { notIn: ['cancelled', 'voided'] },
       },
       include: {
-        payments: { where: { status: 'success' } },
+        payments: { where: { status: { in: ['success','completed'] } }, include: { splits: { where: { is_deleted: false } } } },
       },
     });
     for (const order of orders) {
@@ -508,6 +604,13 @@ async function backfill(outletId) {
     });
     for (const po of pos) {
       try {
+        // GRN receipts already posted per-GRN journals; backfilling the
+        // full PO again would double-count COGS/payables.
+        const already = await prisma.journalEntry.findFirst({
+          where: { outlet_id: outletId, source: 'purchase_order', reference: po.po_number, is_deleted: false },
+          select: { id: true },
+        });
+        if (already) continue;
         const res = await postPurchaseOrderReceived(po);
         if (res.posted) counts.purchase_orders += 1;
       } catch (err) {
@@ -550,5 +653,6 @@ module.exports = {
   postPurchaseOrderReceived,
   postExpense,
   reverseOrderRefund,
+  reverseExpenseJournal,
   backfill,
 };

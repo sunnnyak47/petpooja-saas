@@ -31,6 +31,8 @@ router.get('/summary', authenticate, hasPermission('VIEW_INVENTORY'), enforceOut
 
 router.get('/items', authenticate, hasPermission('VIEW_INVENTORY'), enforceOutletScope, inventoryController.listItems);
 router.post('/items', authenticate, enforceOutletScope, hasPermission('MANAGE_INVENTORY'), validate(createItemSchema), auditLog('inventory'), inventoryController.createItem);
+router.post('/items/import', authenticate, enforceOutletScope, hasPermission('MANAGE_INVENTORY'), auditLog('inventory'), inventoryController.importItems);
+router.post('/items/:id/duplicate', authenticate, enforceOutletScope, hasPermission('MANAGE_INVENTORY'), auditLog('inventory'), inventoryController.duplicateItem);
 router.get('/items/:id/transactions', authenticate, hasPermission('VIEW_INVENTORY'), enforceOutletScope, inventoryController.getItemTransactions);
 router.patch('/items/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_INVENTORY'), validate(updateItemSchema), auditLog('inventory'), inventoryController.updateItem);
 router.delete('/items/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_INVENTORY'), auditLog('inventory'), inventoryController.deleteItem);

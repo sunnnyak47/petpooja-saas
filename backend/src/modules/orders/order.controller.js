@@ -31,7 +31,7 @@ const { isOwned } = require('../../utils/tenant-scope');
  * @param {number} loyaltyDiscount - Existing loyalty discount (left as-is)
  * @returns {Promise<{subtotal:number, discount_amount:number, cgst:number, sgst:number, igst:number, total_tax:number, total_amount:number, grand_total:number, round_off:number}>}
  */
-async function recomputeOrderWithDiscount(tx, orderId, outlet, requestedDiscount, loyaltyDiscount) {
+async function recomputeOrderWithDiscount(tx, orderId, outlet, requestedDiscount, loyaltyDiscount, tipAmount = 0) {
   const taxConfig = resolveOutletTaxConfig(outlet);
 
   const items = await tx.orderItem.findMany({
@@ -81,9 +81,11 @@ async function recomputeOrderWithDiscount(tx, orderId, outlet, requestedDiscount
 
   // Inclusive (AU): price already contains tax, so total = discounted subtotal.
   // Exclusive (IN): add tax on top of the discounted base.
-  const totalAmount = taxConfig.gst_inclusive ? discountedSubtotal : round2(discountedSubtotal + totalTax);
+  const baseTotalAmount = taxConfig.gst_inclusive ? discountedSubtotal : round2(discountedSubtotal + totalTax);
 
-  const { grandTotal, roundOff } = computeGrandTotal(totalAmount, taxConfig.country_code);
+  const { grandTotal: baseGrandTotal, roundOff } = computeGrandTotal(baseTotalAmount, taxConfig.country_code);
+  // Tip on top of rounded base; preserved across discount/void recomputes.
+  const tip = round2(Math.max(Number(tipAmount) || 0, 0));
 
   return {
     subtotal,
@@ -92,9 +94,10 @@ async function recomputeOrderWithDiscount(tx, orderId, outlet, requestedDiscount
     sgst: sgstPaise / 100,
     igst: igstPaise / 100,
     total_tax: totalTax,
-    total_amount: totalAmount,
-    grand_total: grandTotal,
+    total_amount: round2(baseTotalAmount + tip),
+    grand_total: round2(baseGrandTotal + tip),
     round_off: roundOff,
+    tip_amount: tip,
   };
 }
 
@@ -396,7 +399,7 @@ async function applyDiscount(req, res, next) {
         await discountPolicy.releaseCouponUsage(tx, id);
       }
 
-      const totals = await recomputeOrderWithDiscount(tx, id, order.outlet, discountAmount, loyaltyDiscount);
+      const totals = await recomputeOrderWithDiscount(tx, id, order.outlet, discountAmount, loyaltyDiscount, Number(order.tip_amount) || 0);
       const row = await tx.order.update({
         where: { id },
         data: {
@@ -437,25 +440,9 @@ async function applyDiscount(req, res, next) {
       return row;
     });
 
-    await prisma.auditLog.create({
-      data: {
-        user_id: req.user?.id || null,
-        outlet_id: order.outlet_id,
-        action: 'DISCOUNT_APPLIED',
-        entity_type: 'order',
-        entity_id: id,
-        old_values: { discount_amount: Number(order.discount_amount) || 0, grand_total: Number(order.grand_total) || 0 },
-        new_values: {
-          discount_type, discount_value,
-          discount_amount: totals.discount_amount,
-          discount_reason: discount_reason || null,
-          coupon_code: coupon_code || null,
-          grand_total: totals.grand_total,
-        },
-        ip_address: req.ip || null,
-        user_agent: req.get('User-Agent') || null,
-      },
-    }).catch(() => null);
+    // (Audit row already written inside the transaction above; a second
+    // out-of-tx audit here referenced `totals` out of scope and 500'd AFTER
+    // the discount had committed — operator saw failure, bill had changed.)
 
     sendSuccess(res, updated, 'Discount applied successfully');
   } catch (error) { next(error); }
@@ -560,7 +547,7 @@ async function voidItem(req, res, next) {
       // grand_total stays consistent with the order-creation formula.
       const loyalty_discount = Number(order.loyalty_discount) || 0;
       const totals = await recomputeOrderWithDiscount(
-        tx, id, order.outlet, Number(order.discount_amount) || 0, loyalty_discount
+        tx, id, order.outlet, Number(order.discount_amount) || 0, loyalty_discount, Number(order.tip_amount) || 0
       );
 
       const updated = await tx.order.update({

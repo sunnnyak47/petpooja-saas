@@ -202,7 +202,7 @@ export default function AUIntegrationsPage() {
   const connectMut = useMutation({
     mutationFn: ({ type, data }) => api.post(`/integrations/au/${type.replace('_', '-')}/connect`, { ...data, outlet_id: outletId }),
     onSuccess: (_, { type }) => {
-      qc.invalidateQueries(['au-integrations']);
+      qc.invalidateQueries({ queryKey: ['au-integrations'] });
       toast.success(`${INTEGRATIONS_META[type]?.name} connected!`);
       setConnectModal(null);
       setFormData({});
@@ -213,7 +213,7 @@ export default function AUIntegrationsPage() {
   const disconnectMut = useMutation({
     mutationFn: (type) => api.delete(`/integrations/au/${type.replace('_', '-')}/disconnect`, { data: { outlet_id: outletId } }),
     onSuccess: (_, type) => {
-      qc.invalidateQueries(['au-integrations']);
+      qc.invalidateQueries({ queryKey: ['au-integrations'] });
       toast.success(`${INTEGRATIONS_META[type]?.name} disconnected`);
     },
     onError: e => toast.error(e.message),
@@ -228,7 +228,7 @@ export default function AUIntegrationsPage() {
     onSuccess: d => {
       if (d?.mock) toast.error('Xero is not configured — no orders were synced to Xero.', { duration: 6000 });
       else toast.success(`Synced: ${d.exported} orders across ${d.days} day(s) to Xero`);
-      qc.invalidateQueries(['au-integrations']);
+      qc.invalidateQueries({ queryKey: ['au-integrations'] });
     },
     onError: e => toast.error(e?.response?.data?.message || 'Xero sync failed'),
   });
@@ -238,7 +238,7 @@ export default function AUIntegrationsPage() {
     mutationFn: () => api.post('/integrations/au/xero/sync-full', {}).then(r => r.data),
     onSuccess: () => {
       toast.success('Importing financial data from Xero — analytics & predictions will refresh shortly');
-      qc.invalidateQueries(['au-integrations']);
+      qc.invalidateQueries({ queryKey: ['au-integrations'] });
     },
     onError: e => toast.error(e?.response?.data?.message || 'Xero import failed'),
   });

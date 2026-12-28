@@ -37,6 +37,8 @@ export function isPlatformStaff(user) {
 export function hasSAPermission(user, key) {
   if (!user) return false;
   if (user.is_super_admin === true || user.platform_role === 'super_admin') return true;
+  // Legacy/full super-admin session with no scoped platform role.
+  if (user.role === 'super_admin' && !user.platform_role) return true;
   return Array.isArray(user.permissions) && user.permissions.includes(key);
 }
 

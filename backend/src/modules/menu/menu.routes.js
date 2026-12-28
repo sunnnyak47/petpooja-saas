@@ -15,7 +15,7 @@ const { validate } = require('../../middleware/validate.middleware');
 const {
   createCategorySchema, updateCategorySchema,
   createMenuItemSchema, updateMenuItemSchema,
-  createVariantSchema, createAddonGroupSchema, createAddonSchema,
+  createVariantSchema, updateVariantSchema, updateAddonSchema, createAddonGroupSchema, createAddonSchema,
   bulkPriceUpdateSchema, bulkAvailabilitySchema,
   createMenuScheduleSchema, createComboSchema,
 } = require('./menu.validation');
@@ -51,14 +51,14 @@ router.post('/upload-image', authenticate, enforceOutletScope, hasPermission('MA
 
 /* -- Variants -- */
 router.post('/items/:id/variants', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(createVariantSchema), auditLog('menu'), menuController.createVariant);
-router.patch('/variants/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), auditLog('menu'), menuController.updateVariant);
+router.patch('/variants/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(updateVariantSchema), auditLog('menu'), menuController.updateVariant);
 router.delete('/variants/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), auditLog('menu'), menuController.deleteVariant);
 
 /* -- Addon Groups & Addons -- */
 router.post('/addon-groups', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(createAddonGroupSchema), auditLog('menu'), menuController.createAddonGroup);
 router.get('/addon-groups', authenticate, enforceOutletScope, menuController.listAddonGroups);
 router.post('/addons', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(createAddonSchema), auditLog('menu'), menuController.createAddon);
-router.patch('/addons/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), auditLog('menu'), menuController.updateAddon);
+router.patch('/addons/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(updateAddonSchema), auditLog('menu'), menuController.updateAddon);
 router.delete('/addons/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), auditLog('menu'), menuController.deleteAddon);
 
 /* -- Bulk Operations -- */

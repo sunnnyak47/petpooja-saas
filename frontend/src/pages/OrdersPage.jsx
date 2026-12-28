@@ -186,7 +186,7 @@ export default function OrdersPage() {
       return api.get(`/orders?${params.toString()}`);
     },
     enabled: !!outletId,
-    keepPreviousData: true,
+    placeholderData: (prev) => prev,
     refetchInterval: isOnline ? 10000 : false,
     staleTime: isOnline ? 5000 : Infinity,
   });

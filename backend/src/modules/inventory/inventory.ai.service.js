@@ -6,10 +6,11 @@
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { getDbClient } = require('../../config/database');
 const logger = require('../../config/logger');
+const { BadRequestError } = require('../../utils/errors');
 
 function getModel() {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error('GEMINI_API_KEY not set in .env');
+  if (!apiKey) throw new BadRequestError('AI features are not configured: GEMINI_API_KEY is not set — add a key to enable inventory AI');
   const genAI = new GoogleGenerativeAI(apiKey);
   return genAI.getGenerativeModel({ model: 'gemini-2.5-flash-lite' });
 }

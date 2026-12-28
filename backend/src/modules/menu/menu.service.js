@@ -403,7 +403,11 @@ async function updateVariant(variantId, outletId, data) {
       include: { menu_item: { select: { outlet_id: true } } },
     });
     await assertOwned(existing, actorFromOutletArg(outletId), { label: 'Variant' });
-    return await prisma.itemVariant.update({ where: { id: variantId }, data });
+    const { name, price_addition, is_default, is_active, display_order } = data || {};
+    return await prisma.itemVariant.update({
+      where: { id: variantId },
+      data: { name, price_addition, is_default, is_active, display_order },
+    });
   } catch (error) {
     if (error instanceof NotFoundError) throw error;
     throw error;
@@ -501,7 +505,8 @@ async function updateAddon(addonId, outletId, data) {
     include: { menu_item: { select: { outlet_id: true } } },
   });
   await assertOwned(existing, actorFromOutletArg(outletId), { label: 'Addon' });
-  return await prisma.itemAddon.update({ where: { id: addonId }, data });
+  const { name, price, is_active } = data || {};
+  return await prisma.itemAddon.update({ where: { id: addonId }, data: { name, price, is_active } });
 }
 
 /**

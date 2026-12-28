@@ -341,7 +341,7 @@ async function provisionFromWizard(prisma, headOfficeId, outletId) {
     const members = Array.isArray(d.step4?.staff_members) ? d.step4.staff_members : [];
     if (members.length) {
       const bcrypt = require('bcryptjs');
-      const roleMap = { manager: 'manager', cashier: 'cashier', captain: 'cashier', chef: 'cashier', 'kot screen': 'cashier' };
+      const roleMap = { manager: 'manager', cashier: 'cashier', captain: 'waiter', waiter: 'waiter', chef: 'kitchen_staff', 'kot screen': 'kitchen_staff' };
       for (const m of members) {
         const fullName = String(m.name || '').trim();
         const phone = String(m.phone || '').trim();

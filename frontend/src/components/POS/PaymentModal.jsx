@@ -80,7 +80,9 @@ export default function PaymentModal({
   const { format, symbol, locale } = useCurrency();
   const userRegion = useRegion();
   const isAU = userRegion === 'AU';
-  const METHODS = isAU ? METHODS_AU : METHODS_IN;
+  const [accepted, setAccepted] = useState({});
+  const METHODS = (isAU ? METHODS_AU : METHODS_IN).filter(m =>
+    m.id === 'part' || m.id === 'due' || accepted[`accept_${m.id}`] !== false);
   const [method, setMethod]           = useState('cash');
   const [partAmount, setPartAmount]   = useState('');
   const [partMethod, setPartMethod]   = useState('cash'); // tender type for a part payment
@@ -114,13 +116,17 @@ export default function PaymentModal({
       if (s.merchant_name)    setMerchantName(s.merchant_name);
       if (s.razorpay_key)     setRazorpayKey(s.razorpay_key);
       if (s.razorpay_enabled) setRazorpayEnabled(!!s.razorpay_enabled);
+      setAccepted(s);
     } catch {}
   }, [isOpen]);
 
   // Reset on open
   useEffect(() => {
     if (isOpen) {
-      setMethod('cash');
+      try {
+        const s = JSON.parse(localStorage.getItem('msrm_settings') || '{}');
+        setMethod(s.accept_cash === false ? (s.accept_upi !== false && !isAU ? 'upi' : 'card') : 'cash');
+      } catch { setMethod('cash'); }
       setPartAmount('');
       setPartMethod('cash');
       setProcessing(false);

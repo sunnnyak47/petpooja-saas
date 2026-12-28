@@ -341,6 +341,8 @@ async function syncDailySummary(prisma, outletId, dateKey, snapshot) {
     void_amount: snapshot.void_amount,
     refund_count: snapshot.refund_count,
     refund_amount: snapshot.refund_amount,
+    avg_order_value: snapshot.total_orders > 0
+      ? Math.round((snapshot.total_revenue / snapshot.total_orders) * 100) / 100 : 0,
   };
   await prisma.dailySummary.upsert({
     where: { outlet_id_summary_date: { outlet_id: outletId, summary_date: reportDateValue(dateKey) } },
@@ -620,7 +622,7 @@ async function reconcileDay(outletId, date = new Date(), tz) {
   let owedCents = 0, tenderedCents = 0;
   const orderMismatches = [];
   for (const order of orders) {
-    const owed = toCents(order.grand_total) - toCents(order.loyalty_discount);
+    const owed = toCents(order.grand_total) - toCents(order.loyalty_discount) - toCents(order.refunded_amount);
     let tendered = 0;
     for (const p of order.payments || []) {
       if (p.status === 'success' || p.status === 'completed') {

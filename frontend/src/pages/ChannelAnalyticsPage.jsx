@@ -107,13 +107,13 @@ export default function ChannelAnalyticsPage() {
   const summaryQ = useQuery({
     queryKey: ['channel-analytics', 'summary', range.from, range.to],
     queryFn: () => api.get('/channel-analytics/summary', { params }).then(r => r.data),
-    keepPreviousData: true,
+    placeholderData: (prev) => prev,
   });
 
   const trendQ = useQuery({
     queryKey: ['channel-analytics', 'trend', range.from, range.to],
     queryFn: () => api.get('/channel-analytics/trend', { params }).then(r => r.data),
-    keepPreviousData: true,
+    placeholderData: (prev) => prev,
   });
 
   const itemsQ = useQuery({
@@ -121,7 +121,7 @@ export default function ChannelAnalyticsPage() {
     queryFn: () => api.get('/channel-analytics/top-items', {
       params: { ...params, channel: itemChannel === 'all' ? undefined : itemChannel },
     }).then(r => r.data),
-    keepPreviousData: true,
+    placeholderData: (prev) => prev,
   });
 
   const rows = useMemo(() => {

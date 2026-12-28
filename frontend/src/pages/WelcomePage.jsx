@@ -85,9 +85,9 @@ const FEATURE_CATEGORIES = [
 
 const STATS = [
   { value: '12+',  label: 'Integrated modules' },
-  { value: '<1 s', label: 'POS load time'       },
-  { value: '99.9%',label: 'Uptime SLA'           },
-  { value: '4.9★', label: 'Operator rating'      },
+  { value: 'POS',  label: 'Billing & KOT'       },
+  { value: 'KDS',  label: 'Kitchen display'     },
+  { value: 'QR',   label: 'Table ordering'      },
 ];
 
 /* ─── small reusable components ─── */
@@ -438,8 +438,8 @@ export default function WelcomePage() {
           <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
             {[
               { icon: Shield, text: 'Secure & offline-ready' },
-              { icon: Zap,    text: 'Under 1s load time'    },
-              { icon: Star,   text: '4.9 operator rating'   },
+              { icon: Zap,    text: 'Fast counter billing'  },
+              { icon: Star,   text: 'Reports & GST exports' },
             ].map(({ icon: Icon, text }) => (
               <div key={text} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Icon size={14} color="#6366f1" />

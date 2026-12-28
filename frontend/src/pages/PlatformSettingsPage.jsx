@@ -70,7 +70,7 @@ export default function PlatformSettingsPage() {
   const saveMutation = useMutation({
     mutationFn: (data) => api.put('/superadmin/platform-settings', data),
     onSuccess: () => {
-      qc.invalidateQueries(['platform-settings']);
+      qc.invalidateQueries({ queryKey: ['platform-settings'] });
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
     },

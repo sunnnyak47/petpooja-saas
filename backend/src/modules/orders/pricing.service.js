@@ -6,7 +6,10 @@
  * byte-identical numbers to the original inline code:
  *   - subtotal accumulates as a plain float sum of per-item totals
  *   - per-item tax is computed via {@link calculateItemTax} with
- *     base_price = unit_price + variant_price + (addons_total / quantity)
+ *     base_price = unit_price + variant_price + addons_total (addons are PER-UNIT:
+ *     the POS ModifierModal prices them per item and item_total multiplies the
+ *     addon-inclusive unit by quantity — dividing by quantity here under-taxed
+ *     every multi-quantity line with addons, Batch 6 operator-day ₹733 vs ₹735)
  *   - CGST/SGST/IGST/total-tax accumulate in integer paise then divide by 100
  *   - inclusive (AU) orders use subtotal as the total; exclusive add the tax
  *
@@ -191,7 +194,7 @@ function buildOrderItems(items, menuItemMap, taxConfig) {
 
   for (const oi of orderItemsData) {
     const tax = calculateItemTax(
-      { base_price: oi.unit_price + oi.variant_price + (oi.addons_total / oi.quantity), quantity: oi.quantity, gst_rate: oi.gst_rate, is_inclusive: taxConfig.gst_inclusive },
+      { base_price: oi.unit_price + oi.variant_price + oi.addons_total, quantity: oi.quantity, gst_rate: oi.gst_rate, is_inclusive: taxConfig.gst_inclusive },
       taxConfig
     );
     oi.item_tax = tax.total_tax;

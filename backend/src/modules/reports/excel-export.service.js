@@ -95,11 +95,27 @@ function aggregatePayments(payments) {
     byMethod.set(raw, row);
   };
   for (const payment of payments) {
+    const refund = Number(payment.refund_amount) || 0;
+    if (payment.status === 'refunded') {
+      const magnitude = refund > 0 ? refund : -(Number(payment.amount) || 0);
+      if (magnitude > 0) add(payment.method, -magnitude);
+      continue;
+    }
     const splits = (payment.splits || []).filter((s) => !s.is_deleted);
     if (splits.length) {
-      for (const split of splits) add(split.method, split.amount);
+      // Allocate any refund across split legs pro-rata (last leg takes the
+      // rounding remainder) so the sheet nets to money actually kept.
+      const splitTotal = splits.reduce((a, x) => a + (Number(x.amount) || 0), 0);
+      let remaining = refund;
+      splits.forEach((split, idx) => {
+        const raw = Number(split.amount) || 0;
+        const share = idx === splits.length - 1 ? remaining
+          : (splitTotal > 0 ? Math.round((raw / splitTotal) * refund * 100) / 100 : 0);
+        remaining = Math.round((remaining - share) * 100) / 100;
+        add(split.method, raw - share);
+      });
     } else {
-      add(payment.method, payment.amount);
+      add(payment.method, (Number(payment.amount) || 0) - refund);
     }
   }
   return [...byMethod.values()]
@@ -119,10 +135,18 @@ function aggregateGst(orders) {
   const byHsn = new Map();
   for (const order of orders) {
     const inter = (Number(order.igst) || 0) > 0;
-    for (const item of order.order_items || []) {
+    // Item rows are pre-discount: allocate order discount/tax pro-rata so
+    // the GST sheet foots to the Sales sheet (taxable_amount / total_tax).
+    const items = order.order_items || [];
+    const grossSum = items.reduce((a, i) => a + (Number(i.item_total) || 0), 0);
+    const taxSum = items.reduce((a, i) => a + (Number(i.item_tax) || 0), 0);
+    const orderTaxable = Number(order.taxable_amount) || (grossSum - (Number(order.discount_amount) || 0));
+    const taxableRatio = grossSum > 0 ? orderTaxable / grossSum : 1;
+    const taxRatio = taxSum > 0 ? (Number(order.total_tax) || 0) / taxSum : 1;
+    for (const item of items) {
       const rate = Number(item.gst_rate) || 0;
-      const tax = Number(item.item_tax) || 0;
-      const taxable = Number(item.item_total) || 0;
+      const tax = (Number(item.item_tax) || 0) * taxRatio;
+      const taxable = (Number(item.item_total) || 0) * taxableRatio;
       const cgst = inter ? 0 : tax / 2;
       const sgst = inter ? 0 : tax / 2;
       const igst = inter ? tax : 0;
@@ -194,11 +218,11 @@ async function fetchExportData(prisma, outletId, from, to, tz) {
     where: {
       outlet_id: outletId,
       is_deleted: false,
-      status: 'success',
+      status: { in: ['success', 'completed', 'refunded'] },
       created_at: { gte: range.start, lt: range.end },
     },
     select: {
-      method: true, amount: true,
+      method: true, amount: true, refund_amount: true, status: true,
       splits: {
         where: { is_deleted: false, status: 'success' },
         select: { method: true, amount: true },

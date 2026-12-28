@@ -209,7 +209,7 @@ export default function MenuAnalyticsPage() {
     if (!outletId && outlets.length > 0) setOutletId(outlets[0].id);
   }, [outlets, outletId]);
 
-  const { data: analytics, isLoading } = useQuery({
+  const { data: analytics, isLoading, isError, refetch } = useQuery({
     queryKey: ['menu-analytics', outletId],
     queryFn:  () =>
       api.get('/ho/menu-analytics', { params: { outlet_id: outletId } }).then(r => r.data),
@@ -240,6 +240,18 @@ export default function MenuAnalyticsPage() {
         <div className="card flex items-center justify-center py-32">
           <div className="w-5 h-5 rounded-full border-2 border-t-transparent animate-spin"
             style={{ borderColor: 'var(--accent)', borderTopColor: 'transparent' }} />
+        </div>
+      </div>
+    );
+  }
+
+  if (isError) {
+    return (
+      <div className="p-6 max-w-6xl mx-auto">
+        <Header outlets={outlets} outletId={outletId} setOutletId={setOutletId} />
+        <div className="card flex flex-col items-center justify-center py-24 gap-3 mt-6" role="alert">
+          <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>Could not load menu analytics.</p>
+          <button onClick={() => refetch()} className="btn-secondary btn-sm">Retry</button>
         </div>
       </div>
     );

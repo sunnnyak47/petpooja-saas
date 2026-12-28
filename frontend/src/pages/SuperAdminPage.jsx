@@ -102,9 +102,9 @@ export default function SuperAdminPage() {
   const onboardMutation = useMutation({
     mutationFn: (data) => api.post('/ho/register', data),
     onSuccess: () => {
-      queryClient.invalidateQueries(['admin-chains']);
-      queryClient.invalidateQueries(['live-stats']);
-      queryClient.invalidateQueries(['onboarding-overview']);
+      queryClient.invalidateQueries({ queryKey: ['admin-chains'] });
+      queryClient.invalidateQueries({ queryKey: ['live-stats'] });
+      queryClient.invalidateQueries({ queryKey: ['onboarding-overview'] });
       toast.success('Restaurant chain onboarded!');
       setShowOnboard(false);
       setFormData({ name: '', email: '', phone: '', password: '', region: 'IN', owner_name: '', city: '', abn: '', acn: '' });
@@ -116,7 +116,7 @@ export default function SuperAdminPage() {
     mutationFn: ({ chainId, region, abn, acn }) =>
       api.patch(`/superadmin/chains/${chainId}/region`, { region, abn, acn }),
     onSuccess: (_, vars) => {
-      queryClient.invalidateQueries(['admin-chains']);
+      queryClient.invalidateQueries({ queryKey: ['admin-chains'] });
       toast.success(`Switched to ${REGIONS[vars.region].label} profile!`);
       setRegionModal(null);
     },
@@ -189,7 +189,7 @@ export default function SuperAdminPage() {
     mutationFn: ({ id, action, reason }) =>
       api.patch(`/superadmin/chains/${id}/status`, { action, reason: reason || '' }),
     onSuccess: () => {
-      queryClient.invalidateQueries(['admin-chains']);
+      queryClient.invalidateQueries({ queryKey: ['admin-chains'] });
       toast.success('Chain status updated');
     },
     onError: (e) => toast.error(e.response?.data?.message || 'Status update failed'),
@@ -198,7 +198,7 @@ export default function SuperAdminPage() {
   const planMutation = useMutation({
     mutationFn: ({ id, plan }) => api.patch(`/superadmin/chains/${id}/plan`, { plan }),
     onSuccess: () => {
-      queryClient.invalidateQueries(['admin-chains']);
+      queryClient.invalidateQueries({ queryKey: ['admin-chains'] });
       toast.success('Plan updated');
       setPlanDropdown(null);
     },
@@ -208,7 +208,7 @@ export default function SuperAdminPage() {
   const notesMutation = useMutation({
     mutationFn: ({ id, notes }) => api.patch(`/superadmin/chains/${id}/notes`, { notes }),
     onSuccess: () => {
-      queryClient.invalidateQueries(['admin-chains']);
+      queryClient.invalidateQueries({ queryKey: ['admin-chains'] });
       toast.success('Notes saved');
       setNotesModal(null);
     },
@@ -229,7 +229,7 @@ export default function SuperAdminPage() {
       const chainName = chains.find(c => c.id === vars.id)?.name || 'this chain';
       setTransferModal(null);
       setTransferResult({ ...(d || {}), chainName });
-      queryClient.invalidateQueries(['admin-chains']);
+      queryClient.invalidateQueries({ queryKey: ['admin-chains'] });
     },
     onError: (e) => toast.error(e?.message || 'Transfer failed'),
   });
@@ -238,8 +238,8 @@ export default function SuperAdminPage() {
     mutationFn: ({ id, reason }) => api.delete(`/superadmin/chains/${id}`, { data: { reason: reason || '' } }),
     onSuccess: () => {
       setDeleteConfirm(null);
-      queryClient.invalidateQueries(['admin-chains']);
-      queryClient.invalidateQueries(['deleted-chains']);
+      queryClient.invalidateQueries({ queryKey: ['admin-chains'] });
+      queryClient.invalidateQueries({ queryKey: ['deleted-chains'] });
       toast.success('Chain archived');
     },
     onError: (e) => { toast.error(e?.message || 'Delete failed'); setDeleteConfirm(null); },
@@ -248,8 +248,8 @@ export default function SuperAdminPage() {
   const restoreMutation = useMutation({
     mutationFn: (id) => api.post(`/superadmin/chains/${id}/restore`),
     onSuccess: () => {
-      queryClient.invalidateQueries(['admin-chains']);
-      queryClient.invalidateQueries(['deleted-chains']);
+      queryClient.invalidateQueries({ queryKey: ['admin-chains'] });
+      queryClient.invalidateQueries({ queryKey: ['deleted-chains'] });
       toast.success('Chain restored');
     },
     onError: (e) => toast.error(e?.message || 'Restore failed'),
@@ -271,7 +271,7 @@ export default function SuperAdminPage() {
   const resetWizardMutation = useMutation({
     mutationFn: (chainId) => api.post(`/superadmin/chains/${chainId}/reset-wizard`),
     onSuccess: () => {
-      queryClient.invalidateQueries(['onboarding-overview']);
+      queryClient.invalidateQueries({ queryKey: ['onboarding-overview'] });
       toast.success('Wizard reset for this chain');
     },
     onError: (e) => toast.error(e.response?.data?.message || 'Reset failed'),

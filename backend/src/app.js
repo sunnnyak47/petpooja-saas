@@ -1464,6 +1464,7 @@ async function startApp() {
     });
     // Opt-in: if SUPERADMIN_EMAIL/PASSWORD are set, ensure the owner login on boot.
     require('./bootstrap/ensureSuperAdmin').ensureSuperAdmin().catch(() => {});
+    require('./bootstrap/ensureTenantRbac').ensureTenantRbacOnBoot().catch(() => {});
   }
 }
 

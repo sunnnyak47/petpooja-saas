@@ -4,6 +4,7 @@ const { getDbClient } = require('../../config/database');
 const logger = require('../../config/logger');
 const posting = require('../accounting/accounting.posting.service');
 const india = require('./india-payroll.service');
+const { ConflictError } = require('../../utils/errors');
 
 const PAYROLL_COUNTRY_KEY = 'payroll_country';
 const INDIA_CONFIG_KEY = 'india_payroll_config';
@@ -220,6 +221,23 @@ async function createPayRun(
     ? india.resolvePayrollCountry(null, country)
     : resolved.country;
 
+  // Duplicate-period guard: a second run for the same outlet/country/period
+  // risks double finalise + double journal. Delete/void the old draft first.
+  if (period_start && period_end && prisma.payRun?.findFirst) {
+    const existingRun = await prisma.payRun.findFirst({
+      where: {
+        outlet_id: outletId, country: payCountry, is_deleted: false,
+        period_start: new Date(period_start), period_end: new Date(period_end),
+      },
+      select: { id: true, status: true },
+    });
+    if (existingRun) {
+      throw new ConflictError(
+        `A ${payCountry} pay run already exists for this period (${existingRun.status}, id ${existingRun.id}). Delete it before creating another.`
+      );
+    }
+  }
+
   if (payCountry === 'IN') {
     const config = india.resolveIndiaConfig(resolved.india_config, india_config);
     const month = period_start ? new Date(period_start).getUTCMonth() + 1 : null;
@@ -361,8 +379,18 @@ async function createIndiaMonthlyRun(outletId, { month, year, pay_date, india_co
   if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(y)) {
     throw new Error('createIndiaMonthlyRun: month (1-12) and year are required');
   }
-  const periodStart = new Date(Date.UTC(y, m - 1, 1));
-  const periodEnd = new Date(Date.UTC(y, m, 0));
+  const { getDateRange, safeTz } = require('../reports/report-helpers');
+  let outletTz = safeTz(null);
+  try {
+    const outlet = await prisma.outlet.findUnique({ where: { id: outletId }, select: { timezone: true } });
+    outletTz = safeTz(outlet?.timezone);
+  } catch (_) {}
+  const firstKey = `${y}-${String(m).padStart(2,'0')}-01`;
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const lastKey = `${y}-${String(m).padStart(2,'0')}-${String(lastDay).padStart(2,'0')}`;
+  const range = getDateRange(firstKey, lastKey, outletTz);
+  const periodStart = range.start;
+  const periodEnd = new Date(range.end.getTime() - 1);
   const resolved = await getPayrollConfig(outletId);
   const config = india.resolveIndiaConfig(resolved.india_config, india_config);
 
@@ -373,11 +401,11 @@ async function createIndiaMonthlyRun(outletId, { month, year, pay_date, india_co
   const logs = await prisma.attendanceLog.findMany({
     where: {
       outlet_id: outletId, is_deleted: false,
-      clock_in: { gte: periodStart, lt: new Date(Date.UTC(y, m, 1)) },
+      clock_in: { gte: range.start, lt: range.end },
     },
     select: { user_id: true, clock_in: true },
   });
-  const { lines, skipped } = india.buildMonthlyLines(profiles, logs, config);
+  const { lines, skipped } = india.buildMonthlyLines(profiles, logs, config, outletTz);
   if (!lines.length) {
     throw new Error('No staff with monthly_salary on profile for this outlet — nothing to run');
   }
@@ -409,11 +437,21 @@ async function getPayslip(outletId, payRunId, payslipId) {
 /**
  * List recent pay runs for an outlet, with payslip counts, newest period first.
  */
-async function listPayRuns(outletId) {
+async function listPayRuns(outletId, query = {}) {
   const prisma = getDbClient();
+  const where = { outlet_id: outletId, is_deleted: false };
+  if (query.status) where.status = query.status;
+  if (query.country) where.country = String(query.country).toUpperCase();
+  if (query.month && query.year) {
+    const y = Number(query.year); const m = Number(query.month);
+    where.period_start = { gte: new Date(Date.UTC(y, m - 1, 1)), lt: new Date(Date.UTC(y, m, 1)) };
+  }
+  const orderBy = query.sort === 'oldest' ? { period_start: 'asc' }
+    : query.sort === 'net_desc' ? { net_total: 'desc' } : { period_start: 'desc' };
+  const limit = Math.min(Math.max(parseInt(query.limit, 10) || 100, 1), 500);
+  const page = Math.max(parseInt(query.page, 10) || 1, 1);
   return prisma.payRun.findMany({
-    where: { outlet_id: outletId, is_deleted: false },
-    orderBy: { period_start: 'desc' },
+    where, orderBy, skip: (page - 1) * limit, take: limit,
     include: { _count: { select: { payslips: true } } },
   });
 }

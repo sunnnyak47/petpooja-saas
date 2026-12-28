@@ -178,7 +178,7 @@ function buildKotSocketPayload(kot, order, items) {
  * @param {object} taxConfig - From getOutletTaxConfig
  * @returns {Promise<{subtotal:number, cgst:number, sgst:number, igst:number, totalTax:number, totalAmount:number, grandTotal:number, roundOff:number}>}
  */
-async function recalcOrderTotals(tx, orderId, taxConfig, discountAmount = 0, loyaltyAmount = 0) {
+async function recalcOrderTotals(tx, orderId, taxConfig, discountAmount = 0, loyaltyAmount = 0, tipAmount = 0) {
   const allItems = await tx.orderItem.findMany({
     where: { order_id: orderId, is_deleted: false },
   });
@@ -239,9 +239,13 @@ async function recalcOrderTotals(tx, orderId, taxConfig, discountAmount = 0, loy
     totalAmount = round2(taxableAmount + totalTax);
   }
 
-  const { grandTotal, roundOff } = computeGrandTotal(totalAmount, taxConfig.country_code);
+  const { grandTotal: baseGrandTotal, roundOff } = computeGrandTotal(totalAmount, taxConfig.country_code);
+  // Tip sits on top of the rounded base (mirrors addTip) and must survive
+  // every recompute — add-items/merge previously dropped it silently.
+  const tip = round2(Math.max(Number(tipAmount) || 0, 0));
+  const grandTotal = round2(baseGrandTotal + tip);
 
-  return { subtotal, discount, loyalty, taxableAmount, cgst: totalCgst, sgst: totalSgst, igst: totalIgst, totalTax, totalAmount, grandTotal, roundOff };
+  return { subtotal, discount, loyalty, tip, taxableAmount, cgst: totalCgst, sgst: totalSgst, igst: totalIgst, totalTax, totalAmount: round2(totalAmount + tip), grandTotal, roundOff };
 }
 
 /**
@@ -614,7 +618,12 @@ async function createOrder(data, staffId, actor = null) {
       order_number: orderNumber,
       grand_total: grandTotal,
       subtotal,
-      total_tax: totalTax,
+      taxable_amount: round2(Math.max(subtotal - discountAmount, 0)),
+      discount_amount: discountAmount,
+      cgst: round2(totalCgst), sgst: round2(totalSgst), igst: round2(totalIgst),
+      total_tax: round2(totalTax),
+      total_amount: round2(totalAmount),
+      round_off: round2(roundOff),
       status: data.status || 'created',
       outlet_id: data.outlet_id,
       table_id: data.table_id || null,
@@ -700,6 +709,7 @@ async function listOrders(outletId, query = {}) {
     //     takeaway therefore stays here until the kitchen serves/pickup is done.
     //   • Dine-in (and anything else) → the table/tab stays active until it's BOTH settled
     //     (paid) AND the kitchen work is finished, so a served-but-unpaid table doesn't vanish.
+    const explicitStatus = where.status;
     if (query.running === 'true' || query.running === true) {
       // 'completed' and 'refunded' are TERMINAL (order finished / closed). Exclude them up
       // front so a finished-but-unpaid order can't leak back in via the is_paid:false leg below.
@@ -725,22 +735,55 @@ async function listOrders(outletId, query = {}) {
         },
       ];
     }
+    if ((query.running === 'true' || query.running === true) && explicitStatus) {
+      // running + explicit status must intersect, not silently override.
+      where.AND = [...(where.AND || []), { status: explicitStatus }];
+    }
+    if (query.search) {
+      const searchOr = [
+        { order_number: { contains: query.search, mode: 'insensitive' } },
+        { invoice_number: { contains: query.search, mode: 'insensitive' } },
+        { customer: { full_name: { contains: query.search, mode: 'insensitive' } } },
+        { customer: { phone: { contains: query.search } } },
+      ];
+      // Preserve running OR by nesting under AND.
+      where.AND = [...(where.AND || []), { OR: searchOr }];
+    }
+    if (query.is_paid !== undefined) where.is_paid = query.is_paid === 'true' || query.is_paid === true;
+    if (query.payment_method) {
+      where.AND = [...(where.AND || []), { payments: { some: { method: query.payment_method, is_deleted: false } } }];
+    }
     if (query.order_type) where.order_type = query.order_type;
     if (query.source) where.source = query.source;
-    if (query.from && query.to) {
-      // Date-only strings like '2026-05-08' parse as UTC midnight.
-      // Always expand 'to' to end-of-day UTC so the window covers the full day.
-      const fromDate = new Date(query.from);
-      const toEnd = new Date(query.to);
-      if (/^\d{4}-\d{2}-\d{2}$/.test(query.to)) {
-        toEnd.setUTCHours(23, 59, 59, 999);
-      }
-      if (/^\d{4}-\d{2}-\d{2}$/.test(query.from)) {
-        fromDate.setUTCHours(0, 0, 0, 0);
-      }
-      where.created_at = { gte: fromDate, lte: toEnd };
+    if (query.from || query.to) {
+      // Outlet-local day boundaries: a 00:30 IST order belongs to that IST
+      // date, not the previous UTC date.
+      const { getDateRange, safeTz } = require('../reports/report-helpers');
+      let tz = safeTz(null);
+      try {
+        const outlet = await prisma.outlet.findUnique({ where: { id: outletId }, select: { timezone: true } });
+        tz = safeTz(outlet?.timezone);
+      } catch (_) {}
+      const range = getDateRange(query.from, query.to, tz);
+      where.created_at = { gte: range.start, lt: range.end };
     }
     if (query.table_id) where.table_id = query.table_id;
+    // Free-text search (Orders/Running-Orders search box): order number,
+    // customer name/phone, or any item name. AND-wrapped so it composes
+    // with the running-orders OR above instead of replacing it.
+    if (query.search && String(query.search).trim()) {
+      const term = String(query.search).trim();
+      where.AND = [...(where.AND || []), {
+        OR: [
+          { order_number: { contains: term, mode: 'insensitive' } },
+          { customer_name: { contains: term, mode: 'insensitive' } },
+          { customer_phone: { contains: term } },
+          { customer: { full_name: { contains: term, mode: 'insensitive' } } },
+          { customer: { phone: { contains: term } } },
+          { order_items: { some: { is_deleted: false, name: { contains: term, mode: 'insensitive' } } } },
+        ],
+      }];
+    }
 
     const [orders, total] = await Promise.all([
       prisma.order.findMany({
@@ -839,13 +882,13 @@ async function addItemsToOrder(orderId, items, staffId, outletId = null) {
     let addedSubtotal = 0;
 
     await prisma.$transaction(async (tx) => {
-      // NOTE: this loop intentionally differs from buildOrderItems — addItems does
-      // not enforce is_available and uses its own error messages. Kept inline to
-      // preserve exact behavior. Addon rows are batched into one createMany.
+      // NOTE: this loop mirrors buildOrderItems pricing. Availability IS
+      // enforced (Batch 6: an 86'd item could be added to a running order).
       const allAddonRows = [];
       for (const item of items) {
         const menuItem = menuItemMap.get(item.menu_item_id);
         if (!menuItem) throw new BadRequestError(`Menu item not found: ${item.menu_item_id}`);
+        if (!menuItem.is_available) throw new BadRequestError(`Item '${menuItem.name}' is currently unavailable`);
 
         let unitPrice = Number(menuItem.base_price);
         let variantPrice = 0;
@@ -895,6 +938,7 @@ async function addItemsToOrder(orderId, items, staffId, outletId = null) {
         tx, orderId, taxConfig,
         Number(order.discount_amount) || 0,
         Number(order.loyalty_discount) || 0,
+        Number(order.tip_amount) || 0,
       );
 
       await tx.order.update({
@@ -1941,10 +1985,12 @@ async function mergeOrder(sourceOrderId, targetOrderId, userId, outletId = null)
     // Recalculate target totals with proper tax engine — PRESERVE the target
     // order's existing discount/loyalty (else the merge silently drops it).
     const taxConfig = await getOutletTaxConfig(tx, target.outlet_id);
+    const mergedTip = round2((Number(target.tip_amount) || 0) + (Number(source.tip_amount) || 0));
     const totals = await recalcOrderTotals(
       tx, targetOrderId, taxConfig,
       Number(target.discount_amount) || 0,
       Number(target.loyalty_discount) || 0,
+      mergedTip,
     );
     await tx.order.update({
       where: { id: targetOrderId },
@@ -1959,6 +2005,7 @@ async function mergeOrder(sourceOrderId, targetOrderId, userId, outletId = null)
         total_amount: Math.round(totals.totalAmount * 100) / 100,
         round_off: Math.round(totals.roundOff * 100) / 100,
         grand_total: totals.grandTotal,
+        tip_amount: mergedTip,
       },
     });
     // Cancel source order
@@ -3195,7 +3242,14 @@ async function punchKOT(data, staffId, actor = null) {
   logger.info('PunchKOT completed', { orderId: createdOrder.id, orderNumber, kots: createdKots.length });
 
   return {
-    order: { id: createdOrder.id, order_number: orderNumber, grand_total: grandTotal, subtotal, status: 'confirmed' },
+    order: {
+      id: createdOrder.id, order_number: orderNumber, grand_total: grandTotal, subtotal,
+      taxable_amount: round2(Math.max(subtotal - discountAmount, 0)),
+      discount_amount: discountAmount,
+      cgst: round2(totalCgst), sgst: round2(totalSgst), igst: round2(totalIgst),
+      total_tax: round2(totalTax), total_amount: round2(totalAmount), round_off: round2(roundOff),
+      status: 'confirmed',
+    },
     kots: createdKots.map(k => ({ id: k.id, kot_number: k.kot_number, station: k.station, items_count: k.items.length })),
   };
 }
@@ -3250,6 +3304,7 @@ async function addTip(orderId, tipAmount, recomputeBase, actor = null) {
       order.outlet,
       Number(order.discount_amount) || 0,
       Number(order.loyalty_discount) || 0,
+      0, // clean base: new tip replaces, never stacks
     );
 
     const totalAmount = round2(base.total_amount + tip);
@@ -3265,6 +3320,7 @@ async function addTip(orderId, tipAmount, recomputeBase, actor = null) {
         round_off: base.round_off,
         total_amount: totalAmount,
         grand_total: grandTotal,
+        tip_amount: tip,
       },
     });
 

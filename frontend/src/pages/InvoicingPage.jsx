@@ -109,7 +109,7 @@ export default function InvoicingPage() {
 
   const updateMutation = useMutation({
     mutationFn: ({ id, data }) => api.patch(`/superadmin/invoices/${id}`, data),
-    onSuccess: () => qc.invalidateQueries(['invoices']),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['invoices'] }),
     onError: (e) => toast.error(e?.response?.data?.message || e?.message || 'Failed to update invoice status'),
   });
 
@@ -117,7 +117,7 @@ export default function InvoicingPage() {
     setGenerating(true);
     try {
       await api.post('/superadmin/invoices/generate', { month: genMonth, year: genYear });
-      qc.invalidateQueries(['invoices']);
+      qc.invalidateQueries({ queryKey: ['invoices'] });
     } catch (e) {
       toast.error(e?.response?.data?.message || 'Failed to generate invoices');
     }
