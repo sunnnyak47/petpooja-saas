@@ -13,7 +13,7 @@
 #
 # Credentials for the authenticated flow come from the environment so no secret
 # is committed. Defaults to the seeded demo login; override for other envs:
-#   LOAD_EMAIL=admin@petpooja.com LOAD_PASSWORD='Petpooja@2026' npm run test:load
+#   LOAD_EMAIL=you@example.com LOAD_PASSWORD='Petpooja@2026' npm run test:load
 #
 # The run fails (non-zero exit) if the latency thresholds or error rate in the
 # `ensure` block are breached — safe to wire into a manual release checklist.

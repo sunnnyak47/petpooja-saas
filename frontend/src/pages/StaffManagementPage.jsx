@@ -892,7 +892,7 @@ export default function StaffManagementPage() {
             ]} />
           <Input label="Manager PIN (optional, 4–6 digits)" name="manager_pin" value={addForm.manager_pin} onChange={onAddChange} maxLength={6} placeholder="Needed for void/comp/refund approval" />
           <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-            A temporary password (Staff@123) is set if you leave it blank — the staff member can change it on first login.
+            If you leave it blank, a random password is generated — set a PIN or password for the staff member to sign in.
           </p>
           <div className="flex gap-2 pt-1">
             <button onClick={() => setShowAdd(false)} className="flex-1 py-2 rounded-lg text-sm font-medium" style={{ background: 'var(--bg-hover)', color: 'var(--text-primary)' }}>Cancel</button>

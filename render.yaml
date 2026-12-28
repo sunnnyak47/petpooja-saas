@@ -3,7 +3,7 @@ services:
     name: petpooja-saas
     runtime: node
     rootDir: backend
-    buildCommand: npm install && npx prisma generate && npx prisma db push --accept-data-loss && npx prisma db seed
+    buildCommand: npm install && npx prisma generate
     startCommand: npm start
     healthCheckPath: /health
     autoDeploy: true
@@ -21,6 +21,12 @@ services:
       - key: JWT_ACCESS_SECRET
         sync: false
       - key: JWT_REFRESH_SECRET
+        sync: false
+      - key: SUPERADMIN_EMAIL
+        sync: false
+      - key: SUPERADMIN_PASSWORD
+        sync: false
+      - key: SUPERADMIN_PHONE
         sync: false
       - key: JWT_ACCESS_EXPIRY
         value: 15m

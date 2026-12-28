@@ -348,7 +348,10 @@ const STAFF_ROLE_MAP = {
 async function createStaffWithUser(outletId, data) {
   const prisma = getDbClient();
   const bcrypt = require('bcryptjs');
-  const passwordHash = await bcrypt.hash(data.password || 'Staff@123', 12);
+  // No known/default staff password: if the caller does not supply one,
+  // generate a strong random password (staff use PIN login / owner reset).
+  const rawPassword = data.password || `Aa1@${require('crypto').randomBytes(12).toString('hex')}`;
+  const passwordHash = await bcrypt.hash(rawPassword, 12);
 
   // Stamp the outlet's head office so the new staff member shows up in tenant-scoped reads.
   const outlet = await prisma.outlet.findUnique({

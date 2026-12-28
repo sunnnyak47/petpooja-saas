@@ -73,30 +73,8 @@ INSERT INTO outlets (name, code, type, address_line1, city, state, pincode, phon
 ('MS-RM Bangalore Indiranagar', 'BLR01', 'restaurant', '78 12th Main Indiranagar', 'Bangalore', 'Karnataka', '560038', '9876543212', 'bangalore@msrm.com', '29AABCU9603R1ZP', '29521999000003', true)
 ON CONFLICT (code) DO NOTHING;
 
--- Admin User (password: Admin@12345 — bcrypt 12 rounds)
-INSERT INTO users (full_name, email, phone, password_hash, is_active, is_email_verified, is_phone_verified) VALUES
-('Super Admin', 'admin@msrm.com', '9999999999', '$2b$12$WEtHuXJQ1KP5LYqE9QjjfOoWYk8gccSbfb9vSOq7B7V6SahLTSwpK', true, true, true),
-('Rahul Sharma', 'rahul@msrm.com', '9876543210', '$2b$12$WEtHuXJQ1KP5LYqE9QjjfOoWYk8gccSbfb9vSOq7B7V6SahLTSwpK', true, true, true),
-('Priya Manager', 'priya@msrm.com', '9876543220', '$2b$12$WEtHuXJQ1KP5LYqE9QjjfOoWYk8gccSbfb9vSOq7B7V6SahLTSwpK', true, true, true),
-('Amit Cashier', 'amit@msrm.com', '9876543230', '$2b$12$WEtHuXJQ1KP5LYqE9QjjfOoWYk8gccSbfb9vSOq7B7V6SahLTSwpK', true, true, true)
-ON CONFLICT (phone) DO NOTHING;
-
--- User Roles
-INSERT INTO user_roles (user_id, role_id, outlet_id, is_primary)
-SELECT u.id, r.id, o.id, true FROM users u, roles r, outlets o WHERE u.email = 'admin@msrm.com' AND r.name = 'super_admin' AND o.code = 'MUM01'
-ON CONFLICT DO NOTHING;
-
-INSERT INTO user_roles (user_id, role_id, outlet_id, is_primary)
-SELECT u.id, r.id, o.id, true FROM users u, roles r, outlets o WHERE u.email = 'rahul@msrm.com' AND r.name = 'owner' AND o.code = 'MUM01'
-ON CONFLICT DO NOTHING;
-
-INSERT INTO user_roles (user_id, role_id, outlet_id, is_primary)
-SELECT u.id, r.id, o.id, true FROM users u, roles r, outlets o WHERE u.email = 'priya@msrm.com' AND r.name = 'manager' AND o.code = 'MUM01'
-ON CONFLICT DO NOTHING;
-
-INSERT INTO user_roles (user_id, role_id, outlet_id, is_primary)
-SELECT u.id, r.id, o.id, true FROM users u, roles r, outlets o WHERE u.email = 'amit@msrm.com' AND r.name = 'cashier' AND o.code = 'MUM01'
-ON CONFLICT DO NOTHING;
+-- No default users are seeded here. Create the SuperAdmin with
+-- `node prisma/seed.js` using SUPERADMIN_* env vars (see SECURITY_P0.md).
 
 -- Table Areas & Tables for Mumbai outlet
 INSERT INTO table_areas (outlet_id, name, display_order)
