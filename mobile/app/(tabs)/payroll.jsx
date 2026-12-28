@@ -19,6 +19,7 @@ import {
   ActivityIndicator,
   RefreshControl,
   Modal,
+  Alert,
   Pressable,
   ScrollView,
 } from 'react-native';
@@ -31,9 +32,13 @@ import { useTheme } from '../../src/context/ThemeContext';
 import { useOutlet } from '../../src/context/OutletContext';
 import { useCurrency } from '../../src/hooks/useCurrency';
 import { EmptyState } from '../../src/components/EmptyState';
+import { useAuth } from '../../src/context/AuthContext';
+import { canAccessOwner } from '../../src/lib/roles';
+import { downloadAndShare } from '../../src/lib/downloadShare';
 import {
   usePayroll,
   usePayRunDetail,
+  usePayrollActions,
   filterPayRuns,
   formatMoney,
   periodLabel,
@@ -104,7 +109,7 @@ function PayRunRow({ run, colors, currency, locale, s, onOpen }) {
 }
 
 // ─── One payslip line ───────────────────────────────────────────────────────
-function PayslipRow({ slip, currency, colors, s }) {
+function PayslipRow({ slip, currency, colors, s, onPdf }) {
   return (
     <View style={s.slipRow}>
       <View style={{ flex: 1, minWidth: 0 }}>
@@ -114,12 +119,14 @@ function PayslipRow({ slip, currency, colors, s }) {
         </Text>
       </View>
       <Text style={[s.slipNet, { color: colors.success }]}>{formatMoney(currency, slip.net)}</Text>
+      {onPdf ? (<TouchableOpacity onPress={() => onPdf(slip)} hitSlop={8} accessibilityLabel="Share payslip PDF">
+        <Ionicons name="share-outline" size={18} color={colors.accent} /></TouchableOpacity>) : null}
     </View>
   );
 }
 
 // ─── Detail bottom sheet (payslips) ─────────────────────────────────────────
-function DetailSheet({ run, colors, currency, locale, s, onClose }) {
+function DetailSheet({ run, colors, currency, locale, s, onClose, outletId, canManage, onFinalise, finalising }) {
   const { payRun, payslips, isLoading, isError, refetch } = usePayRunDetail(run?.id);
   const view = payRun || run; // fall back to the list row while detail loads
   const totals = useMemo(() => sumPayslips(payslips), [payslips]);
@@ -163,7 +170,11 @@ function DetailSheet({ run, colors, currency, locale, s, onClose }) {
               ) : (
                 <View style={s.linesBox}>
                   {payslips.map((p, i) => (
-                    <PayslipRow key={p.id || i} slip={p} currency={currency} colors={colors} s={s} />
+                    <PayslipRow key={p.id || i} slip={p} currency={currency} colors={colors} s={s}
+                      onPdf={async (slip) => { try { await downloadAndShare(
+                        `/payroll/pay-runs/${view.id}/payslips/${slip.id}.pdf?outlet_id=${outletId}`,
+                        `payslip-${slip.staff_name || 'employee'}.pdf`);
+                      } catch (e) { Alert.alert('Download failed', e?.message || 'Please try again.'); } }} />
                   ))}
                   <View style={s.totalRow}>
                     <Text style={s.totalLabel}>TOTAL</Text>
@@ -172,7 +183,20 @@ function DetailSheet({ run, colors, currency, locale, s, onClose }) {
                 </View>
               )}
 
-              <Text style={s.disclaimer}>PAYG is a simplified estimate; not ATO-lodged.</Text>
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 14 }}>
+                <TouchableOpacity style={[s.closeBtn, { flex: 1, marginTop: 0 }]} activeOpacity={0.85}
+                  onPress={async () => { try { await downloadAndShare(
+                    `/payroll/pay-runs/${view.id}/register.csv?outlet_id=${outletId}`, 'payroll-register.csv', 'text/csv');
+                  } catch (e) { Alert.alert('Download failed', e?.message || 'Please try again.'); } }}>
+                  <Text style={s.closeBtnText}>Register CSV</Text>
+                </TouchableOpacity>
+                {canManage && !isFinalised(view) ? (
+                  <TouchableOpacity style={[s.closeBtn, { flex: 1, marginTop: 0, backgroundColor: colors.accent, borderColor: colors.accent }]}
+                    activeOpacity={0.85} disabled={finalising} onPress={() => onFinalise(view)}>
+                    <Text style={[s.closeBtnText, { color: '#fff' }]}>{finalising ? 'Finalising…' : 'Finalise run'}</Text>
+                  </TouchableOpacity>) : null}
+              </View>
+              <Text style={s.disclaimer}>PAYG / PF / ESI / PT / TDS are calculation aids — CA review required before paying or filing.</Text>
 
               <TouchableOpacity style={s.closeBtn} onPress={onClose} activeOpacity={0.85}>
                 <Text style={s.closeBtnText}>Close</Text>
@@ -196,6 +220,31 @@ export default function PayrollScreen() {
   const loc = locale || 'en-AU';
 
   const { rows, stats, isLoading, isError, isRefetching, refetch, hasOutlet } = usePayroll();
+  const { user } = useAuth();
+  const canManage = canAccessOwner(user?.role);
+  const { outletId, config, indiaMonthlyRun, finalise } = usePayrollActions();
+  const isIndia = !isAU || String(config?.country || '').toUpperCase() === 'IN';
+
+  function runIndiaMonthly(offsetMonths) {
+    const d = new Date(); d.setMonth(d.getMonth() + offsetMonths);
+    const month = d.getMonth() + 1; const year = d.getFullYear();
+    Alert.alert('Run India monthly payroll?',
+      `Creates a DRAFT pay run for ${month}/${year} from staff monthly salaries + attendance. CA review required before paying.`,
+      [{ text: 'Cancel', style: 'cancel' }, { text: 'Create draft', onPress: async () => {
+        try { const r = await indiaMonthlyRun.mutateAsync({ month, year });
+          Alert.alert('Draft pay run created',
+            `Review payslips, then finalise.${r?.skipped?.length ? ` ${r.skipped.length} staff skipped (no monthly salary on profile).` : ''}`);
+          refetch();
+        } catch (e) { Alert.alert('Payroll run failed', e?.message || 'Please try again.'); }
+      } }]);
+  }
+  function confirmFinalise(run) {
+    Alert.alert('Finalise pay run?', 'This posts the payroll journal and locks the run. It cannot be edited after finalising.',
+      [{ text: 'Cancel', style: 'cancel' }, { text: 'Finalise', onPress: async () => {
+        try { await finalise.mutateAsync(run.id); Alert.alert('Finalised', 'Pay run finalised — journal posted.'); refetch(); }
+        catch (e) { Alert.alert('Finalise failed', e?.message || 'Please try again.'); }
+      } }]);
+  }
 
   const [status, setStatus] = useState('all');
   const [selected, setSelected] = useState(null);
@@ -223,6 +272,15 @@ export default function PayrollScreen() {
         </View>
       </View>
 
+      {canManage && isIndia ? (
+        <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+          {[['Run this month (IN)', 0], ['Run last month (IN)', -1]].map(([label, off]) => (
+            <TouchableOpacity key={label} disabled={indiaMonthlyRun.isPending}
+              style={[s.filterChip, { flex: 1, backgroundColor: colors.accent, borderColor: colors.accent, opacity: indiaMonthlyRun.isPending ? 0.5 : 1 }]}
+              onPress={() => runIndiaMonthly(off)} activeOpacity={0.85}>
+              <Text style={[s.filterChipText, { color: '#fff' }]}>{indiaMonthlyRun.isPending ? 'Running…' : label}</Text>
+            </TouchableOpacity>))}
+        </View>) : null}
       <View style={s.filterRow}>
         {['all', PR_STATUS.DRAFT, PR_STATUS.FINALISED].map((k) => (
           <TouchableOpacity
@@ -273,7 +331,7 @@ export default function PayrollScreen() {
           refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={colors.accent} />}
           ListEmptyComponent={
             rows.length === 0 ? (
-              <EmptyState icon="💸" title="No pay runs yet" subtitle="Create a pay run on the web app and it will appear here." />
+              <EmptyState icon="💸" title="No pay runs yet" subtitle="Run India monthly payroll above, or create a manual pay run on the web app." />
             ) : (
               <EmptyState icon="🔍" title="No matches" subtitle="No pay runs match this filter." />
             )
@@ -293,6 +351,10 @@ export default function PayrollScreen() {
         locale={loc}
         s={s}
         onClose={() => setSelected(null)}
+        outletId={outletId}
+        canManage={canManage}
+        onFinalise={confirmFinalise}
+        finalising={finalise.isPending}
       />
     </View>
   );

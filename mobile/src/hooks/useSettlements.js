@@ -12,11 +12,11 @@
  *   GET /settlements/stats?outlet_id=    → sendSuccess   { data:{ total, by_status, total_net, total_variance } }
  *   GET /settlements/:id?outlet_id=      → sendSuccess   { data: settlement + lines[] }
  *
- * Read-only by design: create/reconcile/close/delete require MANAGE_PAYMENTS and
- * are intentionally not exposed here. Pure transforms live in ../lib/settlements
+ * Batch 8: import/reconcile/close exposed for owner/manager (backend
+ * MANAGE_PAYMENTS). Delete stays web-only. Pure transforms live in ../lib/settlements
  * and are unit-tested (no React, no network).
  */
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useOutlet } from '../context/OutletContext';
 import api from '../lib/api';
 import {
@@ -100,4 +100,20 @@ export function useSettlementDetail(id) {
     isError: query.isError,
     refetch: query.refetch,
   };
+}
+
+/** Import / reconcile / close actions (MANAGE_PAYMENTS on backend). */
+export function useSettlementActions() {
+  const { outletId } = useOutlet();
+  const qc = useQueryClient();
+  const invalidate = () => { qc.invalidateQueries({ queryKey: SETTLEMENT_KEYS.list(outletId) });
+    qc.invalidateQueries({ queryKey: SETTLEMENT_KEYS.stats(outletId) });
+    qc.invalidateQueries({ queryKey: ['settlement', outletId] }); };
+  const create = useMutation({ mutationFn: (payload) =>
+    api.post('/settlements', { outlet_id: outletId, ...payload }), onSuccess: invalidate });
+  const reconcile = useMutation({ mutationFn: (id) =>
+    api.post(`/settlements/${id}/reconcile`, { outlet_id: outletId }), onSuccess: invalidate });
+  const close = useMutation({ mutationFn: (id) =>
+    api.post(`/settlements/${id}/close`, { outlet_id: outletId }), onSuccess: invalidate });
+  return { create, reconcile, close };
 }

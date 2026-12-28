@@ -253,6 +253,7 @@ export default function FraudScreen() {
     markRead, isMarkingRead,
     dismissAlert, isDismissing,
     resolveAlert, isResolving,
+    runDetection, isDetecting, markAllRead, isMarkingAllRead,
     hasOutlet,
   } = useFraud(filter);
 
@@ -274,6 +275,20 @@ export default function FraudScreen() {
     try { await resolveAlert(id, note); setSelected(null); Alert.alert('Alert resolved', 'This alert has been marked resolved.'); }
     catch (err) { Alert.alert('Could not resolve', apiErrorMessage(err, 'Please try again.')); }
   }, [resolveAlert]);
+
+  const onDetect = useCallback(async () => {
+    try {
+      const res = await runDetection();
+      const d = res?.data ?? res ?? {};
+      const n = d.total ?? d.alerts?.length;
+      Alert.alert('Detection complete', n != null ? `${n} new alert${n === 1 ? '' : 's'} raised.` : 'Risk checks finished for this outlet.');
+    } catch (err) { Alert.alert('Detection failed', apiErrorMessage(err, 'Please try again.')); }
+  }, [runDetection]);
+
+  const onReadAll = useCallback(async () => {
+    try { await markAllRead(); }
+    catch (err) { Alert.alert('Could not mark all read', apiErrorMessage(err, 'Please try again.')); }
+  }, [markAllRead]);
 
   const outletName = currentOutlet?.name || 'Selected outlet';
 
@@ -318,6 +333,19 @@ export default function FraudScreen() {
           </ScrollView>
         </View>
       ) : null}
+
+      <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
+        <TouchableOpacity onPress={onDetect} disabled={isDetecting}
+          style={{ flex: 1, backgroundColor: colors.accent, borderRadius: 10, paddingVertical: 12, alignItems: 'center', opacity: isDetecting ? 0.6 : 1 }}>
+          <Text style={{ color: '#fff', fontWeight: '700' }}>{isDetecting ? 'Scanning…' : 'Run detection'}</Text>
+        </TouchableOpacity>
+        {unread > 0 ? (
+          <TouchableOpacity onPress={onReadAll} disabled={isMarkingAllRead}
+            style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingVertical: 12, alignItems: 'center', opacity: isMarkingAllRead ? 0.6 : 1 }}>
+            <Text style={{ color: colors.text, fontWeight: '700' }}>{isMarkingAllRead ? 'Marking…' : 'Mark all read'}</Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
 
       {/* Filter */}
       <View style={s.filterRow}>

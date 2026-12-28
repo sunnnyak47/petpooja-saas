@@ -134,6 +134,12 @@ export const MORE_ROUTE_ROLES = {
   '/(tabs)/staff-chat': ALL_STAFF,
   '/(tabs)/auto-86': [...MANAGER_UP, 'kitchen'],
   '/(tabs)/waste-log': [...MANAGER_UP, 'kitchen'],
+  '/(tabs)/payments': PAYMENT_ROLES,
+  '/(tabs)/subscription': MANAGER_UP,
+  '/(tabs)/announcements': MANAGER_UP,
+  '/(tabs)/feature-access': MANAGER_UP,
+  '/(tabs)/online-orders': FLOOR,
+  '/(tabs)/delivery-dispatch': PAYMENT_ROLES,
 };
 
 /** Track A routes guarded against deep links in app/(tabs)/_layout.jsx. */

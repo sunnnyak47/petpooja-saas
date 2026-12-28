@@ -9,7 +9,7 @@
  * live in src/hooks/useRostering.js + src/lib/rostering.js; every request is
  * outlet-scoped.
  */
-import React, { useMemo, useCallback } from 'react';
+import React, { useMemo, useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -20,6 +20,7 @@ import {
   RefreshControl,
   ScrollView,
   Alert,
+  TextInput,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -76,7 +77,7 @@ function StatusPill({ status, s }) {
 }
 
 // ─── One shift row ───────────────────────────────────────────────────────────
-function ShiftRow({ assignment, colors, s }) {
+function ShiftRow({ assignment, colors, s, onDelete }) {
   return (
     <View style={s.shiftRow}>
       <Avatar name={staffName(assignment)} colors={colors} s={s} />
@@ -88,6 +89,11 @@ function ShiftRow({ assignment, colors, s }) {
         <Ionicons name="time-outline" size={13} color={colors.textMuted} />
         <Text style={s.shiftTime}>{formatShift(assignment)}</Text>
       </View>
+      {onDelete && assignment.id ? (
+        <TouchableOpacity onPress={() => onDelete(assignment)} hitSlop={8} accessibilityLabel="Remove shift" style={{ padding: 4 }}>
+          <Ionicons name="trash-outline" size={17} color={colors.textMuted} />
+        </TouchableOpacity>
+      ) : null}
     </View>
   );
 }
@@ -102,7 +108,7 @@ export default function RosteringScreen() {
 
   const {
     rosters, availableStaff, isLoading, isError, isRefetching, refetch,
-    publishRoster, isPublishing, hasOutlet,
+    publishRoster, isPublishing, createRoster, isCreating, addAssignment, isAddingAssignment, deleteAssignment, expiringCerts, hasOutlet,
   } = useRostering();
 
   const roster = useMemo(() => pickCurrentRoster(rosters), [rosters]);
@@ -110,6 +116,49 @@ export default function RosteringScreen() {
   const dayGroups = useMemo(() => groupAssignmentsByDay(assignmentsOf(roster)), [roster]);
   const available = useMemo(() => availableOnly(availableStaff), [availableStaff]);
   const publishable = canPublish(roster);
+
+  const [showCreate, setShowCreate] = useState(false);
+  const [rosterForm, setRosterForm] = useState({ name: '', start_date: '', end_date: '' });
+  const [shiftForm, setShiftForm] = useState({ staff_id: '', date: '', start_time: '09:00', end_time: '17:00' });
+
+  const dateOk = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+  const timeOk = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+
+  const onCreateRoster = useCallback(async () => {
+    if (!rosterForm.name.trim() || !dateOk(rosterForm.start_date) || !dateOk(rosterForm.end_date)) {
+      Alert.alert('Check roster', 'Name and dates (YYYY-MM-DD) are required.');
+      return;
+    }
+    if (rosterForm.end_date < rosterForm.start_date) { Alert.alert('Check roster', 'End date is before start date.'); return; }
+    try {
+      await createRoster({ name: rosterForm.name.trim(), start_date: rosterForm.start_date, end_date: rosterForm.end_date });
+      setRosterForm({ name: '', start_date: '', end_date: '' }); setShowCreate(false);
+      Alert.alert('Roster created', 'Add shifts below, then publish when ready.');
+    } catch (err) { Alert.alert('Could not create roster', apiErrorMessage(err, 'Please try again.')); }
+  }, [rosterForm, createRoster]);
+
+  const onAddShift = useCallback(async () => {
+    if (!roster) return;
+    if (!shiftForm.staff_id) { Alert.alert('Pick staff', 'Tap a staff member in "Available today" first.'); return; }
+    if (!dateOk(shiftForm.date) || !timeOk(shiftForm.start_time) || !timeOk(shiftForm.end_time)) {
+      Alert.alert('Check shift', 'Date must be YYYY-MM-DD and times HH:MM (24-hour).');
+      return;
+    }
+    try {
+      await addAssignment(roster.id, shiftForm);
+      Alert.alert('Shift added', 'The shift is on this roster.');
+    } catch (err) { Alert.alert('Could not add shift', apiErrorMessage(err, 'Please try again.')); }
+  }, [roster, shiftForm, addAssignment]);
+
+  const onDeleteShift = useCallback((assignment) => {
+    Alert.alert('Remove shift', `Remove ${staffName(assignment)}'s shift?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Remove', style: 'destructive', onPress: async () => {
+        try { await deleteAssignment(assignment.id); }
+        catch (err) { Alert.alert('Could not remove', apiErrorMessage(err, 'Please try again.')); }
+      } },
+    ]);
+  }, [deleteAssignment]);
 
   const outletName = currentOutlet?.name || 'Selected outlet';
 
@@ -173,7 +222,7 @@ export default function RosteringScreen() {
           showsVerticalScrollIndicator={false}
         >
           {!roster ? (
-            <EmptyState icon="🗓️" title="No rosters yet" subtitle="Published shift rosters will appear here." />
+            <EmptyState icon="🗓️" title="No rosters yet" subtitle="Tap + New roster below to create your first roster." />
           ) : (
             <Animated.View entering={FadeInDown.duration(260)}>
               {/* Roster header card */}
@@ -238,7 +287,7 @@ export default function RosteringScreen() {
                       {g.items.map((a, i) => (
                         <View key={a.id || i}>
                           {i > 0 ? <View style={s.rowDivider} /> : null}
-                          <ShiftRow assignment={a} colors={colors} s={s} />
+                          <ShiftRow assignment={a} colors={colors} s={s} onDelete={onDeleteShift} />
                         </View>
                       ))}
                     </View>
@@ -247,6 +296,71 @@ export default function RosteringScreen() {
               )}
             </Animated.View>
           )}
+
+
+          <TouchableOpacity onPress={() => setShowCreate((v) => !v)} style={{ marginBottom: 12 }}>
+            <Text style={{ color: colors.accent, fontWeight: '800' }}>{showCreate ? 'Cancel' : '+ New roster'}</Text>
+          </TouchableOpacity>
+          {showCreate ? (
+            <View style={{ backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, borderRadius: 14, padding: 14, marginBottom: 16 }}>
+              <TextInput style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: colors.text, marginBottom: 10 }}
+                value={rosterForm.name} onChangeText={(v) => setRosterForm((f) => ({ ...f, name: v }))} placeholder="Roster name (e.g. Week of 5 Jan)" placeholderTextColor={colors.textMuted} />
+              <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
+                <TextInput style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: colors.text }}
+                  value={rosterForm.start_date} onChangeText={(v) => setRosterForm((f) => ({ ...f, start_date: v }))} placeholder="Start YYYY-MM-DD" placeholderTextColor={colors.textMuted} />
+                <TextInput style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: colors.text }}
+                  value={rosterForm.end_date} onChangeText={(v) => setRosterForm((f) => ({ ...f, end_date: v }))} placeholder="End YYYY-MM-DD" placeholderTextColor={colors.textMuted} />
+              </View>
+              <TouchableOpacity onPress={onCreateRoster} disabled={isCreating}
+                style={{ backgroundColor: colors.accent, borderRadius: 10, paddingVertical: 12, alignItems: 'center', opacity: isCreating ? 0.6 : 1 }}>
+                <Text style={{ color: '#fff', fontWeight: '700' }}>{isCreating ? 'Creating…' : 'Create roster'}</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
+          {roster ? (
+            <View style={{ backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, borderRadius: 14, padding: 14, marginBottom: 16 }}>
+              <Text style={{ color: colors.text, fontWeight: '800', marginBottom: 8 }}>Add shift to {roster.name}</Text>
+              <Text style={{ color: colors.textMuted, fontSize: 12, marginBottom: 10 }}>
+                {shiftForm.staff_id ? 'Staff selected below.' : 'Tap a person in "Available today" to select them.'}
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 10, marginBottom: 10 }}>
+                <TextInput style={{ flex: 1.2, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: colors.text }}
+                  value={shiftForm.date} onChangeText={(v) => setShiftForm((f) => ({ ...f, date: v }))} placeholder="Date YYYY-MM-DD" placeholderTextColor={colors.textMuted} />
+                <TextInput style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: colors.text }}
+                  value={shiftForm.start_time} onChangeText={(v) => setShiftForm((f) => ({ ...f, start_time: v }))} placeholder="09:00" placeholderTextColor={colors.textMuted} />
+                <TextInput style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: colors.text }}
+                  value={shiftForm.end_time} onChangeText={(v) => setShiftForm((f) => ({ ...f, end_time: v }))} placeholder="17:00" placeholderTextColor={colors.textMuted} />
+              </View>
+              <TouchableOpacity onPress={onAddShift} disabled={isAddingAssignment}
+                style={{ backgroundColor: colors.accent, borderRadius: 10, paddingVertical: 12, alignItems: 'center', opacity: isAddingAssignment ? 0.6 : 1 }}>
+                <Text style={{ color: '#fff', fontWeight: '700' }}>{isAddingAssignment ? 'Adding…' : 'Add shift'}</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
+          {expiringCerts.length > 0 ? (
+            <View style={{ marginBottom: 16 }}>
+              <View style={s.availHead}>
+                <Ionicons name="ribbon-outline" size={16} color={colors.warning || colors.textSecondary} />
+                <Text style={s.availTitle}>Certifications expiring / expired (30 days)</Text>
+                <Text style={s.availCount}>{expiringCerts.length}</Text>
+              </View>
+              <View style={s.availCard}>
+                {expiringCerts.map((c, i) => (
+                  <View key={c.id || i}>
+                    {i > 0 ? <View style={s.rowDivider} /> : null}
+                    <View style={s.shiftRow}>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={s.shiftName} numberOfLines={1}>{c.staff?.full_name || 'Staff'} · {c.cert_type}</Text>
+                        <Text style={s.shiftRole}>Expires {c.expiry_date ? new Date(c.expiry_date).toLocaleDateString() : '—'}{c.provider ? ` · ${c.provider}` : ''}</Text>
+                      </View>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            </View>
+          ) : null}
 
           {/* Who's available */}
           <View style={s.availHead}>
@@ -263,14 +377,17 @@ export default function RosteringScreen() {
               {available.map((p, i) => (
                 <View key={p.id || i}>
                   {i > 0 ? <View style={s.rowDivider} /> : null}
-                  <View style={s.shiftRow}>
+                  <TouchableOpacity style={s.shiftRow} activeOpacity={0.8}
+                    onPress={() => setShiftForm((f) => ({ ...f, staff_id: p.id }))}>
                     <Avatar name={personName(p)} colors={colors} s={s} />
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={s.shiftName} numberOfLines={1}>{personName(p)}</Text>
                       <Text style={s.shiftRole} numberOfLines={1}>Prefers {preferredWindow(p)}</Text>
                     </View>
-                    <View style={[s.availDot, { backgroundColor: colors.success }]} />
-                  </View>
+                    {shiftForm.staff_id === p.id
+                      ? <Ionicons name="checkmark-circle" size={20} color={colors.accent} />
+                      : <View style={[s.availDot, { backgroundColor: colors.success }]} />}
+                  </TouchableOpacity>
                 </View>
               ))}
             </View>

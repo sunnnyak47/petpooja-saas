@@ -12,14 +12,14 @@
  *   GET /payroll/pay-runs?outlet_id=       → { data: payRuns[] }  (each has _count.payslips)
  *   GET /payroll/pay-runs/:id?outlet_id=   → { data: payRun }     (with payslips[])
  *
- * Reads only. Creating / finalising pay runs is a heavier accounting action kept
- * on the web app; this screen is a mobile viewer. PAYG here is a simplified
- * estimate — not ATO-lodged.
+ * Batch 8: also config, India monthly run (draft) and finalise (MANAGE_PAYMENTS
+ * on backend). Manual AU pay-run entry stays on web. PAYG is a simplified
+ * estimate — not ATO-lodged; India PF/ESI/PT/TDS needs CA review.
  *
  * Pure helpers (formatting / summarising) are exported for unit tests — no React,
  * no network.
  */
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useOutlet } from '../context/OutletContext';
 import api from '../lib/api';
 
@@ -178,4 +178,24 @@ export function usePayRunDetail(id) {
     isRefetching: query.isRefetching,
     refetch: () => query.refetch(),
   };
+}
+
+/** Payroll config + write actions (India monthly run, finalise). */
+export function usePayrollActions() {
+  const { outletId } = useOutlet();
+  const qc = useQueryClient();
+  const invalidate = () => { qc.invalidateQueries({ queryKey: ['pay-runs', outletId] });
+    qc.invalidateQueries({ queryKey: ['pay-run', outletId] }); };
+  const configQ = useQuery({ queryKey: ['payroll-config', outletId], enabled: !!outletId, staleTime: 60_000,
+    queryFn: async () => { const r = await api.get('/payroll/config', { params: { outlet_id: outletId } }); return r?.data ?? r ?? null; } });
+  const indiaMonthlyRun = useMutation({
+    mutationFn: async ({ month, year }) => { const r = await api.post('/payroll/india/monthly-run',
+      { outlet_id: outletId, month, year }); return r?.data ?? r; },
+    onSuccess: invalidate,
+  });
+  const finalise = useMutation({
+    mutationFn: (id) => api.post(`/payroll/pay-runs/${id}/finalise`, { outlet_id: outletId }),
+    onSuccess: invalidate,
+  });
+  return { outletId, config: configQ.data || null, indiaMonthlyRun, finalise };
 }

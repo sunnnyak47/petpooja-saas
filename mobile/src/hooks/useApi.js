@@ -77,7 +77,7 @@ function normalizeReservation(r) {
       if (!r.status) return 'Confirmed';
       const s = r.status.toLowerCase();
       if (s === 'no_show') return 'No-Show';
-      if (s === 'completed') return 'Seated';
+      if (s === 'completed') return 'Completed';
       return s.charAt(0).toUpperCase() + s.slice(1);
     })(),
     customer_name: r.customer_name ?? r.guestName ?? 'Guest',
@@ -568,8 +568,8 @@ export function useExpenses({ outlet_id, month, year } = {}) {
         if (year)      params.year      = year;
         const res = await api.get('/expenses', { params });
         return res;
-      } catch {
-        return null;
+      } catch (e) {
+        throw e; // Batch 8: surface error instead of fake "no expenses"
       }
     },
     select: (res) => {
@@ -618,8 +618,8 @@ export function useEOD(date, outletId) {
         const url    = isToday ? '/reports/eod/preview' : `/reports/eod/${date}`;
         const res    = await api.get(url, { params });
         return res;
-      } catch {
-        return null;
+      } catch (e) {
+        throw e; // Batch 8: surface error instead of a fake zero-revenue day
       }
     },
     select: (res) => {

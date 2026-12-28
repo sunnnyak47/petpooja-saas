@@ -1045,8 +1045,10 @@ export function useAuditLogs(outletId, filters = {}) {
           params: { outlet_id: outletId, ...filters },
         });
         return transformAuditLogs(unwrap(res));
-      } catch {
-        return [];
+      } catch (e) {
+        // Batch 8: do not fake an empty audit trail on failure — the
+        // activity-log screen has a real error/retry state.
+        throw e;
       }
     },
     enabled: !!outletId,
@@ -1139,6 +1141,15 @@ export function useOutletDetails(outletId) {
           abn: raw.abn || '—',
           // Key-value outlet settings (service_charge_pct, footer_text, …)
           settings: raw.settings || {},
+          // Raw identity fields for the editable settings form (Batch 8).
+          address_line1: raw.address_line1 || '',
+          address_line2: raw.address_line2 || '',
+          city: raw.city || '',
+          state: raw.state || '',
+          pincode: raw.pincode || '',
+          gstin_raw: raw.gstin || '',
+          fssai_raw: raw.fssai_number || '',
+          abn_raw: raw.abn || '',
         };
       } catch (e) {
         // Surface real failures so the screen's error/retry state can show.
