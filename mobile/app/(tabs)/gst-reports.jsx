@@ -20,8 +20,8 @@ import {
   StyleSheet,
   TouchableOpacity,
   RefreshControl,
-  Share,
   ActivityIndicator,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -31,6 +31,7 @@ import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 import { useTheme } from '../../src/context/ThemeContext';
 import { useOutlet } from '../../src/context/OutletContext';
 import { useCurrency } from '../../src/hooks/useCurrency';
+import { shareTextFile } from '../../src/lib/downloadShare';
 import {
   useGstReports,
   periodRange,
@@ -68,10 +69,9 @@ export default function GstReportsScreen() {
         range,
         periodLabel(preset)
       );
-      const heading = `${gst.region === 'AU' ? 'BAS Statement' : gst.activeTab.toUpperCase()} · ${currentOutlet?.name || 'Outlet'}\nPeriod: ${range.from} to ${range.to}\n\n`;
-      await Share.share({ title: filename, message: heading + csv });
-    } catch (_) {
-      /* user dismissed the sheet — no-op */
+      await shareTextFile(filename, csv);
+    } catch (e) {
+      Alert.alert('Export failed', e?.message || 'Could not share the GST export file.');
     }
   }, [gst.region, gst.activeTab, gst.data, range, preset, currentOutlet]);
 

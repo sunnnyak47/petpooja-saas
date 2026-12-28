@@ -72,6 +72,14 @@ export function useFestival() {
     qc.invalidateQueries({ queryKey: FESTIVAL_KEYS.configs(outletId) });
   };
 
+  const saveMut = useMutation({
+    mutationFn: (payload) => api.post('/festival/configs', { ...payload, outlet_id: outletId }),
+    onSuccess: invalidate,
+  });
+  const deleteMut = useMutation({
+    mutationFn: (id) => api.delete(`/festival/configs/${id}`, { params: { outlet_id: outletId } }),
+    onSuccess: invalidate,
+  });
   const toggleMut = useMutation({
     mutationFn: (id) => api.post(`/festival/configs/${id}/toggle`, toggleBody(outletId)),
     onSuccess: invalidate,
@@ -92,6 +100,10 @@ export function useFestival() {
       configsQuery.refetch();
       masterQuery.refetch();
     },
+    saveConfig: (payload) => saveMut.mutateAsync(payload),
+    isSaving: saveMut.isPending,
+    deleteConfig: (id) => deleteMut.mutateAsync(id),
+    isDeleting: deleteMut.isPending,
     toggleConfig: (id) => toggleMut.mutateAsync(id),
     isToggling: toggleMut.isPending,
     togglingId: toggleMut.isPending ? toggleMut.variables : null,

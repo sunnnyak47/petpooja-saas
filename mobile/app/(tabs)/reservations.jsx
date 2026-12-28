@@ -104,6 +104,7 @@ const STATUS_META = {
   Cancelled: { color: C.error,   bg: '#FEECEC', icon: 'close-circle' },
   Seated:    { color: C.blue,    bg: '#EFF6FF', icon: 'person' },
   'No-Show': { color: C.grey,    bg: '#F3F4F6', icon: 'ban' },
+  Completed: { color: C.grey,    bg: '#F3F4F6', icon: 'checkmark-done-circle' },
 };
 
 // Map API status values (snake_case/lowercase) to display values
@@ -114,7 +115,7 @@ function toDisplayStatus(status) {
     seated: 'Seated',
     cancelled: 'Cancelled',
     no_show: 'No-Show',
-    completed: 'Seated',
+    completed: 'Completed',
     pending: 'Pending',
   };
   return map[status.toLowerCase()] ?? (status.charAt(0).toUpperCase() + status.slice(1));
@@ -127,6 +128,7 @@ function toApiStatus(displayStatus) {
     'Seated': 'seated',
     'Cancelled': 'cancelled',
     'No-Show': 'no_show',
+    'Completed': 'completed',
     'Pending': 'confirmed', // pending is treated as confirmed on update
   };
   return map[displayStatus] ?? displayStatus.toLowerCase();
@@ -485,6 +487,7 @@ export default function ReservationsScreen() {
             onCancel={() => handleCancelReservation(r.id)}
             onSeat={() => updateStatus(r.id, 'Seated')}
             onNoShow={() => updateStatus(r.id, 'No-Show')}
+            onComplete={() => updateStatus(r.id, 'Completed')}
             onWhatsApp={() => openWhatsApp(r.phone, r.guestName, r.time, r.date)}
           />
         ))}
@@ -639,6 +642,7 @@ function ReservationCard({
   onCancel,
   onSeat,
   onNoShow,
+  onComplete,
   onWhatsApp,
 }) {
   const meta = STATUS_META[r.status] || STATUS_META.Pending;
@@ -705,7 +709,10 @@ function ReservationCard({
           {(r.status === 'Confirmed' || r.status === 'Pending') && (
             <ActionBtn label="No-Show" icon="ban-outline" color={C.grey} onPress={onNoShow} />
           )}
-          {r.status !== 'Cancelled' && r.status !== 'No-Show' && (
+          {r.status === 'Seated' && (
+            <ActionBtn label="Complete" icon="checkmark-done-circle-outline" color={C.success} onPress={onComplete} />
+          )}
+          {r.status !== 'Cancelled' && r.status !== 'No-Show' && r.status !== 'Completed' && (
             <ActionBtn label="Cancel" icon="close-circle-outline" color={C.error} onPress={onCancel} />
           )}
           {r.phone ? (

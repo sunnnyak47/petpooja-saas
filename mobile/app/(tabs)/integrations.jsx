@@ -6,8 +6,9 @@
  *   • Delivery aggregators — region-aware (IN Swiggy/Zomato · AU Uber Eats/
  *     DoorDash/Menulog), each with a CONNECTED / NOT-CONNECTED pill, last menu
  *     -sync time, a per-channel "Sync menu" action, plus a "Push menu to all".
- *   • Accounting — Xero (AU, live status + in-app OAuth launch), MYOB (AU) and
- *     Tally (IN) as web-configured connectors.
+ *   • Accounting/payments — Xero (AU live + OAuth), MYOB/Square/Pronto/Google
+ *     Reviews/Tyro status from /integrations/au/au-status + tyro/config
+ *     (honest connected/not/unknown), Tally (IN).
  *
  * Data + pure transforms live in src/hooks/useIntegrations.js. Region follows
  * the SELECTED outlet via useCurrency().isAU; every fetch is outlet-scoped.
@@ -55,7 +56,7 @@ function toRows(sections) {
 function StatusPill({ card, colors, s }) {
   const connected = card.connected;
   const tone = connected ? colors.success : colors.textMuted;
-  const label = connected ? 'Connected' : card.configured ? 'Paused' : 'Not connected';
+  const label = connected ? 'Connected' : card.notLive ? 'Not live yet' : card.statusUnknown ? 'Status unknown' : card.configured ? 'Configured' : 'Not connected';
   return (
     <View style={[s.pill, { backgroundColor: tone + '1e' }]}>
       <View style={[s.pillDot, { backgroundColor: tone }]} />
@@ -76,12 +77,14 @@ function IntegrationCard({ card, colors, s, onSync, onConnect, onView, syncingId
   if (isAggregator) {
     if (card.commission != null) sub = `${Math.round(card.commission * 100)}% commission`;
     if (card.storeId) sub = sub ? `${sub} · Store ${card.storeId}` : `Store ${card.storeId}`;
-  } else if (card.orgName) {
-    sub = card.orgName;
-  } else if (card.webConfigured) {
-    sub = 'Configure on web';
   } else if (card.statusMessage) {
     sub = card.statusMessage;
+  } else if (card.orgName) {
+    sub = card.orgName;
+  } else if (card.description) {
+    sub = card.description;
+  } else if (card.webConfigured) {
+    sub = 'Configure on web';
   }
 
   return (

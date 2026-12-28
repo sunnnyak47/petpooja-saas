@@ -10,6 +10,7 @@ import {
   ScrollView,
   RefreshControl,
   TouchableOpacity,
+  TextInput,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -60,9 +61,14 @@ const LogItem = React.memo(({ log, colors }) => {
 export default function ActivityLogScreen() {
   const { outletId } = useOutlet();
   const { colors } = useTheme();
-  const { data, isLoading, isError, refetch } = useAuditLogs(outletId);
-
   const [filter, setFilter] = useState('All');
+  const [search, setSearch] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
+  const [limit, setLimit] = useState(50);
+  const { data, isLoading, isError, refetch, isFetching } = useAuditLogs(outletId, {
+    limit,
+    ...(appliedSearch ? { search: appliedSearch } : {}),
+  });
   const [refreshing, setRefreshing] = useState(false);
 
   const logs = data || [];
@@ -123,6 +129,22 @@ export default function ActivityLogScreen() {
         <View style={{ width: 24 }} />
       </View>
 
+      <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingTop: 12, backgroundColor: colors.headerBg }}>
+        <TextInput
+          style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: colors.text }}
+          value={search}
+          onChangeText={setSearch}
+          placeholder="Search action or record type…"
+          placeholderTextColor={colors.textMuted}
+          returnKeyType="search"
+          onSubmitEditing={() => { setLimit(50); setAppliedSearch(search.trim()); }}
+        />
+        <TouchableOpacity
+          onPress={() => { setLimit(50); setAppliedSearch(search.trim()); }}
+          style={{ backgroundColor: colors.accent, borderRadius: 10, paddingHorizontal: 16, justifyContent: 'center' }}>
+          <Text style={{ color: '#fff', fontWeight: '700' }}>Search</Text>
+        </TouchableOpacity>
+      </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[s.filterScroll, { backgroundColor: colors.headerBg }]}>
         {FILTERS.map(f => (
           <TouchableOpacity
@@ -165,6 +187,12 @@ export default function ActivityLogScreen() {
             </View>
           ))
         )}
+        {logs.length >= limit ? (
+          <TouchableOpacity onPress={() => setLimit((l) => l + 50)} disabled={isFetching}
+            style={{ marginTop: 16, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingVertical: 12, alignItems: 'center', opacity: isFetching ? 0.6 : 1 }}>
+            <Text style={{ color: colors.text, fontWeight: '700' }}>{isFetching ? 'Loading…' : 'Load more'}</Text>
+          </TouchableOpacity>
+        ) : null}
         <View style={{ height: 40 }} />
       </ScrollView>
     </SafeAreaView>

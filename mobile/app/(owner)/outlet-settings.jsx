@@ -23,6 +23,7 @@ import { TYPE } from '../../src/constants/typography';
 import { useTheme } from '../../src/context/ThemeContext';
 import { useOutletDetails } from '../../src/hooks/useOwnerApi';
 import { useOutlet } from '../../src/context/OutletContext';
+import { buildSettingsPayload, settingBool } from '../../src/lib/growth';
 import {
   getPrinterSettings,
   savePrinterSettings,
@@ -55,6 +56,13 @@ export default function OutletSettingsScreen() {
   const [serviceCharge, setServiceCharge] = useState('');
   const [footerText, setFooterText] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
+  // Batch 8: outlet identity / tax / payment / print prefs — all saved via
+  // PUT /ho/settings (same keys web SettingsPage saves; backend mirrors
+  // name/address/phone/tax IDs onto the Outlet row for receipts).
+  const [form, setForm] = useState({});
+  const [pw, setPw] = useState({ current: '', next: '', confirm: '' });
+  const [savingPw, setSavingPw] = useState(false);
+  const setField = useCallback((k, v) => setForm((f) => ({ ...f, [k]: v })), []);
 
   // Editable essentials live in outlet key-value settings (same keys the web
   // dashboard saves and POS reads): service_charge_pct + footer_text.
@@ -63,30 +71,64 @@ export default function OutletSettingsScreen() {
       const sc = outletData.settings?.service_charge_pct;
       setServiceCharge(sc != null && sc !== '' ? String(sc) : '');
       setFooterText(outletData.settings?.footer_text || '');
+      const st = outletData.settings || {};
+      setForm({
+        outlet_name: st.outlet_name || outletData.name || '',
+        phone: st.phone || outletData.phone || '',
+        address_line1: st.address_line1 || outletData.address_line1 || '',
+        address_line2: st.address_line2 || outletData.address_line2 || '',
+        city: st.city || outletData.city || '',
+        state: st.state || outletData.state || '',
+        pincode: st.pincode || outletData.pincode || '',
+        gstin: st.gstin || outletData.gstin_raw || '',
+        fssai_number: st.fssai_number || outletData.fssai_raw || '',
+        abn: st.abn || outletData.abn_raw || '',
+        paper_width: st.paper_width || '',
+        gst_inclusive: settingBool(st, 'gst_inclusive'),
+        accept_cash: settingBool(st, 'accept_cash'),
+        accept_card: settingBool(st, 'accept_card'),
+        accept_upi: settingBool(st, 'accept_upi'),
+        accept_eftpos: settingBool(st, 'accept_eftpos'),
+        print_logo: settingBool(st, 'print_logo'),
+        print_address: settingBool(st, 'print_address'),
+      });
     }
   }, [outletData]);
 
   const saveEditableSettings = useCallback(async () => {
-    const pct = serviceCharge.trim() === '' ? 0 : parseFloat(serviceCharge);
-    if (isNaN(pct) || pct < 0 || pct > 20) {
-      Alert.alert('Validation', 'Service charge must be between 0 and 20%.');
-      return;
-    }
     if (!outletId) { Alert.alert('No outlet', 'Select an outlet first.'); return; }
+    const built = buildSettingsPayload(
+      { ...form, service_charge_pct: serviceCharge, footer_text: footerText }, isAU,
+    );
+    if (!built.ok) { Alert.alert('Validation', built.error); return; }
     setSavingSettings(true);
     try {
-      await api.put('/ho/settings', {
-        outlet_id: outletId,
-        settings: { service_charge_pct: String(pct), footer_text: footerText.trim() },
-      });
+      await api.put('/ho/settings', { outlet_id: outletId, settings: built.settings });
       await refetch();
-      Alert.alert('Saved', 'Service charge and bill footer updated.');
+      Alert.alert('Saved', 'Outlet settings updated. Receipts and POS pick these up.');
     } catch (e) {
       Alert.alert('Could not save', e?.response?.data?.message || e?.message || 'Please retry.');
     } finally {
       setSavingSettings(false);
     }
-  }, [serviceCharge, footerText, outletId, refetch]);
+  }, [form, serviceCharge, footerText, outletId, refetch, isAU]);
+
+  const changePassword = useCallback(async () => {
+    if (!pw.current || pw.next.length < 8) {
+      Alert.alert('Validation', 'Enter your current password and a new password of at least 8 characters.');
+      return;
+    }
+    if (pw.next !== pw.confirm) { Alert.alert('Validation', 'New passwords do not match.'); return; }
+    setSavingPw(true);
+    try {
+      await api.post('/auth/change-password', { current_password: pw.current, new_password: pw.next });
+      setPw({ current: '', next: '', confirm: '' });
+      Alert.alert('Password changed', 'Use the new password next time you sign in. Other devices may be signed out.');
+    } catch (e) {
+      Alert.alert('Could not change password', e?.response?.data?.message || e?.message || 'Please retry.');
+    } finally { setSavingPw(false); }
+  }, [pw]);
+
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     await refetch();
@@ -223,6 +265,45 @@ export default function OutletSettingsScreen() {
             placeholder="Thank you for dining with us!"
             placeholderTextColor={colors.textMuted}
           />
+
+          {[
+            ['outlet_name', 'Outlet name'], ['phone', 'Phone'],
+            ['address_line1', 'Address line 1'], ['address_line2', 'Address line 2'],
+            ['city', 'City'], ['state', 'State'], ['pincode', isAU ? 'Postcode' : 'PIN code'],
+            ...(isAU ? [['abn', 'ABN']] : [['gstin', 'GSTIN'], ['fssai_number', 'FSSAI number']]),
+            ['paper_width', 'Receipt paper width (e.g. 80mm)'],
+          ].map(([key, label]) => (
+            <View key={key}>
+              <Text style={{ color: colors.text, marginBottom: 6 }}>{label}</Text>
+              <TextInput
+                style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: colors.text, marginBottom: 12 }}
+                value={form[key] || ''}
+                onChangeText={(v) => setField(key, v)}
+                placeholder={label}
+                placeholderTextColor={colors.textMuted}
+              />
+            </View>
+          ))}
+          {[
+            ['gst_inclusive', 'Prices include GST'],
+            ['accept_cash', 'Accept cash'],
+            ['accept_card', 'Accept card'],
+            ...(isAU ? [['accept_eftpos', 'Accept EFTPOS']] : [['accept_upi', 'Accept UPI']]),
+            ['print_logo', 'Print logo on receipt'],
+            ['print_address', 'Print address on receipt'],
+          ].map(([key, label]) => (
+            <View key={key} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8 }}>
+              <Text style={{ color: colors.text, flex: 1 }}>{label}{form[key] == null ? ' (not set)' : ''}</Text>
+              <TouchableOpacity
+                onPress={() => setField(key, form[key] !== true)}
+                style={[s.pillToggle, { backgroundColor: form[key] === true ? '#2563eb' : '#e2e8f0' }]}
+                activeOpacity={0.8}
+                accessibilityLabel={label}
+              >
+                <View style={[s.pillThumb, { transform: [{ translateX: form[key] === true ? 18 : 0 }] }]} />
+              </TouchableOpacity>
+            </View>
+          ))}
           <TouchableOpacity
             onPress={saveEditableSettings}
             disabled={savingSettings}
@@ -230,6 +311,27 @@ export default function OutletSettingsScreen() {
             activeOpacity={0.85}
           >
             <Text style={{ color: '#FFF', fontWeight: '700' }}>{savingSettings ? 'Saving…' : 'Save Settings'}</Text>
+          </TouchableOpacity>
+        </View>
+
+
+        <Text style={[s.sectionLabel, { color: colors.textMuted }]}>SECURITY</Text>
+        <View style={[s.section, { backgroundColor: colors.card, borderColor: colors.border, paddingHorizontal: 20, paddingVertical: 14 }]}>
+          <Text style={{ color: colors.text, marginBottom: 6 }}>Change password</Text>
+          {[['current', 'Current password'], ['next', 'New password (min 8 characters)'], ['confirm', 'Confirm new password']].map(([key, label]) => (
+            <TextInput
+              key={key}
+              style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: colors.text, marginBottom: 12 }}
+              value={pw[key]}
+              onChangeText={(v) => setPw((p) => ({ ...p, [key]: v }))}
+              placeholder={label}
+              placeholderTextColor={colors.textMuted}
+              secureTextEntry
+            />
+          ))}
+          <TouchableOpacity onPress={changePassword} disabled={savingPw}
+            style={{ backgroundColor: colors.accent, borderRadius: 10, paddingVertical: 12, alignItems: 'center', opacity: savingPw ? 0.6 : 1 }}>
+            <Text style={{ color: '#FFF', fontWeight: '700' }}>{savingPw ? 'Changing…' : 'Change Password'}</Text>
           </TouchableOpacity>
         </View>
 
@@ -346,7 +448,7 @@ export default function OutletSettingsScreen() {
         <View style={s.noteCard}>
           <Ionicons name="information-circle" size={18} color="#2563eb" />
           <Text style={s.noteText}>
-            Service charge and bill footer are editable above. Outlet name, address, phone, hours and tax IDs are changed from the web dashboard (no mobile update endpoint yet).
+            Outlet name, address, phone, tax IDs, payment and print preferences are editable above and saved to the same settings the web dashboard uses. Operating hours are still changed on the web dashboard.
           </Text>
         </View>
 

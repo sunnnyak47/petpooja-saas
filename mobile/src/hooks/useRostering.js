@@ -23,6 +23,7 @@ import { extractRosters, extractAvailableStaff, todayKey } from '../lib/rosterin
 const KEYS = {
   rosters: (outletId) => ['rostering', outletId],
   available: (outletId, date) => ['rostering-available', outletId, date],
+  certs: (outletId) => ['rostering-certs-expiring', outletId],
 };
 
 export function useRostering() {
@@ -52,6 +53,33 @@ export function useRostering() {
     },
   });
 
+  const certsQuery = useQuery({
+    queryKey: KEYS.certs(outletId),
+    enabled: !!outletId,
+    staleTime: 60_000,
+    retry: false,
+    queryFn: async () => {
+      const res = await api.get('/rostering/certifications/expiring', {
+        params: { outlet_id: outletId, within_days: 30 },
+      });
+      const d = res?.data ?? res;
+      return Array.isArray(d) ? d : [];
+    },
+  });
+
+  const invalidateRosters = () => qc.invalidateQueries({ queryKey: KEYS.rosters(outletId) });
+  const createMut = useMutation({
+    mutationFn: (payload) => api.post('/rostering', { ...payload, outlet_id: outletId }),
+    onSuccess: invalidateRosters,
+  });
+  const addAssignmentMut = useMutation({
+    mutationFn: ({ rosterId, payload }) => api.post(`/rostering/${rosterId}/assignments`, payload),
+    onSuccess: invalidateRosters,
+  });
+  const deleteAssignmentMut = useMutation({
+    mutationFn: (assignmentId) => api.delete(`/rostering/assignments/${assignmentId}`),
+    onSuccess: invalidateRosters,
+  });
   const publishMut = useMutation({
     mutationFn: (rosterId) => api.post(`/rostering/${rosterId}/publish`, { outlet_id: outletId }),
     onSuccess: () => qc.invalidateQueries({ queryKey: KEYS.rosters(outletId) }),
@@ -69,8 +97,16 @@ export function useRostering() {
     refetch: () => {
       rostersQuery.refetch();
       availableQuery.refetch();
+      certsQuery.refetch();
     },
     publishRoster: (rosterId) => publishMut.mutateAsync(rosterId),
     isPublishing: publishMut.isPending,
+    createRoster: (payload) => createMut.mutateAsync(payload),
+    isCreating: createMut.isPending,
+    addAssignment: (rosterId, payload) => addAssignmentMut.mutateAsync({ rosterId, payload }),
+    isAddingAssignment: addAssignmentMut.isPending,
+    deleteAssignment: (assignmentId) => deleteAssignmentMut.mutateAsync(assignmentId),
+    expiringCerts: certsQuery.data || [],
+    certsError: certsQuery.isError,
   };
 }

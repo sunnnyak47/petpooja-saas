@@ -35,6 +35,9 @@ import api from '../../src/lib/api';
 import { printKot } from '../../src/lib/printer';
 import { useAuth } from '../../src/context/AuthContext';
 import { normalizeRole } from '../../src/lib/roles';
+import {
+  useOrderActions, canTransferOrder, canAssignOrder, availableTables, tableLabel,
+} from '../../src/hooks/useOrderActions';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -328,7 +331,7 @@ function ActionMenu({ visible, status, onMarkReady, onCancel, onPrintKOT, onDism
 
 // ─── Order Card ───────────────────────────────────────────────────────────────
 
-const OrderCard = React.memo(function OrderCard({ item: order, onAdvance, onLongAction, index, expanded, onToggle, canManage, onRefund }) {
+const OrderCard = React.memo(function OrderCard({ item: order, onAdvance, onLongAction, index, expanded, onToggle, canManage, onRefund, onManagerAction }) {
   const { symbol }  = useCurrency();
   const status     = (order.status || 'pending').toLowerCase();
   const meta       = STATUS_META[status] || STATUS_META.delivered;
@@ -454,6 +457,20 @@ const OrderCard = React.memo(function OrderCard({ item: order, onAdvance, onLong
               )}
             </View>
 
+            {canManage && (canTransferOrder(order) || canAssignOrder(order)) && (
+              <View style={{ flexDirection: 'row', gap: 16, marginTop: 10 }}>
+                {canTransferOrder(order) && (
+                  <TouchableOpacity onPress={() => onManagerAction(order, 'transfer')} activeOpacity={0.8}>
+                    <Text style={{ color: C.accent, fontWeight: '700', fontSize: 13 }}>Transfer table…</Text>
+                  </TouchableOpacity>
+                )}
+                {canAssignOrder(order) && (
+                  <TouchableOpacity onPress={() => onManagerAction(order, 'assign')} activeOpacity={0.8}>
+                    <Text style={{ color: C.accent, fontWeight: '700', fontSize: 13 }}>Assign waiter…</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
             {canManage && (status === 'paid' || order.is_paid) && (
               <TouchableOpacity onPress={() => onRefund(order)} activeOpacity={0.8} style={{ marginTop: 8 }}>
                 <Text style={{ color: C.cancelled, fontWeight: '700', fontSize: 13 }}>Refund…</Text>
@@ -500,6 +517,9 @@ export default function Orders() {
   const [refundReason, setRefundReason] = useState('');
   const [refundPin, setRefundPin] = useState('');
   const [refundBusy, setRefundBusy] = useState(false);
+  // Running-order manager actions (Batch 8): transfer table / assign waiter
+  const [managerAction, setManagerAction] = useState(null); // { order, kind }
+  const orderActions = useOrderActions(!!managerAction);
 
   // Resolve the active tab to its backend status group so 'created'/'confirmed'
   // orders surface under Pending/Preparing. listOrders splits a comma-separated
@@ -646,6 +666,7 @@ export default function Orders() {
           expanded={expandedId === id}
           canManage={canManage}
           onRefund={(o) => { if (canRefund) { setRefundOrder(o); setRefundAmt(''); setRefundReason(''); setRefundPin(''); } }}
+          onManagerAction={(o, kind) => { if (canManage) setManagerAction({ order: o, kind }); }}
           onToggle={() => setExpandedId((prev) => (prev === id ? null : id))}
         />
       );
@@ -751,6 +772,105 @@ export default function Orders() {
           }
         />
       )}
+
+      {/* Transfer table / assign waiter (Batch 8 — POST /orders/:id/transfer-table,
+          PATCH /orders/:id/assign-staff; both MANAGE_ORDERS server-side) */}
+      <Modal visible={!!managerAction} transparent animationType="slide" onRequestClose={() => setManagerAction(null)}>
+        <Pressable style={styles.menuOverlay} onPress={() => setManagerAction(null)}>
+          <Pressable style={[styles.menuBox, { padding: 18, gap: 8, width: '88%', maxHeight: '80%' }]} onPress={(e) => e.stopPropagation()}>
+            <Text style={{ fontWeight: '800', fontSize: 16 }}>
+              {managerAction?.kind === 'transfer' ? 'Transfer to table' : 'Assign waiter'}
+              {managerAction?.order?.order_number ? ` · ${managerAction.order.order_number}` : ''}
+            </Text>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              {managerAction?.kind === 'transfer' ? (
+                orderActions.tablesLoading ? (
+                  <Text style={{ color: C.text2, paddingVertical: 10 }}>Loading tables…</Text>
+                ) : orderActions.tablesError ? (
+                  <Text style={{ color: C.cancelled, paddingVertical: 10 }}>Couldn't load tables. Close and retry.</Text>
+                ) : availableTables(orderActions.tables, managerAction.order.table_id || managerAction.order.table?.id).length === 0 ? (
+                  <Text style={{ color: C.text2, paddingVertical: 10 }}>No free tables to transfer to.</Text>
+                ) : availableTables(orderActions.tables, managerAction.order.table_id || managerAction.order.table?.id).map((t) => (
+                  <TouchableOpacity
+                    key={t.id}
+                    disabled={orderActions.isActing}
+                    style={{ paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.cardBorder, opacity: orderActions.isActing ? 0.6 : 1 }}
+                    onPress={async () => {
+                      try {
+                        await orderActions.transferTable(managerAction.order.id, t.id);
+                        setManagerAction(null);
+                        Alert.alert('Table transferred', `Order moved to ${tableLabel(t)}.`);
+                        refetch();
+                      } catch (e) {
+                        Alert.alert('Transfer failed', e?.response?.data?.message || e?.message || 'Please try again.');
+                      }
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={{ fontWeight: '700', fontSize: 14, color: C.text1 }}>
+                      {tableLabel(t)}{t.seating_capacity ? ` · seats ${t.seating_capacity}` : ''}
+                    </Text>
+                  </TouchableOpacity>
+                ))
+              ) : (
+                orderActions.staffLoading ? (
+                  <Text style={{ color: C.text2, paddingVertical: 10 }}>Loading staff…</Text>
+                ) : orderActions.staffError ? (
+                  <Text style={{ color: C.cancelled, paddingVertical: 10 }}>
+                    Staff list isn't available for your role (needs VIEW_STAFF). Ask a manager to assign.
+                  </Text>
+                ) : orderActions.staff.length === 0 ? (
+                  <Text style={{ color: C.text2, paddingVertical: 10 }}>No staff found for this outlet.</Text>
+                ) : (
+                  <>
+                    {orderActions.staff.map((w) => (
+                      <TouchableOpacity
+                        key={w.id}
+                        disabled={orderActions.isActing}
+                        style={{ paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.cardBorder, opacity: orderActions.isActing ? 0.6 : 1 }}
+                        onPress={async () => {
+                          try {
+                            await orderActions.assignStaff(managerAction.order.id, w.id);
+                            setManagerAction(null);
+                            Alert.alert('Waiter assigned', `${w.name} is now on this order.`);
+                            refetch();
+                          } catch (e) {
+                            Alert.alert('Assign failed', e?.response?.data?.message || e?.message || 'Please try again.');
+                          }
+                        }}
+                        activeOpacity={0.8}
+                      >
+                        <Text style={{ fontWeight: '700', fontSize: 14, color: C.text1 }}>
+                          {w.name}{w.role ? ` · ${w.role}` : ''}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                    <TouchableOpacity
+                      disabled={orderActions.isActing}
+                      style={{ paddingVertical: 12 }}
+                      onPress={async () => {
+                        try {
+                          await orderActions.assignStaff(managerAction.order.id, null);
+                          setManagerAction(null);
+                          refetch();
+                        } catch (e) {
+                          Alert.alert('Assign failed', e?.response?.data?.message || e?.message || 'Please try again.');
+                        }
+                      }}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={{ fontWeight: '700', fontSize: 14, color: C.cancelled }}>Clear assignment</Text>
+                    </TouchableOpacity>
+                  </>
+                )
+              )}
+            </ScrollView>
+            <TouchableOpacity onPress={() => setManagerAction(null)} style={{ alignItems: 'center', padding: 6 }}>
+              <Text style={{ color: C.text2, fontWeight: '700' }}>Close</Text>
+            </TouchableOpacity>
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       {/* Refund (Batch 7 — backend POST /orders/:id/refund existed, no mobile UI) */}
       <Modal visible={!!refundOrder} transparent animationType="slide" onRequestClose={() => setRefundOrder(null)}>

@@ -19,7 +19,7 @@
  * The mobile api interceptor unwraps to the response BODY ({ success, data, message }),
  * so the payload is res.data. Pure helpers below are React-free and unit-testable.
  */
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useOutlet } from '../context/OutletContext';
 import api from '../lib/api';
 
@@ -163,4 +163,18 @@ export function useBudgetVsActual(budget) {
     isError: query.isError,
     refetch: () => query.refetch(),
   };
+}
+
+/** Chart of accounts (for budget lines) + create budget (MANAGE on backend). */
+export function useBudgetCreate(enabled = false) {
+  const { outletId } = useOutlet();
+  const qc = useQueryClient();
+  const chartQ = useQuery({ queryKey: ['accounting-chart', outletId], enabled: enabled && !!outletId, staleTime: 60_000,
+    queryFn: async () => { const r = await api.get('/accounting/chart', { params: { outlet_id: outletId } });
+      const d = r?.data ?? r; return Array.isArray(d) ? d : []; } });
+  const create = useMutation({
+    mutationFn: (payload) => api.post('/accounting/budgets', { outlet_id: outletId, ...payload }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: BUDGET_KEYS.list(outletId) }),
+  });
+  return { accounts: chartQ.data || [], chartLoading: chartQ.isLoading, chartError: chartQ.isError, create };
 }

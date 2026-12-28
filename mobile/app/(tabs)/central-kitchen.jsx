@@ -5,8 +5,8 @@
  * Monitor + fulfil central-kitchen indents (stock moving between a branch and
  * its commissary): pending → approved → dispatched → received (or rejected).
  * Two views: "My requests" (this branch confirms receipt) and "Incoming" (this
- * outlet acting as the CK approves / dispatches / rejects). Creating a new
- * requisition needs a multi-item picker and stays on the web dashboard.
+ * outlet acting as the CK approves / dispatches / rejects). New requisitions
+ * can be created here too (CK outlet + multi-item picker, POST /ck/indents).
  * Data + pure transforms live in src/hooks/useCentralKitchen.js.
  */
 import React, { useState, useCallback, useMemo } from 'react';
@@ -31,10 +31,16 @@ import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 
 import { useTheme } from '../../src/context/ThemeContext';
 import { useOutlet } from '../../src/context/OutletContext';
+import { useAuth } from '../../src/context/AuthContext';
 import { useCurrency } from '../../src/hooks/useCurrency';
 import { EmptyState } from '../../src/components/EmptyState';
 import {
   useCentralKitchen,
+  useCreateIndent,
+  canCreateIndent,
+  validateCreateIndent,
+  buildCreateIndentPayload,
+  ckOutletOptions,
   filterIndents,
   summarizeIndents,
   nextActions,
@@ -224,16 +230,160 @@ function DetailModal({ indent, view, colors, s, onClose, onAct, isActing }) {
   );
 }
 
+
+// ─── Create indent (requisition) ────────────────────────────────────────────
+function CreateIndentSheet({ visible, onClose, colors, s }) {
+  const [ckOutletId, setCkOutletId] = useState(null);
+  const [quantities, setQuantities] = useState({}); // inventory_item_id -> qty string
+  const [search, setSearch] = useState('');
+  const [notes, setNotes] = useState('');
+  const {
+    requestingOutletId, outlets, outletsLoading, outletsError,
+    inventory, inventoryLoading, inventoryError, createIndent, isCreating,
+  } = useCreateIndent(visible, ckOutletId);
+
+  const options = useMemo(
+    () => ckOutletOptions(outlets, requestingOutletId),
+    [outlets, requestingOutletId],
+  );
+  const lines = useMemo(
+    () => inventory
+      .filter((i) => Number(quantities[i.id]) > 0)
+      .map((i) => ({ inventory_item_id: i.id, quantity: Number(quantities[i.id]), unit: i.unit })),
+    [inventory, quantities],
+  );
+  const visibleItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return q ? inventory.filter((i) => String(i.name || '').toLowerCase().includes(q)) : inventory;
+  }, [inventory, search]);
+
+  const close = () => {
+    setCkOutletId(null); setQuantities({}); setSearch(''); setNotes('');
+    onClose();
+  };
+
+  const submit = async () => {
+    const draft = { requestingOutletId, ckOutletId, notes, lines };
+    const errors = validateCreateIndent(draft);
+    if (errors.length) { Alert.alert('Check requisition', errors.join('\n')); return; }
+    try {
+      await createIndent(buildCreateIndentPayload(draft));
+      close();
+      Alert.alert('Requisition sent', 'The central kitchen can now approve it.');
+    } catch (err) {
+      Alert.alert('Could not create requisition', apiErrorMessage(err, 'Please try again.'));
+    }
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
+      <View style={s.sheetOverlay}>
+        <Pressable style={{ flex: 1 }} onPress={close} />
+        <View style={s.sheet}>
+          <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+            <View style={s.sheetHandle} />
+            <Text style={s.sheetTitle}>New requisition</Text>
+            <Text style={s.sheetSub}>Request stock from your central kitchen.</Text>
+
+            <Text style={s.fieldLabel}>Central kitchen outlet</Text>
+            {outletsLoading ? (
+              <ActivityIndicator size="small" color={colors.accent} />
+            ) : outletsError ? (
+              <Text style={s.notes}>Couldn't load outlets. Close and retry.</Text>
+            ) : options.length === 0 ? (
+              <Text style={s.notes}>No other outlet in your chain to indent from.</Text>
+            ) : (
+              <View style={s.chipRow}>
+                {options.map((o) => (
+                  <TouchableOpacity
+                    key={o.id}
+                    style={[s.chip, ckOutletId === o.id && s.chipOn]}
+                    onPress={() => { setCkOutletId(o.id); setQuantities({}); }}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={[s.chipText, ckOutletId === o.id && s.chipTextOn]}>{o.name}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+
+            {ckOutletId ? (
+              <>
+                <Text style={s.fieldLabel}>Items (enter quantities)</Text>
+                <TextInput
+                  style={s.searchInput}
+                  value={search}
+                  onChangeText={setSearch}
+                  placeholder="Search items…"
+                  placeholderTextColor={colors.textMuted}
+                />
+                {inventoryLoading ? (
+                  <ActivityIndicator size="small" color={colors.accent} style={{ marginTop: 12 }} />
+                ) : inventoryError ? (
+                  <Text style={s.notes}>Couldn't load that outlet's inventory.</Text>
+                ) : visibleItems.length === 0 ? (
+                  <Text style={s.notes}>No inventory items at that outlet.</Text>
+                ) : visibleItems.map((i) => (
+                  <View key={i.id} style={s.pickRow}>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={s.lineDesc} numberOfLines={1}>{i.name}</Text>
+                      <Text style={s.date}>{i.category || ''}{i.unit ? ` · ${i.unit}` : ''}</Text>
+                    </View>
+                    <TextInput
+                      style={s.qtyInput}
+                      value={quantities[i.id] || ''}
+                      onChangeText={(v) => setQuantities((prev) => ({ ...prev, [i.id]: v.replace(/[^0-9.]/g, '') }))}
+                      placeholder="0"
+                      placeholderTextColor={colors.textMuted}
+                      keyboardType="decimal-pad"
+                    />
+                  </View>
+                ))}
+                <Text style={s.fieldLabel}>Notes (optional)</Text>
+                <TextInput
+                  style={s.cancelInput}
+                  value={notes}
+                  onChangeText={setNotes}
+                  placeholder="e.g. needed before weekend service"
+                  placeholderTextColor={colors.textMuted}
+                  multiline
+                  maxLength={500}
+                />
+              </>
+            ) : null}
+
+            <TouchableOpacity
+              style={[s.actionBtn, { backgroundColor: colors.accent, marginTop: 18 }, (isCreating || !lines.length) && { opacity: 0.6 }]}
+              disabled={isCreating || !lines.length}
+              onPress={submit}
+              activeOpacity={0.88}
+            >
+              {isCreating ? <ActivityIndicator size="small" color="#fff" /> : (
+                <Text style={s.actionBtnText}>Send requisition{lines.length ? ` (${lines.length} item${lines.length === 1 ? '' : 's'})` : ''}</Text>
+              )}
+            </TouchableOpacity>
+            <TouchableOpacity style={s.closeBtn} onPress={close} activeOpacity={0.85}>
+              <Text style={s.closeBtnText}>Close</Text>
+            </TouchableOpacity>
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 // ─── Screen ─────────────────────────────────────────────────────────────────
 export default function CentralKitchenScreen() {
   const { colors } = useTheme();
   const { currentOutlet } = useOutlet();
+  const { user } = useAuth();
   const { isAU } = useCurrency();
   const s = useMemo(() => makeStyles(colors), [colors]);
 
   const [view, setView] = useState('mine'); // 'mine' | 'incoming'
   const [statusFilter, setStatusFilter] = useState('all');
   const [selected, setSelected] = useState(null);
+  const [creating, setCreating] = useState(false);
 
   const {
     indents, isLoading, isError, isRefetching, refetch,
@@ -285,6 +435,17 @@ export default function CentralKitchenScreen() {
           </TouchableOpacity>
         ))}
       </View>
+
+      {canCreateIndent(user?.role) ? (
+        <TouchableOpacity
+          style={[s.actionBtn, { backgroundColor: colors.accent, marginTop: 14 }]}
+          onPress={() => setCreating(true)}
+          activeOpacity={0.88}
+        >
+          <Ionicons name="add-circle-outline" size={17} color="#fff" />
+          <Text style={s.actionBtnText}>New requisition</Text>
+        </TouchableOpacity>
+      ) : null}
     </Animated.View>
   );
 
@@ -321,7 +482,7 @@ export default function CentralKitchenScreen() {
           refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={colors.accent} />}
           ListEmptyComponent={
             indents.length === 0 ? (
-              <EmptyState icon="📦" title={view === 'mine' ? 'No requests yet' : 'Nothing incoming'} subtitle={view === 'mine' ? 'Create a requisition on the web dashboard; it will appear here to track.' : 'Indents directed to this outlet as the central kitchen will show here.'} />
+              <EmptyState icon="📦" title={view === 'mine' ? 'No requests yet' : 'Nothing incoming'} subtitle={view === 'mine' ? 'Tap New requisition to request stock from your central kitchen.' : 'Indents directed to this outlet as the central kitchen will show here.'} />
             ) : (
               <EmptyState icon="🔍" title="No matches" subtitle="No indents match this filter." />
             )
@@ -336,6 +497,7 @@ export default function CentralKitchenScreen() {
       )}
 
       <DetailModal indent={selected} view={view} colors={colors} s={s} onClose={() => setSelected(null)} onAct={onAct} isActing={isActing} />
+      <CreateIndentSheet visible={creating} onClose={() => setCreating(false)} colors={colors} s={s} />
     </View>
   );
 }
@@ -412,5 +574,14 @@ function makeStyles(c) {
     dangerBtnText: { color: '#fff', fontWeight: '800', fontSize: 15 },
     closeBtn: { height: 50, alignItems: 'center', justifyContent: 'center', borderRadius: 13, borderWidth: 1, borderColor: c.border, backgroundColor: c.pillBg, marginTop: 12 },
     closeBtnText: { color: c.textSecondary, fontWeight: '700', fontSize: 14.5 },
+    fieldLabel: { fontSize: 12, fontWeight: '800', color: c.textMuted, textTransform: 'uppercase', letterSpacing: 0.4, marginTop: 18, marginBottom: 8 },
+    chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    chip: { paddingHorizontal: 14, height: 36, borderRadius: 999, borderWidth: 1, borderColor: c.border, backgroundColor: c.card, alignItems: 'center', justifyContent: 'center' },
+    chipOn: { backgroundColor: c.accent, borderColor: c.accent },
+    chipText: { fontSize: 13, fontWeight: '700', color: c.textSecondary },
+    chipTextOn: { color: '#fff' },
+    searchInput: { borderWidth: 1, borderColor: c.border, borderRadius: 12, padding: 12, fontSize: 14, color: c.text, backgroundColor: c.card, marginBottom: 6 },
+    pickRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 9, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
+    qtyInput: { width: 76, borderWidth: 1, borderColor: c.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 14, fontWeight: '700', color: c.text, backgroundColor: c.card, textAlign: 'center' },
   });
 }

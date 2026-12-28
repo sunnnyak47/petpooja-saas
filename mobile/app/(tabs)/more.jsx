@@ -285,6 +285,8 @@ const SECTIONS = [
       { icon: 'cube', color: '#0ea5e9', title: 'Fixed Assets', desc: 'Assets & depreciation', route: '/(tabs)/fixed-assets' },
       { icon: 'document-text', color: '#f59e0b', title: 'Tax Invoices', desc: 'Customer invoices', route: '/(tabs)/invoicing' },
       { icon: 'pricetags', color: '#ec4899', title: 'Promo Codes', desc: 'Coupons & promos', route: '/(tabs)/promo-codes' },
+      { icon: 'card', color: '#0891b2', title: 'Payments', desc: 'Collections & refunds', route: '/(tabs)/payments' },
+      { icon: 'diamond', color: '#7c3aed', title: 'Subscription', desc: 'Plan, usage & invoices', route: '/(tabs)/subscription' },
     ],
   },
   {
@@ -297,6 +299,10 @@ const SECTIONS = [
       { icon: 'ban', color: '#ef4444', title: 'Auto-86 Board', desc: "86'd items by channel", route: '/(tabs)/auto-86' },
       { icon: 'globe', color: '#6366f1', title: 'ONDC', desc: 'ONDC network', route: '/(tabs)/ondc' },
       { icon: 'megaphone', color: '#ec4899', title: 'Leads', desc: 'Sales pipeline', route: '/(tabs)/leads' },
+      { icon: 'notifications', color: '#f97316', title: 'Announcements', desc: 'Platform updates', route: '/(tabs)/announcements' },
+      { icon: 'toggle', color: '#059669', title: 'Feature Access', desc: 'Plan features & limits', route: '/(tabs)/feature-access' },
+      { icon: 'globe-outline', color: '#dc2626', title: 'Online & QR Orders', desc: 'Aggregator + table QR inbox', route: '/(tabs)/online-orders' },
+      { icon: 'bicycle', color: '#0284c7', title: 'Delivery Dispatch', desc: 'Courier quote & tracking', route: '/(tabs)/delivery-dispatch' },
     ],
   },
 ];

@@ -22,12 +22,15 @@ import { useCallback, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
 import { useOutlet } from '../context/OutletContext';
+import { buildAuStatusCards, buildTyroCard } from '../lib/growth';
 
 // ─── Query keys ───────────────────────────────────────────────────────────────
 export const INTEG_KEYS = {
   platforms: ['integrations', 'aggregator-platforms'],
   configs: (outletId) => ['integrations', 'aggregator-config', outletId || 'none'],
   xero: (outletId) => ['integrations', 'xero-status', outletId || 'none'],
+  auStatus: (outletId) => ['integrations', 'au-status', outletId || 'none'],
+  tyro: (outletId) => ['integrations', 'tyro-config', outletId || 'none'],
   tally: (outletId) => ['integrations', 'tally-mappings', outletId || 'none'],
 };
 
@@ -147,19 +150,30 @@ export function buildAccountingCards(isAU, live = {}) {
       webConfigured: false, // supports in-app OAuth launch
       canSync: xero.connected === true,
     });
-    cards.push({
-      id: 'myob',
-      name: 'MYOB',
-      type: INTEGRATION_TYPES.ACCOUNTING,
-      region: 'AU',
-      color: '#6100A5',
-      icon: 'business',
-      connected: false,
-      configured: false,
-      lastSync: null,
-      webConfigured: true,
-      canSync: false,
-    });
+    // MYOB/Square/Pronto/Google status comes from GET /integrations/au/au-status.
+    // Previously MYOB was hardcoded connected:false — a connected MYOB showed
+    // "Not connected". Without a status response we say unknown, not false.
+    const auCards = buildAuStatusCards(live.auStatus || {}).filter((c) => c.id !== 'xero');
+    if (auCards.length) {
+      for (const c of auCards) cards.push({ ...c, type: INTEGRATION_TYPES.ACCOUNTING, lastSync: null });
+    } else {
+      cards.push({
+        id: 'myob', name: 'MYOB', type: INTEGRATION_TYPES.ACCOUNTING, region: 'AU',
+        color: '#6100A5', icon: 'business', connected: false, configured: false,
+        statusUnknown: true, statusMessage: 'Status unavailable — pull to refresh',
+        lastSync: null, webConfigured: true, canSync: false,
+      });
+    }
+    if (live.tyro) {
+      cards.push({ ...buildTyroCard(live.tyro), type: INTEGRATION_TYPES.ACCOUNTING, lastSync: null });
+    } else if (live.tyroUnknown) {
+      cards.push({
+        id: 'tyro', name: 'Tyro EFTPOS', type: INTEGRATION_TYPES.ACCOUNTING, region: 'AU',
+        color: '#00A9A5', icon: 'card', connected: false, configured: false,
+        statusUnknown: true, statusMessage: 'Status unavailable for your role',
+        lastSync: null, webConfigured: true, canSync: false,
+      });
+    }
   } else {
     cards.push({
       id: 'tally',
@@ -302,7 +316,7 @@ export function useXeroStatus(outletId, enabled) {
     staleTime: 60_000,
     retry: false,
     queryFn: async () => {
-      const res = await api.get('/integrations/accounting/xero/status');
+      const res = await api.get('/integrations/au/xero/status', { params: { outlet_id: outletId } });
       return res?.data ?? res ?? { connected: false };
     },
   });
@@ -320,6 +334,34 @@ export function useTallyStatus(outletId, enabled) {
       const data = res?.data ?? res;
       const count = Array.isArray(data) ? data.length : Array.isArray(data?.mappings) ? data.mappings.length : 0;
       return { configured: count > 0, count };
+    },
+  });
+}
+
+/** AU connector status (Xero/MYOB/Square/Google/Pronto) — honest connected flags. */
+export function useAuStatus(outletId, enabled) {
+  return useQuery({
+    queryKey: INTEG_KEYS.auStatus(outletId),
+    enabled: !!enabled && !!outletId,
+    staleTime: 60_000,
+    retry: false,
+    queryFn: async () => {
+      const res = await api.get('/integrations/au/au-status', { params: { outlet_id: outletId } });
+      return res?.data ?? res ?? {};
+    },
+  });
+}
+
+/** Tyro terminal config (masked). 403 for roles without MANAGE_INTEGRATIONS. */
+export function useTyroStatus(outletId, enabled) {
+  return useQuery({
+    queryKey: INTEG_KEYS.tyro(outletId),
+    enabled: !!enabled && !!outletId,
+    staleTime: 60_000,
+    retry: false,
+    queryFn: async () => {
+      const res = await api.get('/integrations/tyro/config', { params: { outlet_id: outletId } });
+      return res?.data ?? res ?? {};
     },
   });
 }
@@ -361,6 +403,8 @@ export function useIntegrations({ isAU = false } = {}) {
   const configsQ = useAggregatorConfigs(outletId);
   const xeroQ = useXeroStatus(outletId, isAU);
   const tallyQ = useTallyStatus(outletId, !isAU);
+  const auQ = useAuStatus(outletId, isAU);
+  const tyroQ = useTyroStatus(outletId, isAU);
 
   const platforms = useMemo(() => {
     const list = platformsQ.data && platformsQ.data.length ? platformsQ.data : FALLBACK_PLATFORMS.map(normalizePlatform);
@@ -373,8 +417,8 @@ export function useIntegrations({ isAU = false } = {}) {
   );
 
   const accounting = useMemo(
-    () => buildAccountingCards(isAU, { xero: xeroQ.data, tallyConfigured: tallyQ.data?.configured }),
-    [isAU, xeroQ.data, tallyQ.data],
+    () => buildAccountingCards(isAU, { xero: xeroQ.data, tallyConfigured: tallyQ.data?.configured, auStatus: auQ.data, tyro: tyroQ.data, tyroUnknown: tyroQ.isError }),
+    [isAU, xeroQ.data, tallyQ.data, auQ.data, tyroQ.data, tyroQ.isError],
   );
 
   const sections = useMemo(() => groupIntegrations(aggregators, accounting), [aggregators, accounting]);
@@ -384,7 +428,7 @@ export function useIntegrations({ isAU = false } = {}) {
 
   const isLoading = platformsQ.isLoading || configsQ.isLoading || (isAU && xeroQ.isLoading);
   const isRefetching =
-    platformsQ.isRefetching || configsQ.isRefetching || xeroQ.isRefetching || tallyQ.isRefetching;
+    platformsQ.isRefetching || configsQ.isRefetching || xeroQ.isRefetching || tallyQ.isRefetching || auQ.isRefetching || tyroQ.isRefetching;
   // Config is the load-bearing fetch; platform defs have a fallback so their
   // failure alone shouldn't blank the screen.
   const isError = configsQ.isError;
@@ -392,9 +436,9 @@ export function useIntegrations({ isAU = false } = {}) {
   const refetch = useCallback(() => {
     platformsQ.refetch();
     configsQ.refetch();
-    if (isAU) xeroQ.refetch();
+    if (isAU) { xeroQ.refetch(); auQ.refetch(); tyroQ.refetch(); }
     else tallyQ.refetch();
-  }, [platformsQ, configsQ, xeroQ, tallyQ, isAU]);
+  }, [platformsQ, configsQ, xeroQ, tallyQ, auQ, tyroQ, isAU]);
 
   return {
     sections,
