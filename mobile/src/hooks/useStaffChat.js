@@ -18,8 +18,9 @@ import { AppState } from 'react-native';
 import api from '../lib/api';
 import { useOutlet } from '../context/OutletContext';
 import { getAccessToken } from '../lib/tokenStore';
+import { WS_URL } from '../lib/api';
 
-const WS_URL = 'wss://petpooja-saas.onrender.com/ws';
+// Derived from the configured API origin (see lib/api) — never hardcode prod.
 const POLL_MS = 5000;
 const DEFAULT_LIMIT = 100;
 const BASE_RECONNECT_MS = 5000;
@@ -232,7 +233,7 @@ export function useSendMessage(user) {
 }
 
 // ─── Realtime: native WS listener ────────────────────────────────────────────
-// Mirrors useRealtimeOrders' /ws?token pattern. On CHAT_MESSAGE we refetch the
+// Native /ws?token= socket (backend app.js). On CHAT_MESSAGE we refetch the
 // transcript (rather than splice) so ordering + de-dup stay authoritative.
 
 export function useStaffChatRealtime() {

@@ -19,6 +19,7 @@ import { TYPE } from '../../src/constants/typography';
 import { useAuth } from '../../src/context/AuthContext';
 import { useBiometric } from '../../src/hooks/useBiometric';
 import { useTheme } from '../../src/context/ThemeContext';
+import Constants from 'expo-constants';
 
 const ROLE_COLORS = {
   owner: '#2563eb',
@@ -77,10 +78,10 @@ export default function ProfileScreen() {
             </Text>
           </View>
           <Text style={[s.userName, { color: colors.text }]}>{user?.full_name || 'Owner'}</Text>
-          <Text style={[s.userEmail, { color: colors.textMuted }]}>{user?.email || 'owner@ms-rm.com'}</Text>
+          <Text style={[s.userEmail, { color: colors.textMuted }]}>{user?.email || user?.phone || '—'}</Text>
           <View style={[s.roleBadge, { backgroundColor: roleColor + '15' }]}>
             <Text style={[s.roleText, { color: roleColor }]}>
-              {(user?.role || 'owner').replace('_', ' ').toUpperCase()}
+              {(user?.role || 'owner').replace(/_/g, ' ').toUpperCase()}
             </Text>
           </View>
         </View>
@@ -146,8 +147,9 @@ export default function ProfileScreen() {
         {/* Info Section */}
         <Text style={[s.sectionLabel, { color: colors.textMuted }]}>INFO</Text>
         <View style={[s.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
-          <SettingsRow icon="information-circle" label="App Version" value="1.0.0" chevron={false} colors={colors} />
+          <SettingsRow icon="information-circle" label="App Version" value={Constants.expoConfig?.version || '—'} chevron={false} colors={colors} />
           <SettingsRow icon="help-circle" label="Help & Support" onPress={() => router.push('/(owner)/support')} colors={colors} />
+          <SettingsRow icon="shield-checkmark" label="Privacy & Permissions" onPress={() => router.push('/(owner)/policy')} colors={colors} />
         </View>
 
         {/* Danger Zone */}

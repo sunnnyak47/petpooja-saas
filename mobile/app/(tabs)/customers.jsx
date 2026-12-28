@@ -37,6 +37,24 @@ import {
   useCreateCustomer,
   useUpdateCustomer,
 } from '../../src/hooks/useApi';
+import api from '../../src/lib/api';
+
+function errMsg(e, fallback) {
+  return e?.response?.data?.message || e?.response?.data?.error || e?.message || fallback;
+}
+// Full international digits for wa.me/tel: keep an existing country code,
+// otherwise prefix the outlet region's dial code (AU 61 / IN 91).
+function intlDigits(phone, isAU) {
+  let d = String(phone || '').replace(/\D/g, '');
+  if (!d) return '';
+  if (d.startsWith('00')) d = d.slice(2);
+  if (d.length > 10) return d; // already carries a country code
+  if (d.startsWith('0')) d = d.slice(1);
+  return (isAU ? '61' : '91') + d;
+}
+function dateOnly(v) {
+  return v ? String(v).slice(0, 10) : '';
+}
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 const GOLD = '#f59e0b'; // amber-500 — VIP / loyalty gold
@@ -116,7 +134,6 @@ function normalizeCustomer(c) {
     notes:       c.notes           ?? '',
     firstVisit:  c.created_at      ?? c.firstVisit   ?? null,
     orders:      Array.isArray(c.orders) ? c.orders : [],
-    favouriteDish: c.favourite_dish ?? c.favouriteDish ?? '—',
   };
 }
 
@@ -153,6 +170,9 @@ export default function CustomersScreen() {
   const [editTarget, setEditTarget]       = useState(null);   // customer id being edited
   const [form, setForm]                   = useState(EMPTY_FORM);
   const [alertDismissed, setAlertDismissed] = useState(false);
+  const [limit, setLimit] = useState(100);
+  const [detailOrders, setDetailOrders] = useState({});
+  const { isAU } = useCurrency();
 
   // Debounce search input → API call
   useEffect(() => {
@@ -162,15 +182,21 @@ export default function CustomersScreen() {
 
   // ── API ──────────────────────────────────────────────────────────────────
   const {
-    data: rawCustomers = [],
+    data: customersData,
     isLoading,
+    isError,
+    error,
     isRefetching,
     refetch,
   } = useCustomers({
     outlet_id: outletId,
     search:    debouncedSearch || undefined,
-    limit:     100,
+    // VIP filter is server-side (segment) so it isn't capped by the page.
+    segment:   filter === 'VIP' ? 'vip' : undefined,
+    limit,
   });
+  const rawCustomers = customersData?.customers ?? [];
+  const serverTotal = customersData?.total ?? rawCustomers.length;
 
   const createMutation = useCreateCustomer();
   const updateMutation = useUpdateCustomer();
@@ -195,10 +221,11 @@ export default function CustomersScreen() {
   [customers]);
 
   const stats = useMemo(() => ({
-    total:  customers.length,
+    total:  serverTotal,
     vip:    customers.filter(c => c.isVIP).length,
     active: customers.filter(c => isActiveThisMonth(c.lastVisit)).length,
-  }), [customers]);
+    capped: serverTotal > customers.length,
+  }), [customers, serverTotal]);
 
   // Local filter — VIP / Regular / New applied on top of API search results
   const filtered = useMemo(() => {
@@ -211,14 +238,52 @@ export default function CustomersScreen() {
 
   // ── Actions ───────────────────────────────────────────────────────────────
   function openWhatsApp(phone, name) {
+    const digits = intlDigits(phone, isAU);
+    if (!digits) { Alert.alert('No phone', 'This customer has no phone number.'); return; }
     const msg = `Hi ${name}! Thanks for being a valued guest at our restaurant. We miss you! Come visit us soon. 🍽️`;
-    Linking.openURL(`https://wa.me/91${phone}?text=${encodeURIComponent(msg)}`).catch(() =>
+    Linking.openURL(`https://wa.me/${digits}?text=${encodeURIComponent(msg)}`).catch(() =>
       Alert.alert('WhatsApp not installed')
     );
   }
 
   function openCall(phone) {
-    Linking.openURL(`tel:+91${phone}`).catch(() => Alert.alert('Cannot make call'));
+    const digits = intlDigits(phone, isAU);
+    if (!digits) { Alert.alert('No phone', 'This customer has no phone number.'); return; }
+    Linking.openURL(`tel:+${digits}`).catch(() => Alert.alert('Cannot make call'));
+  }
+
+  async function toggleExpand(customer) {
+    const next = expandedId === customer.id ? null : customer.id;
+    setExpandedId(next);
+    // Recent orders come from the detail endpoint (list rows don't carry them).
+    if (next && detailOrders[customer.id] === undefined) {
+      try {
+        const res = await api.get(`/customers/${customer.id}`, { params: outletId ? { outlet_id: outletId } : {} });
+        const full = res?.data?.data ?? res?.data;
+        setDetailOrders((prev) => ({ ...prev, [customer.id]: Array.isArray(full?.orders) ? full.orders : [] }));
+      } catch {
+        setDetailOrders((prev) => ({ ...prev, [customer.id]: [] }));
+      }
+    }
+  }
+
+  function confirmDelete(customer) {
+    Alert.alert('Delete Customer', `Delete ${customer.name}? This removes them from CRM lists.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await api.delete(`/customers/${customer.id}`, { params: outletId ? { outlet_id: outletId } : {} });
+            setExpandedId(null);
+            refetch();
+          } catch (e) {
+            Alert.alert('Could not delete customer', errMsg(e, 'Please retry.'));
+          }
+        },
+      },
+    ]);
   }
 
   function openEditModal(customer) {
@@ -227,8 +292,8 @@ export default function CustomersScreen() {
       name:        customer.name        ?? '',
       phone:       customer.phone       ?? '',
       email:       customer.email       ?? '',
-      birthday:    customer.birthday    ?? '',
-      anniversary: customer.anniversary ?? '',
+      birthday:    dateOnly(customer.birthday),
+      anniversary: dateOnly(customer.anniversary),
       notes:       customer.notes       ?? '',
       isVIP:       customer.isVIP       ?? false,
     });
@@ -244,6 +309,12 @@ export default function CustomersScreen() {
   async function saveCustomer() {
     if (!form.name.trim())  { Alert.alert('Required', 'Please enter customer name');  return; }
     if (!form.phone.trim()) { Alert.alert('Required', 'Please enter phone number');   return; }
+    for (const [label, val] of [['Birthday', form.birthday], ['Anniversary', form.anniversary]]) {
+      if (val.trim() && !/^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
+        Alert.alert('Validation', `${label} must be YYYY-MM-DD.`);
+        return;
+      }
+    }
 
     // Field names must match the backend Joi schema (customer.validation.js);
     // unknown keys are stripped (stripUnknown), so `name`/`dob`/`is_vip` were silently dropped.
@@ -251,11 +322,11 @@ export default function CustomersScreen() {
       full_name:     form.name.trim(),
       phone:         form.phone.trim(),
       email:         form.email.trim()       || undefined,
-      date_of_birth: form.birthday.trim()    || undefined,
-      anniversary:   form.anniversary.trim() || undefined,
+      date_of_birth: dateOnly(form.birthday.trim())    || undefined,
+      anniversary:   dateOnly(form.anniversary.trim()) || undefined,
       notes:         form.notes.trim()       || undefined,
-      // VIP maps to the marketing segment enum; only set it when enabling VIP.
-      ...(form.isVIP ? { segment: 'vip' } : {}),
+      // Always send segment so un-marking VIP actually persists server-side.
+      segment: form.isVIP ? 'vip' : 'regular',
     };
 
     try {
@@ -268,7 +339,7 @@ export default function CustomersScreen() {
       setForm(EMPTY_FORM);
       setEditTarget(null);
     } catch (err) {
-      Alert.alert('Error', err.message || 'Failed to save customer');
+      Alert.alert('Error', errMsg(err, 'Failed to save customer'));
     }
   }
 
@@ -340,14 +411,14 @@ export default function CustomersScreen() {
         {Platform.OS !== 'web' ? (
           <Animated.View entering={FadeInDown.duration(400)} style={styles.statsRow}>
             <CrmStat label="Total"         value={stats.total}  icon="people" color={T.accent}   />
-            <CrmStat label="VIP"           value={stats.vip}    icon="star"   color={GOLD}        />
-            <CrmStat label="Active / Month" value={stats.active} icon="pulse"  color={T.success}  />
+            <CrmStat label={stats.capped ? "VIP (loaded)" : "VIP"}           value={stats.vip}    icon="star"   color={GOLD}        />
+            <CrmStat label={stats.capped ? "Active (loaded)" : "Active / Month"} value={stats.active} icon="pulse"  color={T.success}  />
           </Animated.View>
         ) : (
           <View style={styles.statsRow}>
             <CrmStat label="Total"         value={stats.total}  icon="people" color={T.accent}   />
-            <CrmStat label="VIP"           value={stats.vip}    icon="star"   color={GOLD}        />
-            <CrmStat label="Active / Month" value={stats.active} icon="pulse"  color={T.success}  />
+            <CrmStat label={stats.capped ? "VIP (loaded)" : "VIP"}           value={stats.vip}    icon="star"   color={GOLD}        />
+            <CrmStat label={stats.capped ? "Active (loaded)" : "Active / Month"} value={stats.active} icon="pulse"  color={T.success}  />
           </View>
         )}
 
@@ -385,6 +456,13 @@ export default function CustomersScreen() {
             <ActivityIndicator size="large" color={T.accent} />
             <Text style={styles.loadingText}>Loading customers…</Text>
           </View>
+        ) : isError ? (
+          <EmptyState
+            icon="⚠️"
+            title="Could not load customers"
+            subtitle={errMsg(error, 'Check your connection and retry.')}
+            action={{ label: 'Retry', onPress: () => refetch() }}
+          />
         ) : filtered.length === 0 ? (
           <EmptyState
             icon="👤"
@@ -399,14 +477,26 @@ export default function CustomersScreen() {
               customer={c}
               index={i}
               expanded={expandedId === c.id}
-              onExpand={() => setExpandedId(expandedId === c.id ? null : c.id)}
+              orders={detailOrders[c.id]}
+              onExpand={() => toggleExpand(c)}
               onCall={() => openCall(c.phone)}
               onWhatsApp={() => openWhatsApp(c.phone, c.name)}
               onEdit={() => openEditModal(c)}
+              onDelete={() => confirmDelete(c)}
             />
           ))
         )}
 
+        {serverTotal > customers.length && (
+          <TouchableOpacity
+            onPress={() => setLimit((l) => l + 100)}
+            style={{ alignSelf: 'center', marginTop: 16, paddingHorizontal: 20, paddingVertical: 10, borderRadius: 999, backgroundColor: T.accent }}
+          >
+            <Text style={{ color: '#fff', fontWeight: '700' }}>
+              Load more ({customers.length} of {serverTotal})
+            </Text>
+          </TouchableOpacity>
+        )}
         <View style={{ height: 100 }} />
       </ScrollView>
 
@@ -530,7 +620,7 @@ function CrmStat({ label, value, icon, color }) {
   );
 }
 
-function CustomerCard({ customer: c, index, expanded, onExpand, onCall, onWhatsApp, onEdit }) {
+function CustomerCard({ customer: c, index, expanded, orders, onExpand, onCall, onWhatsApp, onEdit, onDelete }) {
   const { symbol } = useCurrency();
   // loyaltyBalance is the scalar current_balance extracted in normalizeCustomer.
   // NEVER read c.loyalty_points here — it is a relation OBJECT and crashes inside <Text>.
@@ -596,14 +686,6 @@ function CustomerCard({ customer: c, index, expanded, onExpand, onCall, onWhatsA
         </View>
       </View>
 
-      {/* Favourite dish */}
-      {c.favouriteDish && c.favouriteDish !== '—' && (
-        <View style={styles.favRow}>
-          <Ionicons name="heart" size={12} color={T.danger} />
-          <Text style={styles.favText}>{c.favouriteDish}</Text>
-        </View>
-      )}
-
       {/* Inactive re-engagement prompt */}
       {showInactive && (
         <View style={styles.inactiveAlert}>
@@ -628,27 +710,37 @@ function CustomerCard({ customer: c, index, expanded, onExpand, onCall, onWhatsA
             {c.firstVisit ? <ProfileRow icon="trending-up-outline"   value={`Member since ${formatDate(c.firstVisit)}`} /> : null}
           </View>
 
-          {/* Order history */}
-          {c.orders.length > 0 && (
+          {/* Order history (detail endpoint: order_number/grand_total/created_at) */}
+          {orders === undefined ? (
+            <Text style={[styles.orderMeta, { marginTop: 14 }]}>Loading recent orders…</Text>
+          ) : orders.length > 0 ? (
             <>
               <Text style={[styles.sectionLabel, { marginTop: 14 }]}>Recent Orders</Text>
-              {c.orders.map((o, oi) => (
-                <View key={oi} style={styles.orderRow}>
+              {orders.map((o, oi) => (
+                <View key={o.id || oi} style={styles.orderRow}>
                   <View style={styles.orderDot} />
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.orderItems} numberOfLines={2}>{o.items}</Text>
+                    <Text style={styles.orderItems} numberOfLines={1}>
+                      {o.order_number || 'Order'}{o.status ? ` · ${o.status}` : ''}
+                    </Text>
                     <Text style={styles.orderMeta}>
-                      {formatDate(o.date)} · {symbol}{(o.amount || 0).toLocaleString('en-IN')}
+                      {formatDate(o.created_at)} · {symbol}{Number(o.grand_total || 0).toLocaleString('en-IN')}
                     </Text>
                   </View>
                 </View>
               ))}
             </>
+          ) : (
+            <Text style={[styles.orderMeta, { marginTop: 14 }]}>No orders yet.</Text>
           )}
 
           <TouchableOpacity style={styles.editBtn} onPress={onEdit}>
             <Ionicons name="create-outline" size={15} color={T.accent} />
             <Text style={styles.editBtnText}>Edit Profile</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.editBtn, { marginTop: 8 }]} onPress={onDelete}>
+            <Ionicons name="trash-outline" size={15} color={T.danger} />
+            <Text style={[styles.editBtnText, { color: T.danger }]}>Delete Customer</Text>
           </TouchableOpacity>
         </View>
       )}

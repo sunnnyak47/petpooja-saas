@@ -17,6 +17,7 @@ const tiles = [
   { label: 'Activity Log', icon: 'document-text', route: '/(owner)/activity-log' },
   { label: 'Support', icon: 'help-circle', route: '/(owner)/support' },
   { label: 'Profile', icon: 'person-circle', route: '/(owner)/profile' },
+  { label: 'Privacy', icon: 'shield-checkmark', route: '/(owner)/policy' },
 ];
 
 export default function MoreScreen() {

@@ -1,4 +1,4 @@
-import { Tabs, router } from 'expo-router';
+import { Tabs, router, usePathname } from 'expo-router';
 import { useEffect } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { View, TouchableOpacity, StyleSheet, Platform } from 'react-native';
@@ -10,7 +10,7 @@ import { useRealtimeOrders } from '../../src/hooks/useRealtimeOrders';
 import { useNotifications } from '../../src/hooks/useNotifications';
 import { SyncStatusBar } from '../../src/components/SyncStatusBar';
 import { NotificationBanner } from '../../src/components/NotificationBanner';
-import { visibleTabNames } from '../../src/lib/roles';
+import { visibleTabNames, canAccessGuardedRoute, landingRouteForRole } from '../../src/lib/roles';
 
 // Safe haptics import — gracefully degrades when expo-haptics is absent
 let Haptics = null;
@@ -110,6 +110,16 @@ export default function TabLayout() {
   useEffect(() => {
     if (!loading && !user) router.replace('/login');
   }, [user, loading]);
+
+  // Batch 7 Track A deep-link guard: hidden tabs stayed reachable by URL for
+  // every role (kitchen could open /billing). Guard only Track A routes here;
+  // other screens keep their existing shaping. Backend RBAC remains final.
+  const pathname = usePathname();
+  useEffect(() => {
+    if (!loading && user && !canAccessGuardedRoute(user.role, pathname)) {
+      router.replace(landingRouteForRole(user.role));
+    }
+  }, [user, loading, pathname]);
   if (!user) return null;
 
   // Bottom tabs follow the server-assigned role (kitchen sees KOT first,

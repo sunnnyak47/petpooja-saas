@@ -12,7 +12,9 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Alert,
+  TextInput,
 } from 'react-native';
+import api from '../../src/lib/api';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { getCurrencyConfigForOutlet } from '../../src/utils/currency';
 import { Ionicons } from '@expo/vector-icons';
@@ -50,6 +52,41 @@ export default function OutletSettingsScreen() {
   const isAU = getCurrencyConfigForOutlet(outlet).region === 'AU';
 
   const [refreshing, setRefreshing] = useState(false);
+  const [serviceCharge, setServiceCharge] = useState('');
+  const [footerText, setFooterText] = useState('');
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  // Editable essentials live in outlet key-value settings (same keys the web
+  // dashboard saves and POS reads): service_charge_pct + footer_text.
+  useEffect(() => {
+    if (outletData) {
+      const sc = outletData.settings?.service_charge_pct;
+      setServiceCharge(sc != null && sc !== '' ? String(sc) : '');
+      setFooterText(outletData.settings?.footer_text || '');
+    }
+  }, [outletData]);
+
+  const saveEditableSettings = useCallback(async () => {
+    const pct = serviceCharge.trim() === '' ? 0 : parseFloat(serviceCharge);
+    if (isNaN(pct) || pct < 0 || pct > 20) {
+      Alert.alert('Validation', 'Service charge must be between 0 and 20%.');
+      return;
+    }
+    if (!outletId) { Alert.alert('No outlet', 'Select an outlet first.'); return; }
+    setSavingSettings(true);
+    try {
+      await api.put('/ho/settings', {
+        outlet_id: outletId,
+        settings: { service_charge_pct: String(pct), footer_text: footerText.trim() },
+      });
+      await refetch();
+      Alert.alert('Saved', 'Service charge and bill footer updated.');
+    } catch (e) {
+      Alert.alert('Could not save', e?.response?.data?.message || e?.message || 'Please retry.');
+    } finally {
+      setSavingSettings(false);
+    }
+  }, [serviceCharge, footerText, outletId, refetch]);
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     await refetch();
@@ -164,13 +201,41 @@ export default function OutletSettingsScreen() {
               <InfoRow icon="calculator" label="SGST" value={outlet.sgst || '—'} colors={colors} />
             </>
           )}
-          <InfoRow icon="card" label="Service Charge" value={outlet.serviceCharge || '—'} colors={colors} />
+          <InfoRow icon="card" label="Service Charge (configured)" value={outlet.serviceCharge || '—'} colors={colors} />
+        </View>
+
+        <Text style={[s.sectionLabel, { color: colors.textMuted }]}>EDITABLE</Text>
+        <View style={[s.section, { backgroundColor: colors.card, borderColor: colors.border, paddingHorizontal: 20, paddingVertical: 14 }]}>
+          <Text style={{ color: colors.text, marginBottom: 6 }}>Service charge % (applied at POS)</Text>
+          <TextInput
+            style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: colors.text, marginBottom: 12 }}
+            value={serviceCharge}
+            onChangeText={setServiceCharge}
+            placeholder="0"
+            placeholderTextColor={colors.textMuted}
+            keyboardType="decimal-pad"
+          />
+          <Text style={{ color: colors.text, marginBottom: 6 }}>Bill footer text</Text>
+          <TextInput
+            style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: colors.text, marginBottom: 12 }}
+            value={footerText}
+            onChangeText={setFooterText}
+            placeholder="Thank you for dining with us!"
+            placeholderTextColor={colors.textMuted}
+          />
+          <TouchableOpacity
+            onPress={saveEditableSettings}
+            disabled={savingSettings}
+            style={{ backgroundColor: colors.accent, borderRadius: 10, paddingVertical: 12, alignItems: 'center', opacity: savingSettings ? 0.6 : 1 }}
+            activeOpacity={0.85}
+          >
+            <Text style={{ color: '#FFF', fontWeight: '700' }}>{savingSettings ? 'Saving…' : 'Save Settings'}</Text>
+          </TouchableOpacity>
         </View>
 
         <Text style={[s.sectionLabel, { color: colors.textMuted }]}>INFRASTRUCTURE</Text>
         <View style={[s.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <InfoRow icon="grid" label="Tables" value={`${outlet.tables || 0}`} colors={colors} />
-          <InfoRow icon="tablet-landscape" label="POS Terminals" value={`${outlet.terminals || 0}`} colors={colors} />
         </View>
 
         {/* ── Printer Section ── */}
@@ -281,7 +346,7 @@ export default function OutletSettingsScreen() {
         <View style={s.noteCard}>
           <Ionicons name="information-circle" size={18} color="#2563eb" />
           <Text style={s.noteText}>
-            To modify outlet settings, use the web dashboard or contact support.
+            Service charge and bill footer are editable above. Outlet name, address, phone, hours and tax IDs are changed from the web dashboard (no mobile update endpoint yet).
           </Text>
         </View>
 

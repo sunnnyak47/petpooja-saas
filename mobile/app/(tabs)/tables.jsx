@@ -19,6 +19,7 @@ import { PressCard } from '../../src/components/PressCard';
 import SkeletonBox from '../../src/components/SkeletonBox';
 import { EmptyState } from '../../src/components/EmptyState';
 import { useOfflineTables } from '../../src/hooks/useOfflineTables';
+import { useOpenOrders } from '../../src/hooks/useBilling';
 import { useOutlet } from '../../src/context/OutletContext';
 import { useCurrency } from '../../src/hooks/useCurrency';
 import QRScanner from '../../src/components/QRScanner';
@@ -172,11 +173,13 @@ function GridTableCard({ table, onPress, onLongPress, mergeMode, mergeSourceId }
       {/* Reserved */}
       {isReserved && (
         <View style={styles.cardContent}>
-          <Text style={styles.guestName} numberOfLines={1}>{table.guestName}</Text>
-          <View style={styles.cardRow}>
-            <Ionicons name="time-outline" size={11} color="#94a3b8" />
-            <Text style={styles.cardMeta}>At {table.reservedAt}</Text>
-          </View>
+          {!!table.guestName && <Text style={styles.guestName} numberOfLines={1}>{table.guestName}</Text>}
+          {!!table.reservedAt && (
+            <View style={styles.cardRow}>
+              <Ionicons name="time-outline" size={11} color="#94a3b8" />
+              <Text style={styles.cardMeta}>At {table.reservedAt}</Text>
+            </View>
+          )}
         </View>
       )}
 
@@ -646,6 +649,16 @@ export default function TablesScreen() {
   const router = useRouter();
   const { outletId } = useOutlet();
   const { tables: offlineTables, isLoading: tablesLoading, refresh: refreshTables, updateStatus } = useOfflineTables(outletId);
+  // Batch 7: table amount was hardcoded 0 everywhere (cards + collect sheet
+  // showed ₹0 for occupied tables). Real balance due per table from orders.
+  const { data: openOrders = [] } = useOpenOrders(outletId);
+  const amountByTable = useMemo(() => {
+    const m = {};
+    for (const o of openOrders) {
+      if (o.tableId) m[o.tableId] = Math.round(((m[o.tableId] || 0) + Math.max(o.balanceDue, 0)) * 100) / 100;
+    }
+    return m;
+  }, [openOrders]);
 
   const [tables, setTables] = useState([]);
   const [filter, setFilter] = useState('all');
@@ -693,7 +706,7 @@ export default function TablesScreen() {
           orders: [],
           mergedWith: [],
           number,
-          amount: 0,
+          amount: amountByTable[t.id] || 0,
         };
       }).map(row => ({
         ...row,
@@ -702,7 +715,7 @@ export default function TablesScreen() {
         mergedWith: Array.isArray(row.mergedWith) ? row.mergedWith : [],
       }))
     );
-  }, [offlineTables]);
+  }, [offlineTables, amountByTable]);
 
   // Loading state: use tablesLoading from hook, with a minimum display time
   useEffect(() => {
@@ -1121,7 +1134,7 @@ export default function TablesScreen() {
         visible={collectVisible}
         tables={tables}
         onClose={() => setCollectVisible(false)}
-        onCollect={(t) => { setCollectVisible(false); setSelectedTable(t); setDetailVisible(true); }}
+        onCollect={() => { setCollectVisible(false); router.push('/billing'); }}
       />
 
       {/* Quick Actions Sheet */}

@@ -128,13 +128,13 @@ function transformDashboardSummary(raw) {
     ready_orders: ready,
     completed_orders: completed,
     avg_order_value: paidOrders > 0 ? Math.round(todayRevenue / paidOrders) : 0,
-    revenue_growth: 0, // /dashboard/summary has no comparison window
+    revenue_growth: null, // /dashboard/summary has no comparison window — never fake +0.0%
     top_items: (raw.top_items || []).map((item) => ({
       name: item.name || 'Unknown',
       count: Number(item.quantity_sold ?? item.count ?? 0),
       revenue: Number(item.revenue ?? 0),
     })),
-    hourly_revenue: (raw.hourly_breakdown || []).map((h) => Number(h.revenue ?? 0)),
+    hourly_revenue: (raw.hourly_breakdown || []).map((h, i) => ({ hour: Number(h.hour ?? i), revenue: Number(h.revenue ?? 0) })),
   };
 }
 
@@ -142,16 +142,13 @@ export function useDashboard() {
   const { outletId } = useOutlet();
   return useQuery({
     queryKey: [...KEYS.dashboard, outletId],
+    // Errors surface (isError) instead of an empty dashboard.
     queryFn: async () => {
-      try {
         // MUST scope to the selected outlet — without outlet_id the backend uses
         // the user's default outlet, so an owner viewing another outlet (e.g. an
         // AU outlet) saw "No data yet" even with real sales.
         const res = await api.get('/dashboard/summary', { params: { outlet_id: outletId } });
         return res;
-      } catch {
-        return null;
-      }
     },
     select: (res) => {
       const data = extractData(res);
@@ -250,14 +247,8 @@ export function useInventory(params = {}) {
   const scoped = { outlet_id: outletId, ...params };
   return useQuery({
     queryKey: [...KEYS.inventory, scoped],
-    queryFn: async () => {
-      try {
-        const res = await api.get('/inventory/stock', { params: scoped });
-        return res;
-      } catch {
-        return null;
-      }
-    },
+    // Errors surface (isError) instead of masquerading as an empty stock list.
+    queryFn: async () => api.get('/inventory/stock', { params: scoped }),
     select: (res) => {
       const data = extractData(res);
       if (isEmptyResult(data)) return [];
@@ -302,14 +293,7 @@ export function useReports(range = '7d') {
   const { outletId } = useOutlet();
   return useQuery({
     queryKey: [...KEYS.reports(range), outletId],
-    queryFn: async () => {
-      try {
-        const res = await api.get('/reports/summary', { params: { range, outlet_id: outletId } });
-        return res;
-      } catch {
-        return null;
-      }
-    },
+    queryFn: async () => api.get('/reports/summary', { params: { range, outlet_id: outletId } }),
     select: (res) => {
       const data = extractData(res);
       if (isEmptyResult(data)) return { ...EMPTY_REPORTS, range };
@@ -326,14 +310,7 @@ export function usePurchaseOrders() {
   const { outletId } = useOutlet();
   return useQuery({
     queryKey: [...KEYS.purchaseOrders, outletId],
-    queryFn: async () => {
-      try {
-        const res = await api.get('/purchase-orders', { params: { outlet_id: outletId } });
-        return res;
-      } catch {
-        return null;
-      }
-    },
+    queryFn: async () => api.get('/purchase-orders', { params: { outlet_id: outletId } }),
     select: (res) => {
       const data = extractData(res);
       if (isEmptyResult(data)) return [];
@@ -513,18 +490,12 @@ export function useCustomers(params = {}) {
   const scoped = { outlet_id: outletId, ...params };
   return useQuery({
     queryKey: [...KEYS.customers, scoped],
-    queryFn: async () => {
-      try {
-        const res = await api.get('/customers', { params: scoped });
-        return res;
-      } catch {
-        return null;
-      }
-    },
+    // Errors surface (isError); meta.total kept so stats aren't capped silently.
+    queryFn: async () => api.get('/customers', { params: scoped }),
     select: (res) => {
       const data = extractData(res);
-      if (isEmptyResult(data)) return [];
-      return data;
+      const customers = Array.isArray(data) ? data : (data?.customers || []);
+      return { customers, total: res?.data?.meta?.total ?? data?.total ?? customers.length };
     },
     enabled: !!outletId,
     staleTime: 60 * 1000,

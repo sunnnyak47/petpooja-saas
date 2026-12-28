@@ -23,10 +23,12 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { parseTableQr } from '../lib/tableQr';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const SCAN_AREA_SIZE = 240;
 
 export default function QRScanner({ onScan, onClose, visible }) {
+  const insets = useSafeAreaInsets();
   const [permission, requestPermission] = useCameraPermissions();
   const [scanned, setScanned] = useState(false);
   const [flashOn, setFlashOn] = useState(false);
@@ -71,7 +73,7 @@ export default function QRScanner({ onScan, onClose, visible }) {
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <View style={s.container}>
         {/* Header */}
-        <View style={s.header}>
+        <View style={[s.header, { paddingTop: insets.top + 12 }]}>
           <TouchableOpacity onPress={onClose} style={s.closeBtn}>
             <Ionicons name="close" size={24} color="#fff" />
           </TouchableOpacity>
@@ -152,14 +154,13 @@ const s = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 20,
-    paddingTop: Platform.OS === 'ios' ? 56 : 24,
     paddingBottom: 16,
     backgroundColor: 'rgba(0,0,0,0.7)',
     zIndex: 10,
   },
   title: { color: '#fff', fontSize: 18, fontWeight: '700', flex: 1, textAlign: 'center' },
-  closeBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
-  flashBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  closeBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  flashBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
 
   cameraWrap: { flex: 1 },
   overlay: { ...StyleSheet.absoluteFillObject, flexDirection: 'column' },
@@ -174,7 +175,7 @@ const s = StyleSheet.create({
     paddingTop: 24,
   },
   hint: { color: '#fff', fontSize: 14, textAlign: 'center' },
-  rescanBtn: { marginTop: 12, paddingHorizontal: 24, paddingVertical: 10, backgroundColor: '#2563eb', borderRadius: 8 },
+  rescanBtn: { marginTop: 12, paddingHorizontal: 24, paddingVertical: 12, minHeight: 44, justifyContent: 'center', backgroundColor: '#2563eb', borderRadius: 8 },
   rescanText: { color: '#fff', fontWeight: '600', fontSize: 14 },
 
   // Corner markers

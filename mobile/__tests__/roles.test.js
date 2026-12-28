@@ -4,6 +4,7 @@ import {
   canAccessOwner,
   visibleTabNames,
   filterMoreSections,
+  canAccessGuardedRoute,
 } from '../src/lib/roles';
 
 describe('role navigation (single staff login, role from server)', () => {
@@ -12,7 +13,8 @@ describe('role navigation (single staff login, role from server)', () => {
     expect(normalizeRole('chef')).toBe('kitchen');
     expect(normalizeRole('delivery_boy')).toBe('delivery');
     expect(normalizeRole('OWNER')).toBe('owner');
-    expect(normalizeRole(undefined)).toBe('cashier');
+    expect(normalizeRole(undefined)).toBe('unknown'); // least-privilege, not cashier
+    expect(normalizeRole('bogus_role')).toBe('unknown');
   });
 
   test('landing route per role — no mode picker', () => {
@@ -39,6 +41,25 @@ describe('role navigation (single staff login, role from server)', () => {
     expect(visibleTabNames('waiter')).not.toContain('inventory');
     expect(visibleTabNames('cashier')).toContain('dashboard');
     expect(visibleTabNames('delivery_boy')[0]).toBe('delivery-orders');
+  });
+
+  test('unknown role gets no POS surface', () => {
+    expect(landingRouteForRole('bogus')).toBe('/(tabs)/more');
+    expect(visibleTabNames('bogus')).toEqual(['more']);
+    expect(canAccessGuardedRoute('bogus', '/pos')).toBe(false);
+  });
+
+  test('Track A deep-link guard mirrors backend presets', () => {
+    expect(canAccessGuardedRoute('kitchen_staff', '/billing')).toBe(false);
+    expect(canAccessGuardedRoute('kitchen_staff', '/kot')).toBe(true);
+    expect(canAccessGuardedRoute('waiter', '/pos')).toBe(true);
+    expect(canAccessGuardedRoute('waiter', '/billing')).toBe(false); // no payments
+    expect(canAccessGuardedRoute('cashier', '/billing')).toBe(true);
+    expect(canAccessGuardedRoute('cashier', '/invoicing')).toBe(false); // MANAGE_INVENTORY
+    expect(canAccessGuardedRoute('delivery_boy', '/delivery-orders')).toBe(true);
+    expect(canAccessGuardedRoute('delivery_boy', '/pos')).toBe(false);
+    expect(canAccessGuardedRoute('manager', '/invoicing')).toBe(true);
+    expect(canAccessGuardedRoute('cashier', '/dashboard')).toBe(true); // unguarded here
   });
 
   test('more menu hides finance from floor roles', () => {

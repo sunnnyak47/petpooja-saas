@@ -20,9 +20,16 @@ const ROLE_ALIASES = {
   admin: 'super_admin',
 };
 
+export const KNOWN_ROLES = ['super_admin', 'owner', 'manager', 'cashier', 'waiter', 'kitchen', 'delivery'];
+
 export function normalizeRole(role) {
   const r = String(role || '').trim().toLowerCase();
-  return ROLE_ALIASES[r] || r || 'cashier';
+  const normalized = ROLE_ALIASES[r] || r;
+  // Least-privilege default (Batch 7 Track A): an unknown/empty role must NOT
+  // silently become 'cashier' — that granted payment/billing UI to any account
+  // whose role string the client did not recognise. Backend hasRole likewise
+  // 403s invalid roles. Unknown lands on More (logout) only.
+  return KNOWN_ROLES.includes(normalized) ? normalized : 'unknown';
 }
 
 export const ROLE_LABELS = {
@@ -59,8 +66,9 @@ export function landingRouteForRole(role) {
       return '/(tabs)/delivery-orders';
     case 'manager':
     case 'cashier':
-    default:
       return '/(tabs)/dashboard';
+    default:
+      return '/(tabs)/more';
   }
 }
 
@@ -77,8 +85,11 @@ export function visibleTabNames(role) {
     case 'owner':
     case 'manager':
     case 'cashier':
-    default:
+      // Cashier keeps the inventory tab: backend preset grants VIEW_INVENTORY
+      // (tenant-rbac.js) — view-only there, writes need MANAGE_INVENTORY.
       return ['dashboard', 'tables', 'orders', 'menu-items', 'inventory', 'more'];
+    default:
+      return ['more'];
   }
 }
 
@@ -92,7 +103,21 @@ const ALL_STAFF = ['super_admin', 'owner', 'manager', 'cashier', 'waiter', 'kitc
  * accidentally exposed to floor roles. This is navigation shaping only —
  * the backend enforces permissions on every API call.
  */
+const PAYMENT_ROLES = ['super_admin', 'owner', 'manager', 'cashier']; // MANAGE_PAYMENTS preset
+
 export const MORE_ROUTE_ROLES = {
+  // Track A POS routes (Batch 7): previously absent, so they fell through to
+  // the manager-up default in the More menu yet were reachable by deep link
+  // for every role. Mirrors backend presets: waiter CREATE_ORDER/MANAGE_POS
+  // but no payments; kitchen/delivery VIEW_ORDERS only; invoicing writes need
+  // MANAGE_INVENTORY (manager-up).
+  '/(tabs)/pos': FLOOR,
+  '/(tabs)/tables': FLOOR,
+  '/(tabs)/orders': ALL_STAFF,
+  '/(tabs)/kot': [...FLOOR, 'kitchen'],
+  '/(tabs)/billing': PAYMENT_ROLES,
+  '/(tabs)/invoicing': MANAGER_UP,
+  '/(tabs)/delivery-orders': [...FLOOR, 'delivery'],
   '/(owner)/home': MANAGER_UP,
   '/(tabs)/assistant': MANAGER_UP,
   '/(tabs)/reports': MANAGER_UP,
@@ -110,6 +135,17 @@ export const MORE_ROUTE_ROLES = {
   '/(tabs)/auto-86': [...MANAGER_UP, 'kitchen'],
   '/(tabs)/waste-log': [...MANAGER_UP, 'kitchen'],
 };
+
+/** Track A routes guarded against deep links in app/(tabs)/_layout.jsx. */
+export const GUARDED_ROUTES = [
+  '/pos', '/tables', '/orders', '/kot', '/billing', '/invoicing', '/delivery-orders',
+];
+
+/** True if role may open a guarded Track A pathname (e.g. '/billing'). */
+export function canAccessGuardedRoute(role, pathname) {
+  if (!GUARDED_ROUTES.includes(pathname)) return true;
+  return canSeeMoreRoute(role, `/(tabs)${pathname}`);
+}
 
 export function canSeeMoreRoute(role, route) {
   const allowed = MORE_ROUTE_ROLES[route] || MANAGER_UP;

@@ -29,6 +29,11 @@ export function AuthProvider({ children }) {
     await AsyncStorage.removeItem('auth_user').catch(() => {});
     setToken(null);
     setUser(null);
+    // Batch 7: a locked session that logs out (or is force-logged-out on
+    // refresh failure) must not leave isLocked=true over the login screen /
+    // next user's session.
+    setIsLocked(false);
+    lastActivityRef.current = Date.now();
   }, []);
 
   // Let the API layer clear session state when a token refresh fails hard.
@@ -45,8 +50,20 @@ export function AuthProvider({ children }) {
         if (storedToken && storedUser) {
           setToken(storedToken);
           setUser(JSON.parse(storedUser));
+        } else if (storedToken || storedUser) {
+          // Half a session (token without user or vice versa) is unusable —
+          // clear it instead of leaving a stale token attached to requests.
+          await clearTokens();
+          await AsyncStorage.removeItem('auth_user').catch(() => {});
         }
-      } catch (_) {}
+      } catch (_) {
+        // Corrupt auth_user JSON: clear the whole stored session so the app
+        // lands on login cleanly instead of retrying the bad parse forever.
+        await clearTokens().catch(() => {});
+        await AsyncStorage.removeItem('auth_user').catch(() => {});
+        setToken(null);
+        setUser(null);
+      }
       setLoading(false);
     })();
   }, []);
@@ -58,6 +75,7 @@ export function AuthProvider({ children }) {
         const elapsed = Date.now() - lastActivityRef.current;
         if (elapsed > SESSION_TIMEOUT) {
           setIsLocked(true);
+          return; // keep stale timestamp until a real unlock touches activity
         }
       }
       if (state === 'active') {
@@ -70,11 +88,14 @@ export function AuthProvider({ children }) {
   const login = async (email, password) => {
     // Longer timeout: the backend may still be cold-starting (Render free tier).
     const res = await api.post('/auth/login', { login: email, password }, { timeout: 60000 });
-    const { accessToken: t, refreshToken: rt, user: u } = res.data;
+    const { accessToken: t, refreshToken: rt, user: u } = res.data || {};
+    if (!t || !u) throw new Error('Login failed. Please try again.');
     await setTokens({ accessToken: t, refreshToken: rt });
     await AsyncStorage.setItem('auth_user', JSON.stringify(u));
     setToken(t);
     setUser(u);
+    setIsLocked(false);
+    lastActivityRef.current = Date.now();
     return u;
   };
 

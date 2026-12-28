@@ -4,7 +4,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import {
   useFonts,
   Inter_400Regular,
@@ -27,7 +27,7 @@ import { ErrorBoundary } from '../src/components/ErrorBoundary';
 initSentry();
 
 function RootContent() {
-  const { isLocked, user } = useAuth();
+  const { isLocked, user, touchActivity } = useAuth();
   const { isDark, colors, applyBrandColor, loaded: themeLoaded } = useTheme();
 
   useEffect(() => {
@@ -45,6 +45,9 @@ function RootContent() {
   if (!themeLoaded) return <SplashFallback />;
 
   return (
+    // Batch 7: touchActivity was never wired, so the 15-min lock measured
+    // time since last foreground, not inactivity. Any touch resets it.
+    <View style={{ flex: 1 }} onTouchStart={touchActivity}>
     <OutletProvider>
       <SyncProvider>
           <StatusBar style={isDark ? 'light' : 'dark'} backgroundColor={colors.bg} />
@@ -57,9 +60,10 @@ function RootContent() {
             <Stack.Screen name="(owner)" />
             <Stack.Screen name="+not-found" />
           </Stack>
-          {isLocked && <LockScreen />}
+          {isLocked && user && <LockScreen />}
       </SyncProvider>
     </OutletProvider>
+    </View>
   );
 }
 

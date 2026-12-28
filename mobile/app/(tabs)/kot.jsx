@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
   Platform,
   StatusBar,
+  Alert,
 } from 'react-native';
 import Animated, {
   useSharedValue,
@@ -180,7 +181,17 @@ function OrderCard({ order, onStatusChange, onItemPress, isNew, colors, styles }
             >
               <Text style={[styles.itemDot, { color: dot.color }]}>{dot.label}</Text>
               <Text style={styles.itemQty}>{item.quantity}x</Text>
-              <Text style={styles.itemName}>{item.name}</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.itemName}>{item.name}</Text>
+                {/* Batch 7: notes/addons were normalized but never shown —
+                    kitchen missed "no onion" etc. */}
+                {!!item.notes && <Text style={{ fontSize: 11, color: colors.warning, fontWeight: '700' }}>⚠ {item.notes}</Text>}
+                {Array.isArray(item.addons) && item.addons.length > 0 && (
+                  <Text style={{ fontSize: 11, color: colors.textMuted }}>
+                    + {item.addons.map((a) => a.name || a.addon_name || 'addon').join(', ')}
+                  </Text>
+                )}
+              </View>
               <Text style={[styles.itemStatusLabel, { color: dot.color }]}>{item.item_status}</Text>
             </TouchableOpacity>
           );
@@ -295,13 +306,20 @@ export default function KotScreen() {
 
   // Ticket-level bump (Start Cooking → Mark Ready → Serve), via PUT /kots/:id/status.
   const handleStatusChange = useCallback((order, newStatus) => {
-    bump.mutate({ kotId: order.id, status: newStatus, outlet_id: outletId, order_id: order.order_id });
+    if (bump.isPending) return;
+    bump.mutate(
+      { kotId: order.id, status: newStatus, outlet_id: outletId, order_id: order.order_id },
+      { onError: (e) => Alert.alert('Status not updated', e?.message || 'Please retry.') }
+    );
   }, [bump, outletId]);
 
   // Per-item tap → mark that item ready (PUT /kots/:kotId/items/:itemId/ready).
   const handleItemPress = useCallback((order, item) => {
     if (item.item_status === 'done') return;
-    markItemReady.mutate({ kotId: order.id, itemId: item.kot_item_id, outlet_id: outletId });
+    markItemReady.mutate(
+      { kotId: order.id, itemId: item.kot_item_id, outlet_id: outletId },
+      { onError: (e) => Alert.alert('Item not updated', e?.message || 'Please retry.') }
+    );
   }, [markItemReady, outletId]);
 
   const list = orders ?? [];

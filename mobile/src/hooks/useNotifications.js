@@ -9,7 +9,7 @@
  */
 
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { Platform } from 'react-native';
+import { Platform, AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router } from 'expo-router';
 import api from '../lib/api';
@@ -92,9 +92,14 @@ function buildForegroundNotification(notification) {
 export function useNotifications() {
   const [hasPermission, setHasPermission]               = useState(false);
   const [pushToken, setPushToken]                       = useState(null);
+  // Honest registration state — 'registered' ONLY after the backend accepts
+  // the token. Others: 'unsupported' (web/Expo Go/simulator), 'denied',
+  // 'token-failed', 'upload-failed' (have a token, server doesn't).
+  const [registrationState, setRegistrationState]       = useState('unknown');
   const [foregroundNotification, setForegroundNotification] = useState(null);
 
   const notificationListener = useRef(null);
+  const permissionAskedRef = useRef(false);
   const responseListener     = useRef(null);
   const isWeb = Platform.OS === 'web';
 
@@ -106,8 +111,8 @@ export function useNotifications() {
 
   // ── Register device & upload token ─────────────────────────────────────────
   const registerForPushNotifications = useCallback(async () => {
-    if (isWeb || !Notifications || !Device) return;
-    if (!Device.isDevice) return; // simulators can't receive push notifications
+    if (isWeb || !Notifications || !Device) { setRegistrationState('unsupported'); return; }
+    if (!Device.isDevice) { setRegistrationState('unsupported'); return; } // simulators can't receive push
 
     // Android notification channel
     if (Platform.OS === 'android') {
@@ -122,13 +127,18 @@ export function useNotifications() {
     // Request permission
     const { status: existingStatus } = await Notifications.getPermissionsAsync();
     let finalStatus = existingStatus;
-    if (existingStatus !== 'granted') {
+    // Ask at most once per session: registerForPushNotifications also runs
+    // on every foreground (token re-upload), and re-prompting a user who
+    // said no — every time they open the app — is harassment, not consent.
+    if (existingStatus !== 'granted' && !permissionAskedRef.current) {
+      permissionAskedRef.current = true;
       const { status } = await Notifications.requestPermissionsAsync();
       finalStatus = status;
     }
 
     if (finalStatus !== 'granted') {
       setHasPermission(false);
+      setRegistrationState('denied');
       return;
     }
     setHasPermission(true);
@@ -138,15 +148,16 @@ export function useNotifications() {
     try {
       const projectId =
         Constants?.expoConfig?.extra?.eas?.projectId ??
-        Constants?.manifest2?.extra?.eas?.projectId  ??
-        '934fae42-3d3a-4767-8bc1-a13992144aec'; // fallback hardcode from app.json
+        Constants?.manifest2?.extra?.eas?.projectId;
+      if (!projectId) { setRegistrationState('token-failed'); return; }
 
       const result = await Notifications.getExpoPushTokenAsync({ projectId });
       token = result.data;
     } catch (_) {
+      setRegistrationState('token-failed');
       return;
     }
-    if (!token) return;
+    if (!token) { setRegistrationState('token-failed'); return; }
 
     await AsyncStorage.setItem(PUSH_TOKEN_KEY, token);
     setPushToken(token);
@@ -160,7 +171,13 @@ export function useNotifications() {
         platform:  Platform.OS,
         outlet_id: outletIdRef.current || null,
       });
-    } catch (_) {}
+      setRegistrationState('registered');
+    } catch (_) {
+      // Token exists on-device but the server never got it: push will NOT
+      // arrive. Say so (state) instead of implying registration worked;
+      // the foreground/outlet-change re-upload below retries.
+      setRegistrationState('upload-failed');
+    }
   }, [isWeb]);
 
   // ── Foreground notification received ────────────────────────────────────────
@@ -190,6 +207,19 @@ export function useNotifications() {
 
     registerForPushNotifications();
 
+    // Cold start from a tapped notification: the response listener below
+    // only fires while running, so route the launch tap explicitly.
+    Notifications.getLastNotificationResponseAsync?.()
+      .then((response) => { if (response) handleNotificationResponse(response); })
+      .catch(() => {});
+
+    // The backend token registry is in-memory (a server restart clears it,
+    // one device per user). Re-register on foreground so a long-lived app
+    // session doesn't silently stop receiving push after a deploy.
+    const appStateSub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') registerForPushNotifications();
+    });
+
     notificationListener.current =
       Notifications.addNotificationReceivedListener(handleForegroundNotification);
 
@@ -197,6 +227,7 @@ export function useNotifications() {
       Notifications.addNotificationResponseReceivedListener(handleNotificationResponse);
 
     return () => {
+      try { appStateSub.remove(); } catch (_) {}
       try {
         if (notificationListener.current)
           Notifications.removeNotificationSubscription(notificationListener.current);
@@ -215,8 +246,9 @@ export function useNotifications() {
       device:    Platform.OS,
       platform:  Platform.OS,
       outlet_id: outletId,
-    }).catch(() => {});
+    }).then(() => setRegistrationState('registered'))
+      .catch(() => setRegistrationState('upload-failed'));
   }, [isWeb, pushToken, outletId]);
 
-  return { hasPermission, pushToken, foregroundNotification, dismissNotification };
+  return { hasPermission, pushToken, registrationState, foregroundNotification, dismissNotification };
 }
