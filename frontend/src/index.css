@@ -273,3 +273,11 @@ body.is-electron {
 /* Make the entire top bar draggable in Electron */
 body.is-electron .electron-drag { -webkit-app-region: drag; }
 body.is-electron .electron-no-drag { -webkit-app-region: no-drag; }
+
+/* ── Accessibility: visible keyboard focus everywhere (Batch 3 P2) ──
+   Many POS controls are icon-only/custom-styled and previously removed the
+   outline; keyboard operators must always see where focus is. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

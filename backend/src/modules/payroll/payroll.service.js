@@ -3,6 +3,10 @@
 const { getDbClient } = require('../../config/database');
 const logger = require('../../config/logger');
 const posting = require('../accounting/accounting.posting.service');
+const india = require('./india-payroll.service');
+
+const PAYROLL_COUNTRY_KEY = 'payroll_country';
+const INDIA_CONFIG_KEY = 'india_payroll_config';
 
 /**
  * Round to 2 decimal places.
@@ -78,6 +82,13 @@ async function ensurePayrollAccounts(outletId) {
     { code: '810', name: 'PAYG Withholding Payable', type: 'LIABILITY' },
     { code: '811', name: 'Superannuation Payable', type: 'LIABILITY' },
     { code: '730', name: 'Superannuation Expense', type: 'EXPENSE' },
+    // India payroll (Batch 3B)
+    { code: '812', name: 'PF Payable', type: 'LIABILITY' },
+    { code: '813', name: 'ESI Payable', type: 'LIABILITY' },
+    { code: '814', name: 'Professional Tax Payable', type: 'LIABILITY' },
+    { code: '815', name: 'TDS Payable', type: 'LIABILITY' },
+    { code: '731', name: 'Employer PF/ESI Expense', type: 'EXPENSE' },
+    { code: '816', name: 'Other Payroll Deductions Payable', type: 'LIABILITY' },
   ];
 
   const results = [];
@@ -98,16 +109,90 @@ async function ensurePayrollAccounts(outletId) {
 }
 
 /**
+ * Loads outlet payroll settings: resolved country + India config.
+ * Setting `payroll_country` overrides outlet.country; India config lives
+ * in outlet_settings `india_payroll_config` (JSON). Calculation aid only
+ * — see india-payroll.service DISCLAIMER.
+ */
+async function getPayrollConfig(outletId) {
+  const prisma = getDbClient();
+  const outlet = prisma.outlet?.findFirst
+    ? await prisma.outlet.findFirst({ where: { id: outletId, is_deleted: false } })
+    : null;
+  let countrySetting = null;
+  let indiaConfig = {};
+  if (prisma.outletSetting?.findMany) {
+    const rows = await prisma.outletSetting.findMany({
+      where: {
+        outlet_id: outletId, is_deleted: false,
+        setting_key: { in: [PAYROLL_COUNTRY_KEY, INDIA_CONFIG_KEY] },
+      },
+    });
+    for (const row of rows || []) {
+      if (row.setting_key === PAYROLL_COUNTRY_KEY) countrySetting = row.setting_value;
+      if (row.setting_key === INDIA_CONFIG_KEY) {
+        try { indiaConfig = JSON.parse(row.setting_value) || {}; } catch { indiaConfig = {}; }
+      }
+    }
+  }
+  // Default PT state from the outlet's state name when not configured.
+  const stateCodeByName = {
+    maharashtra: 'MH', karnataka: 'KA', 'west bengal': 'WB', punjab: 'PB',
+  };
+  const outletPtState = stateCodeByName[String(outlet?.state || '').trim().toLowerCase()];
+  return {
+    country: india.resolvePayrollCountry(outlet, countrySetting),
+    outlet_country: outlet?.country || null,
+    india_config: india.resolveIndiaConfig(
+      outletPtState ? { pt_state: outletPtState } : null,
+      indiaConfig
+    ),
+    disclaimer: india.DISCLAIMER,
+  };
+}
+
+/** Persists payroll country + India config to outlet_settings. */
+async function savePayrollConfig(outletId, { country, india_config } = {}) {
+  const prisma = getDbClient();
+  const upsert = async (key, value, dataType) => {
+    await prisma.outletSetting.upsert({
+      where: { outlet_id_setting_key: { outlet_id: outletId, setting_key: key } },
+      update: { setting_value: value, data_type: dataType, is_deleted: false },
+      create: {
+        outlet_id: outletId, setting_key: key, setting_value: value, data_type: dataType,
+      },
+    });
+  };
+  if (country) {
+    const normalised = india.resolvePayrollCountry(null, country);
+    await upsert(PAYROLL_COUNTRY_KEY, normalised, 'string');
+  }
+  if (india_config && typeof india_config === 'object') {
+    const current = await getPayrollConfig(outletId);
+    const merged = india.resolveIndiaConfig(current.india_config, india_config);
+    await upsert(INDIA_CONFIG_KEY, JSON.stringify(merged), 'json');
+  }
+  return getPayrollConfig(outletId);
+}
+
+/**
  * Create a draft pay run with payslips.
+ *
+ * Country: explicit `country` ('IN'|'AU') wins; otherwise resolved from
+ * outlet settings/country (legacy AU default). AU lines keep the exact
+ * pre-Batch-3B behaviour. IN lines run PF/ESI/PT/TDS (india-payroll
+ * service) and persist the full breakdown + config snapshot.
  *
  * @param {string} outletId
  * @param {object} params
  * @param {Date|string} params.period_start
  * @param {Date|string} params.period_end
  * @param {Date|string} params.pay_date
- * @param {number} [params.periodsPerYear]
- * @param {number} [params.superRate]
- * @param {Array<{staff_id:string, staff_name:string, gross:number, hours:number}>} params.lines
+ * @param {string} [params.country] 'IN' | 'AU'
+ * @param {object} [params.india_config] per-run config overrides (IN)
+ * @param {number} [params.periodsPerYear] (AU)
+ * @param {number} [params.superRate] (AU)
+ * @param {Array<object>} params.lines
  * @param {string} params.created_by
  */
 async function createPayRun(
@@ -116,6 +201,8 @@ async function createPayRun(
     period_start,
     period_end,
     pay_date,
+    country,
+    india_config,
     periodsPerYear = 52,
     superRate = SUPER_GUARANTEE_RATE,
     lines = [],
@@ -126,6 +213,67 @@ async function createPayRun(
 
   if (!Array.isArray(lines) || lines.length === 0) {
     throw new Error('createPayRun: at least one employee line is required');
+  }
+
+  const resolved = await getPayrollConfig(outletId);
+  const payCountry = country
+    ? india.resolvePayrollCountry(null, country)
+    : resolved.country;
+
+  if (payCountry === 'IN') {
+    const config = india.resolveIndiaConfig(resolved.india_config, india_config);
+    const month = period_start ? new Date(period_start).getUTCMonth() + 1 : null;
+    const slips = lines.map((ln) => ({
+      line: ln,
+      calc: india.calcIndiaPayslip(ln, config, { month }),
+    }));
+    const totals = india.summariseIndiaPayslips(slips.map((s) => s.calc));
+
+    const payRun = await prisma.payRun.create({
+      data: {
+        outlet_id: outletId,
+        period_start: period_start ? new Date(period_start) : null,
+        period_end: period_end ? new Date(period_end) : null,
+        pay_date: pay_date ? new Date(pay_date) : null,
+        status: 'draft',
+        country: 'IN',
+        config_snapshot: config,
+        gross_total: totals.gross_total,
+        // Legacy columns: paye_total carries TDS, super_total employer PF+ESI
+        // so existing list/report queries keep footing; full split below.
+        paye_total: totals.tds_total,
+        super_total: round2(totals.pf_employer_total + totals.esi_employer_total),
+        net_total: totals.net_total,
+        pf_employee_total: totals.pf_employee_total,
+        pf_employer_total: totals.pf_employer_total,
+        esi_employee_total: totals.esi_employee_total,
+        esi_employer_total: totals.esi_employer_total,
+        professional_tax_total: totals.professional_tax_total,
+        tds_total: totals.tds_total,
+        deductions_total: totals.deductions_total,
+        employer_cost_total: totals.employer_cost_total,
+        created_by,
+        payslips: {
+          create: slips.map(({ line: ln, calc }) => ({
+            outlet_id: outletId,
+            staff_id: ln.staff_id || null,
+            staff_name: ln.staff_name || null,
+            country: 'IN',
+            gross: calc.gross,
+            paye: calc.tds,
+            super_amt: round2(calc.pf_employer + calc.esi_employer),
+            net: calc.net,
+            hours: ln.hours != null ? Number(ln.hours) : 0,
+            breakdown: calc,
+          })),
+        },
+      },
+      include: { payslips: true },
+    });
+    logger.info(
+      `payroll: created draft IN pay run ${payRun.id} for outlet ${outletId} (${slips.length} payslips, net ${totals.net_total})`
+    );
+    return { ...payRun, disclaimer: india.DISCLAIMER };
   }
 
   // The request schema still defaults superRate to the prior-year 0.115; the UI
@@ -170,6 +318,7 @@ async function createPayRun(
       period_end: period_end ? new Date(period_end) : null,
       pay_date: pay_date ? new Date(pay_date) : null,
       status: 'draft',
+      country: 'AU',
       gross_total: grossTotal,
       paye_total: payeTotal,
       super_total: superTotal,
@@ -180,6 +329,7 @@ async function createPayRun(
           outlet_id: p.outlet_id,
           staff_id: p.staff_id,
           staff_name: p.staff_name,
+          country: 'AU',
           gross: p.gross,
           paye: p.paye,
           super_amt: p.super_amt,
@@ -196,6 +346,64 @@ async function createPayRun(
   );
 
   return payRun;
+}
+
+/**
+ * India monthly run from attendance: staff profiles with monthly_salary +
+ * distinct attendance days in the month -> draft IN pay run. Staff with
+ * no salary on profile are reported in `skipped`, never silently paid 0.
+ * Calculation aid only — CA review required (see disclaimer).
+ */
+async function createIndiaMonthlyRun(outletId, { month, year, pay_date, india_config, created_by } = {}) {
+  const prisma = getDbClient();
+  const m = Number(month);
+  const y = Number(year);
+  if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(y)) {
+    throw new Error('createIndiaMonthlyRun: month (1-12) and year are required');
+  }
+  const periodStart = new Date(Date.UTC(y, m - 1, 1));
+  const periodEnd = new Date(Date.UTC(y, m, 0));
+  const resolved = await getPayrollConfig(outletId);
+  const config = india.resolveIndiaConfig(resolved.india_config, india_config);
+
+  const profiles = await prisma.staffProfile.findMany({
+    where: { outlet_id: outletId, is_deleted: false },
+    include: { user: { select: { full_name: true } } },
+  });
+  const logs = await prisma.attendanceLog.findMany({
+    where: {
+      outlet_id: outletId, is_deleted: false,
+      clock_in: { gte: periodStart, lt: new Date(Date.UTC(y, m, 1)) },
+    },
+    select: { user_id: true, clock_in: true },
+  });
+  const { lines, skipped } = india.buildMonthlyLines(profiles, logs, config);
+  if (!lines.length) {
+    throw new Error('No staff with monthly_salary on profile for this outlet — nothing to run');
+  }
+  const payRun = await createPayRun(outletId, {
+    period_start: periodStart,
+    period_end: periodEnd,
+    pay_date: pay_date || periodEnd,
+    country: 'IN',
+    india_config: config,
+    lines,
+    created_by,
+  });
+  return { ...payRun, skipped };
+}
+
+/** One payslip + its pay run + outlet, outlet-scoped (for PDF download). */
+async function getPayslip(outletId, payRunId, payslipId) {
+  const prisma = getDbClient();
+  const payRun = await getPayRun(outletId, payRunId);
+  if (!payRun) return null;
+  const payslip = (payRun.payslips || []).find((p) => p.id === payslipId);
+  if (!payslip) return null;
+  const outlet = prisma.outlet?.findFirst
+    ? await prisma.outlet.findFirst({ where: { id: outletId, is_deleted: false } })
+    : null;
+  return { outlet, payRun, payslip };
 }
 
 /**
@@ -250,6 +458,51 @@ async function finalisePayRun(outletId, id, createdBy) {
   }
 
   await ensurePayrollAccounts(outletId);
+
+  if (payRun.country === 'IN') {
+    // Journal: Dr Wages gross + Dr Employer PF/ESI expense;
+    // Cr PF/ESI/PT/TDS payables (employee+employer where applicable),
+    // Cr other deductions via wages payable net, Cr Bank net pay.
+    // Balanced because net = gross - all employee deductions.
+    const gross = round2(Number(payRun.gross_total) || 0);
+    const pfPayable = round2((Number(payRun.pf_employee_total) || 0) + (Number(payRun.pf_employer_total) || 0));
+    const esiPayable = round2((Number(payRun.esi_employee_total) || 0) + (Number(payRun.esi_employer_total) || 0));
+    const employerExpense = round2((Number(payRun.pf_employer_total) || 0) + (Number(payRun.esi_employer_total) || 0));
+    const pt = round2(Number(payRun.professional_tax_total) || 0);
+    const tds = round2(Number(payRun.tds_total) || 0);
+    const net = round2(Number(payRun.net_total) || 0);
+    const otherDeductions = round2(
+      gross - net
+      - (Number(payRun.pf_employee_total) || 0)
+      - (Number(payRun.esi_employee_total) || 0) - pt - tds
+    );
+    const inLines = [
+      { account_code: '400', debit: gross, credit: 0, description: 'Wages' },
+      { account_code: '731', debit: employerExpense, credit: 0, description: 'Employer PF/ESI expense' },
+      { account_code: '812', debit: 0, credit: pfPayable, description: 'PF payable (employee + employer)' },
+      { account_code: '813', debit: 0, credit: esiPayable, description: 'ESI payable (employee + employer)' },
+      { account_code: '814', debit: 0, credit: pt, description: 'Professional tax payable' },
+      { account_code: '815', debit: 0, credit: tds, description: 'TDS payable' },
+      { account_code: '816', debit: 0, credit: Math.max(otherDeductions, 0), description: 'Other payroll deductions payable' },
+      { account_code: '091', debit: 0, credit: net, description: 'Net wages paid' },
+    ].filter((l) => l.debit > 0 || l.credit > 0);
+    await posting.postJournal(outletId, {
+      entry_date: payRun.pay_date,
+      source: 'payroll',
+      source_id: id,
+      reference: 'Pay run (India)',
+      memo: `India payroll for period ${payRun.period_start || ''} - ${payRun.period_end || ''}. ${india.DISCLAIMER}`,
+      created_by: createdBy,
+      lines: inLines,
+    });
+    const updatedIn = await prisma.payRun.update({
+      where: { id },
+      data: { status: 'finalised' },
+      include: { payslips: true },
+    });
+    logger.info(`payroll: finalised IN pay run ${id} for outlet ${outletId} and posted journal`);
+    return updatedIn;
+  }
 
   const grossTotal = Number(payRun.gross_total) || 0;
   const payeTotal = Number(payRun.paye_total) || 0;
@@ -329,9 +582,13 @@ module.exports = {
   calcPAYE,
   calcPayslip,
   ensurePayrollAccounts,
+  getPayrollConfig,
+  savePayrollConfig,
   createPayRun,
+  createIndiaMonthlyRun,
   listPayRuns,
   getPayRun,
+  getPayslip,
   finalisePayRun,
   buildSTPExport,
 };

@@ -9,6 +9,8 @@
 
 const { getDbClient } = require('../../config/database');
 const { BadRequestError, ForbiddenError } = require('../../utils/errors');
+const guestInvoices = require('./guest-invoice.service');
+const { sendSuccess, sendCreated } = require('../../utils/response');
 const { getInvoiceModel, renderInvoicePdf } = require('./gst-invoice.service');
 const { fetchExportData, buildWorkbook } = require('./excel-export.service');
 const { fetchGstr1Export, gstr1ToCsv } = require('./gstr1-export.service');
@@ -142,9 +144,66 @@ async function downloadGstr1Export(req, res, next) {
   }
 }
 
+/**
+ * POST /api/gst/orders/:orderId/split-invoices — issue one GST invoice per
+ * guest from a split spec {mode, count|amounts|groups, guests?, split_key?}.
+ * Idempotent for the same split; a different split after issuance is 409.
+ */
+async function createSplitInvoices(req, res, next) {
+  try {
+    const result = await guestInvoices.issueGuestInvoices(
+      getDbClient(), req.params.orderId, req.body || {}, req.user
+    );
+    const payload = {
+      invoices: result.invoices,
+      reconciliation: result.reconciliation,
+      already_issued: result.already_issued,
+    };
+    if (result.already_issued) {
+      return sendSuccess(res, payload, 'Guest invoices already issued for this split');
+    }
+    return sendCreated(res, payload, 'Guest split invoices issued');
+  } catch (error) {
+    return next(error);
+  }
+}
+
+/** GET /api/gst/orders/:orderId/split-invoices — issued guest invoice set. */
+async function listSplitInvoices(req, res, next) {
+  try {
+    const { invoices } = await guestInvoices.listGuestInvoices(
+      getDbClient(), req.params.orderId, req.user
+    );
+    return sendSuccess(res, { invoices }, 'Guest split invoices retrieved');
+  } catch (error) {
+    return next(error);
+  }
+}
+
+/** GET /api/gst/orders/:orderId/split-invoices/:guestIndex/invoice.pdf */
+async function downloadGuestInvoicePdf(req, res, next) {
+  try {
+    const model = await guestInvoices.getGuestInvoiceModel(
+      getDbClient(), req.params.orderId, req.params.guestIndex, req.user
+    );
+    const pdf = await renderInvoicePdf(model);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="invoice-${safeFilenamePart(model.invoice.number)}.pdf"`
+    );
+    return res.send(pdf);
+  } catch (error) {
+    return next(error);
+  }
+}
+
 module.exports = {
   resolveOutletId,
   downloadInvoicePdf,
   downloadExcelExport,
   downloadGstr1Export,
+  createSplitInvoices,
+  listSplitInvoices,
+  downloadGuestInvoicePdf,
 };

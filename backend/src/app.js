@@ -153,7 +153,7 @@ app.get('/health', async (req, res) => {
       database: dbStatus,
       timestamp: new Date().toISOString(),
     },
-    message: dbStatus === 'healthy' ? 'MS-RM API running' : 'Database connection issues',
+    message: dbStatus === 'healthy' ? 'MSRM API running' : 'Database connection issues',
   });
 });
 
@@ -291,7 +291,7 @@ app.get('/api', (req, res) => {
         audit_logs: '/api/audit-logs',
       },
     },
-    message: 'MS-RM Restaurant Management API — Welcome',
+    message: 'MSRM Restaurant Management API — Welcome',
   });
 });
 
@@ -331,6 +331,7 @@ require('./modules/assistant/assistant.insights.cron');
 require('./modules/assistant/assistant.digest.cron');
 require('./modules/assistant/assistant.push.cron');
 require('./modules/assistant/assistant.schedule.cron');
+require('./modules/orders/refund-reconcile.cron');
 // Expense routes — /api/expenses
 app.use('/api', require('./modules/expenses/expense.routes'));
 app.use('/api/customers', customerRoutes);
@@ -577,6 +578,11 @@ async function startApp() {
                   ADD COLUMN IF NOT EXISTS waiter_id UUID,
                   ADD COLUMN IF NOT EXISTS merged_into_table_id UUID,
                   ADD COLUMN IF NOT EXISTS merged_table_ids JSONB NOT NULL DEFAULT '[]'`],
+      // Batch 3A: variant/addon recipes (additive; menu_item_id becomes
+      // nullable so a recipe can hang off a variant or addon instead)
+      ['recipes', `ADD COLUMN IF NOT EXISTS variant_id UUID,
+                   ADD COLUMN IF NOT EXISTS addon_id UUID`],
+      ['recipes', `ALTER COLUMN menu_item_id DROP NOT NULL`],
     ];
     for (const [tbl, sql] of driftFixes) {
       try {
@@ -625,6 +631,8 @@ async function startApp() {
       ['payments idempotency', `CREATE UNIQUE INDEX IF NOT EXISTS payments_outlet_id_idempotency_key_key ON payments(outlet_id, idempotency_key)`],
       ['refunds idempotency', `CREATE UNIQUE INDEX IF NOT EXISTS refunds_outlet_id_idempotency_key_key ON refunds(outlet_id, idempotency_key)`],
       ['discount usage per order', `CREATE UNIQUE INDEX IF NOT EXISTS discount_usages_discount_id_order_id_key ON discount_usages(discount_id, order_id)`],
+      ['recipe variant', `CREATE UNIQUE INDEX IF NOT EXISTS recipes_variant_id_key ON recipes(variant_id)`],
+      ['recipe addon', `CREATE UNIQUE INDEX IF NOT EXISTS recipes_addon_id_key ON recipes(addon_id)`],
     ]) {
       try {
         await prisma.$executeRawUnsafe(sql);
@@ -1244,6 +1252,63 @@ async function startApp() {
       logger.info('GST export buyer/HSN columns ensured.');
     } catch (e) {
       logger.warn('GST export columns skipped:', { error: e.message.slice(0, 120) });
+    }
+
+    // ── Batch 3B: India payroll columns + per-guest split invoices ────────
+    // Additive only; matches prisma/schema.prisma. Prisma client is
+    // regenerated at build, so columns/table must exist before the new
+    // client serves payroll/guest-invoice queries.
+    try {
+      for (const [tbl, col] of [
+        ['pay_runs', "country VARCHAR(2) NOT NULL DEFAULT 'AU'"],
+        ['pay_runs', 'config_snapshot JSONB'],
+        ['pay_runs', 'pf_employee_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['pay_runs', 'pf_employer_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['pay_runs', 'esi_employee_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['pay_runs', 'esi_employer_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['pay_runs', 'professional_tax_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['pay_runs', 'tds_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['pay_runs', 'deductions_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['pay_runs', 'employer_cost_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['payslips', "country VARCHAR(2) NOT NULL DEFAULT 'AU'"],
+        ['payslips', 'breakdown JSONB'],
+      ]) {
+        await prisma.$executeRawUnsafe(`ALTER TABLE ${tbl} ADD COLUMN IF NOT EXISTS ${col}`);
+      }
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS guest_invoices (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          outlet_id UUID NOT NULL, order_id UUID NOT NULL,
+          guest_index INTEGER NOT NULL, guest_label VARCHAR(100),
+          buyer_name VARCHAR(150), buyer_gstin VARCHAR(20),
+          buyer_phone VARCHAR(15), buyer_state VARCHAR(100),
+          invoice_number VARCHAR(60) NOT NULL, mode VARCHAR(20) NOT NULL,
+          split_key VARCHAR(100) NOT NULL,
+          subtotal DECIMAL(12,2) NOT NULL DEFAULT 0,
+          discount_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+          taxable_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+          cgst DECIMAL(12,2) NOT NULL DEFAULT 0,
+          sgst DECIMAL(12,2) NOT NULL DEFAULT 0,
+          igst DECIMAL(12,2) NOT NULL DEFAULT 0,
+          total_tax DECIMAL(12,2) NOT NULL DEFAULT 0,
+          round_off DECIMAL(12,2) NOT NULL DEFAULT 0,
+          grand_total DECIMAL(12,2) NOT NULL DEFAULT 0,
+          items JSONB, created_by UUID,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          is_deleted BOOLEAN NOT NULL DEFAULT false,
+          CONSTRAINT guest_invoices_outlet_invoice_key UNIQUE (outlet_id, invoice_number),
+          CONSTRAINT guest_invoices_order_guest_key UNIQUE (order_id, guest_index)
+        )`);
+      await prisma.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS idx_guest_invoices_order ON guest_invoices(order_id)'
+      );
+      await prisma.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS idx_guest_invoices_outlet ON guest_invoices(outlet_id, created_at)'
+      );
+      logger.info('Batch 3B India payroll + guest_invoices ensured.');
+    } catch (e) {
+      logger.warn('Batch 3B payroll/guest-invoice ensures skipped:', { error: e.message });
     }
     // ─────────────────────────────────────────────────────────────────────
   } catch (err) {

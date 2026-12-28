@@ -53,7 +53,7 @@ async function notifyWhatsApp(outletId, alert) {
 
     const emoji = { critical: '🚨', high: '⚠️', medium: '🔶', low: '🔵' }[alert.severity] || '⚠️';
     const msg = [
-      `${emoji} *MS-RM FRAUD ALERT* ${emoji}`,
+      `${emoji} *MSRM FRAUD ALERT* ${emoji}`,
       `*${alert.title}*`,
       ``,
       alert.description,
@@ -62,7 +62,7 @@ async function notifyWhatsApp(outletId, alert) {
       `*Severity:* ${alert.severity.toUpperCase()}`,
       `*Time:* ${new Date().toLocaleString('en-IN', { timeZone: getTimezone(alert.region || 'IN') })}`,
       ``,
-      `_Review in your MS-RM dashboard → Staff → Fraud Alerts_`,
+      `_Review in your MSRM dashboard → Staff → Fraud Alerts_`,
     ].join('\n');
 
     // WhatsApp Cloud API (Meta) — uses env vars

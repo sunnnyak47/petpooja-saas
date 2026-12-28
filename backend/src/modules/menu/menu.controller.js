@@ -99,7 +99,7 @@ async function deleteMenuItem(req, res, next) {
 async function createVariant(req, res, next) {
   try {
     // Pass caller's outlet_id so the service can scope the write to the parent item's outlet (IDOR guard).
-    const variant = await menuService.createVariant(req.params.id, req.user.outlet_id, req.body);
+    const variant = await menuService.createVariant(req.params.id, req.user, req.body);
     sendCreated(res, variant, 'Variant created');
   } catch (error) { next(error); }
 }
@@ -108,7 +108,7 @@ async function createVariant(req, res, next) {
 async function updateVariant(req, res, next) {
   try {
     // Pass caller's outlet_id so the service can scope the write to the parent item's outlet (IDOR guard).
-    const variant = await menuService.updateVariant(req.params.id, req.user.outlet_id, req.body);
+    const variant = await menuService.updateVariant(req.params.id, req.user, req.body);
     sendSuccess(res, variant, 'Variant updated');
   } catch (error) { next(error); }
 }
@@ -117,7 +117,7 @@ async function updateVariant(req, res, next) {
 async function deleteVariant(req, res, next) {
   try {
     // Pass caller's outlet_id so the service can scope the write to the parent item's outlet (IDOR guard).
-    await menuService.deleteVariant(req.params.id, req.user.outlet_id);
+    await menuService.deleteVariant(req.params.id, req.user);
     sendSuccess(res, null, 'Variant deleted');
   } catch (error) { next(error); }
 }
@@ -142,7 +142,7 @@ async function listAddonGroups(req, res, next) {
 /** POST /api/menu/addons */
 async function createAddon(req, res, next) {
   try {
-    const addon = await menuService.createAddon(req.body);
+    const addon = await menuService.createAddon(req.body, req.user);
     sendCreated(res, addon, 'Addon created');
   } catch (error) { next(error); }
 }
@@ -151,7 +151,7 @@ async function createAddon(req, res, next) {
 async function updateAddon(req, res, next) {
   try {
     // Pass caller's outlet_id so the service can scope the write to the parent item's outlet (IDOR guard).
-    const addon = await menuService.updateAddon(req.params.id, req.user.outlet_id, req.body);
+    const addon = await menuService.updateAddon(req.params.id, req.user, req.body);
     sendSuccess(res, addon, 'Addon updated');
   } catch (error) { next(error); }
 }
@@ -160,7 +160,7 @@ async function updateAddon(req, res, next) {
 async function deleteAddon(req, res, next) {
   try {
     // Pass caller's outlet_id so the service can scope the write to the parent item's outlet (IDOR guard).
-    await menuService.deleteAddon(req.params.id, req.user.outlet_id);
+    await menuService.deleteAddon(req.params.id, req.user);
     sendSuccess(res, null, 'Addon deleted');
   } catch (error) { next(error); }
 }
@@ -187,7 +187,7 @@ async function bulkAvailability(req, res, next) {
 async function setOutletOverride(req, res, next) {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
-    const override = await menuService.setOutletOverride(outletId, req.params.itemId, req.body);
+    const override = await menuService.setOutletOverride(outletId, req.params.itemId, req.body, req.user);
     sendSuccess(res, override, 'Outlet override set');
   } catch (error) { next(error); }
 }
@@ -195,7 +195,7 @@ async function setOutletOverride(req, res, next) {
 /** POST /api/menu/items/:id/schedules */
 async function createSchedule(req, res, next) {
   try {
-    const schedule = await menuService.createSchedule(req.params.id, req.body);
+    const schedule = await menuService.createSchedule(req.params.id, req.body, req.user);
     sendCreated(res, schedule, 'Menu schedule added');
   } catch (error) { next(error); }
 }
@@ -204,7 +204,7 @@ async function createSchedule(req, res, next) {
 async function deleteSchedule(req, res, next) {
   try {
     // Pass caller's outlet_id so the service can scope the write to the parent item's outlet (IDOR guard).
-    await menuService.deleteSchedule(req.params.id, req.user.outlet_id);
+    await menuService.deleteSchedule(req.params.id, req.user);
     sendSuccess(res, null, 'Menu schedule removed');
   } catch (error) { next(error); }
 }
@@ -213,7 +213,7 @@ async function deleteSchedule(req, res, next) {
 async function createCombo(req, res, next) {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
-    const combo = await menuService.createCombo({ ...req.body, outlet_id: outletId });
+    const combo = await menuService.createCombo({ ...req.body, outlet_id: outletId }, req.user);
     sendCreated(res, combo, 'Combo created successfully');
   } catch (error) { next(error); }
 }

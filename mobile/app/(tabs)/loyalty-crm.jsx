@@ -66,7 +66,7 @@ const TABS = [
 ];
 
 const DEFAULT_BDAY_MSG =
-  'Happy Birthday {name}! 🎂 Enjoy 10% off your next visit with code BDAY10. From Team MS-RM!';
+  'Happy Birthday {name}! 🎂 Enjoy 10% off your next visit with code BDAY10. From Team MSRM!';
 
 const SEGMENT_TONE = {
   vip: 'accent',

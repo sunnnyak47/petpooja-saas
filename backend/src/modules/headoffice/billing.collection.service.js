@@ -69,7 +69,7 @@ async function createPaymentLink(invoiceId) {
         amount: amountMinor,
         currency: invoice.currency || 'INR',
         accept_partial: false,
-        description: `MS-RM SaaS invoice ${invoice.invoice_number} (${invoice.billing_period})`,
+        description: `MSRM SaaS invoice ${invoice.invoice_number} (${invoice.billing_period})`,
         customer: {
           name: invoice.head_office?.name || 'Customer',
           email: invoice.head_office?.contact_email || undefined,

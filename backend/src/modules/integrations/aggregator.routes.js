@@ -239,7 +239,7 @@ router.get('/orders/stats', authenticate, enforceOutletScope, async (req, res, n
 /** POST /api/aggregators/orders/:id/accept */
 router.post('/orders/:id/accept', authenticate, enforceOutletScope, hasPermission('MANAGE_ORDERS'), validate(acceptAggOrderSchema), async (req, res, next) => {
   try {
-    const order = await agg.acceptOnlineOrder(req.params.id, req.body.prep_time);
+    const order = await agg.acceptOnlineOrder(req.params.id, req.body.prep_time, req.user);
     sendSuccess(res, order, 'Order accepted');
   } catch (e) { next(e); }
 });
@@ -247,7 +247,7 @@ router.post('/orders/:id/accept', authenticate, enforceOutletScope, hasPermissio
 /** POST /api/aggregators/orders/:id/reject */
 router.post('/orders/:id/reject', authenticate, enforceOutletScope, hasPermission('MANAGE_ORDERS'), validate(rejectAggOrderSchema), async (req, res, next) => {
   try {
-    const order = await agg.rejectOnlineOrder(req.params.id, req.body.reason || 'Rejected by restaurant');
+    const order = await agg.rejectOnlineOrder(req.params.id, req.body.reason || 'Rejected by restaurant', req.user);
     sendSuccess(res, order, 'Order rejected');
   } catch (e) { next(e); }
 });
@@ -255,7 +255,7 @@ router.post('/orders/:id/reject', authenticate, enforceOutletScope, hasPermissio
 /** POST /api/aggregators/orders/:id/ready */
 router.post('/orders/:id/ready', authenticate, enforceOutletScope, hasPermission('MANAGE_ORDERS'), async (req, res, next) => {
   try {
-    const order = await agg.markOrderReady(req.params.id);
+    const order = await agg.markOrderReady(req.params.id, req.user);
     sendSuccess(res, order, 'Order marked ready');
   } catch (e) { next(e); }
 });

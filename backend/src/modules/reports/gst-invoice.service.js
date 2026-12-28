@@ -20,6 +20,7 @@ const {
   resolveSupplyType, splitTax, amountInWordsIndian, formatIndianNumber,
 } = require('./gst-common');
 const { ForbiddenError, NotFoundError } = require('../../utils/errors');
+const { assertOwned } = require('../../utils/tenant-scope');
 
 /** DD-MMM-YYYY in the outlet timezone (invoice date). */
 function formatInvoiceDate(date, tz) {
@@ -239,23 +240,10 @@ function buildInvoiceModel(order, outlet, customer) {
  * @param {object} order - order with outlet_id and outlet.head_office_id
  * @throws {ForbiddenError}
  */
-function assertOrderAccess(user, order) {
+async function assertOrderAccess(user, order) {
   if (!user) throw new ForbiddenError('Authentication required');
-  if (user.role === 'super_admin') return;
-  const orderHeadOfficeId = order.outlet?.head_office_id || null;
-  if (user.role !== 'owner' && user.outlet_id && order.outlet_id !== user.outlet_id) {
-    throw new ForbiddenError('Access denied: that order belongs to another outlet.');
-  }
-  if (user.head_office_id && orderHeadOfficeId
-    && user.head_office_id !== orderHeadOfficeId) {
-    throw new ForbiddenError('Access denied: that order belongs to another account.');
-  }
-  const verified = (user.outlet_id && order.outlet_id === user.outlet_id)
-    || (user.head_office_id && orderHeadOfficeId
-      && user.head_office_id === orderHeadOfficeId);
-  if (!verified) {
-    throw new ForbiddenError('Access denied: cannot verify access to that order.');
-  }
+  // Cross-tenant order id is indistinguishable from missing (404, Batch 3A).
+  await assertOwned(order, user, { label: 'Order' });
 }
 
 /**
@@ -283,7 +271,7 @@ async function getInvoiceModel(prisma, orderId, user) {
     },
   });
   if (!order) throw new NotFoundError('Order not found');
-  assertOrderAccess(user, order);
+  await assertOrderAccess(user, order);
   return buildInvoiceModel(order, order.outlet, order.customer);
 }
 

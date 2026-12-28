@@ -39,11 +39,9 @@ router.put('/kots/:id/status', authenticate, enforceOutletScope, validate(update
 
     // Tenant isolation: non-privileged callers can only touch KOTs in their own
     // outlet. Without this, any outlet could bump/serve another outlet's tickets by ID.
-    const isPrivileged = ['super_admin', 'owner'].includes(req.user.role);
-    const kotWhere = isPrivileged ? { id: kotId } : { id: kotId, outlet_id: req.user.outlet_id };
-
-    const kot = await prisma.kOT.findFirst({ where: kotWhere, include: { order: true } });
-    if (!kot) return next(Object.assign(new Error('KOT not found'), { status: 404 }));
+    const kot = await prisma.kOT.findFirst({ where: { id: kotId, is_deleted: false }, include: { order: true } });
+    const { isOwned } = require('../../utils/tenant-scope');
+    if (!(await isOwned(kot, req.user))) return next(Object.assign(new Error('KOT not found'), { status: 404 }));
 
     const updated = await prisma.kOT.update({
       where: { id: kotId },
@@ -96,9 +94,9 @@ router.put('/kots/:id/status', authenticate, enforceOutletScope, validate(update
   } catch (error) { next(error); }
 });
 
-// Helper: non-privileged callers are scoped to their own outlet; super_admin/owner are not.
+// Helper: pass the actor; services verify ownership (owner = own chain only).
 function scopedOutlet(req) {
-  return ['super_admin', 'owner'].includes(req.user.role) ? null : req.user.outlet_id;
+  return req.user;
 }
 
 // PUT /api/kitchen/kots/:kotId/items/:itemId/ready  ← KDS item tick
@@ -256,14 +254,14 @@ router.post('/table-areas', authenticate, enforceOutletScope, async (req, res, n
 
 router.patch('/table-areas/:id', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
-    const area = await tableService.updateTableArea(req.params.id, req.body);
+    const area = await tableService.updateTableArea(req.params.id, req.body, req.user);
     sendSuccess(res, area, 'Table area updated');
   } catch (error) { next(error); }
 });
 
 router.delete('/table-areas/:id', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
-    await tableService.deleteTableArea(req.params.id);
+    await tableService.deleteTableArea(req.params.id, req.user);
     sendSuccess(res, null, 'Table area deleted');
   } catch (error) { next(error); }
 });

@@ -94,7 +94,7 @@ export default function PlatformSettingsPage() {
         <div>
           <h1 className="text-2xl font-bold" style={{ color: 'var(--text-primary)' }}>Platform Settings</h1>
           <p className="text-sm mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-            Global configuration for the entire MS-RM System platform
+            Global configuration for the entire MSRM platform
           </p>
         </div>
         <button
@@ -123,7 +123,7 @@ export default function PlatformSettingsPage() {
       <SectionCard title="Platform Identity" icon={Building2} color="var(--accent)">
         <div className="grid grid-cols-2 gap-4">
           {[
-            { label: 'Platform Name', key: 'platform_name', placeholder: 'MS-RM System' },
+            { label: 'Platform Name', key: 'platform_name', placeholder: 'MSRM' },
             { label: 'Support Email', key: 'support_email', placeholder: 'support@madsundigital.com' },
           ].map(f => (
             <div key={f.key}>

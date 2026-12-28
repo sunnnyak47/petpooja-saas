@@ -276,14 +276,14 @@ export default function IntegrationsScreen() {
               try {
                 await Linking.openURL(url);
               } catch {
-                Alert.alert('Connect Xero', 'Open the MS-RM web dashboard to finish connecting Xero.');
+                Alert.alert('Connect Xero', 'Open the MSRM web dashboard to finish connecting Xero.');
               }
             } else {
-              Alert.alert('Connect Xero', 'Open the MS-RM web dashboard to finish connecting Xero.');
+              Alert.alert('Connect Xero', 'Open the MSRM web dashboard to finish connecting Xero.');
             }
           },
           onError: () =>
-            Alert.alert('Connect Xero', 'Open the MS-RM web dashboard → Settings → Integrations to connect Xero.'),
+            Alert.alert('Connect Xero', 'Open the MSRM web dashboard → Settings → Integrations to connect Xero.'),
           onSettled: () => setConnectingId(null),
         });
         return;
@@ -291,8 +291,8 @@ export default function IntegrationsScreen() {
       Alert.alert(
         `Connect ${card.name}`,
         card.type === INTEGRATION_TYPES.AGGREGATOR
-          ? `Adding your ${card.name} store credentials is done on the MS-RM web dashboard → Settings → Aggregators. Once connected, sync your menu right here.`
-          : `Set up ${card.name} on the MS-RM web dashboard → Settings → Integrations. Its status will appear here.`,
+          ? `Adding your ${card.name} store credentials is done on the MSRM web dashboard → Settings → Aggregators. Once connected, sync your menu right here.`
+          : `Set up ${card.name} on the MSRM web dashboard → Settings → Integrations. Its status will appear here.`,
       );
     },
     [xeroConnect],
@@ -414,7 +414,7 @@ export default function IntegrationsScreen() {
           }
           ListFooterComponent={
             <Text style={s.footerNote}>
-              Store credentials and OAuth are managed on the MS-RM web dashboard. Menu sync runs from here.
+              Store credentials and OAuth are managed on the MSRM web dashboard. Menu sync runs from here.
             </Text>
           }
         />

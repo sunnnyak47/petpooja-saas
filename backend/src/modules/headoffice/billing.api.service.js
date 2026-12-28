@@ -187,8 +187,8 @@ async function listMyInvoices(headOfficeId) {
 async function assertInvoiceOwnership(invoiceId, headOfficeId) {
   const prisma = getDbClient();
   const invoice = await prisma.subscriptionInvoice.findFirst({ where: { id: invoiceId, is_deleted: false } });
-  if (!invoice) throw new NotFoundError('Invoice not found');
-  if (headOfficeId && invoice.head_office_id !== headOfficeId) {
+  // Fail closed: no head office on the caller = no invoice access (Batch 3A).
+  if (!invoice || !headOfficeId || invoice.head_office_id !== headOfficeId) {
     throw new NotFoundError('Invoice not found');
   }
   return invoice;

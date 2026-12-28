@@ -45,7 +45,7 @@ export default function LockScreen() {
         <View style={s.logoWrap}>
           <Ionicons name="restaurant" size={48} color="#FFF" />
         </View>
-        <Text style={s.brand}>MS-RM</Text>
+        <Text style={s.brand}>MSRM</Text>
 
         {/* Message */}
         <Text style={s.title}>Session Expired</Text>
@@ -73,7 +73,7 @@ export default function LockScreen() {
   );
 }
 
-// MS-RM light/blue theme — matches the login screen (was an all-black screen).
+// MSRM light/blue theme — matches the login screen (was an all-black screen).
 const s = StyleSheet.create({
   container: {
     ...StyleSheet.absoluteFillObject,
@@ -90,7 +90,7 @@ const s = StyleSheet.create({
     width: 88,
     height: 88,
     borderRadius: 22,
-    backgroundColor: '#2563eb', // MS-RM blue
+    backgroundColor: '#2563eb', // MSRM blue
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 12,

@@ -9,7 +9,7 @@
  *
  * Add to .env to enable real email:
  *   MAIL_FROM=noreply@yourdomain.com
- *   MAIL_FROM_NAME=MS-RM System
+ *   MAIL_FROM_NAME=MSRM
  *
  *   # Option A — Gmail (use an App Password, not your account password)
  *   SMTP_HOST=smtp.gmail.com
@@ -101,7 +101,7 @@ async function getTransporter() {
  */
 async function sendMail({ to, subject, html, text, attachments }) {
   const fromEmail = process.env.MAIL_FROM || process.env.SENDGRID_FROM_EMAIL || 'noreply@ms-rm.local';
-  const fromName  = process.env.MAIL_FROM_NAME || 'MS-RM System';
+  const fromName  = process.env.MAIL_FROM_NAME || 'MSRM';
   const from = `"${fromName}" <${fromEmail}>`;
 
   const transporter = await getTransporter();
@@ -199,7 +199,7 @@ function passwordResetText({ resetLink, platformName }) {
  * @param {string} resetLink   Full URL including the token
  * @param {string} platformName
  */
-async function sendPasswordResetEmail(email, resetLink, platformName = 'MS-RM System') {
+async function sendPasswordResetEmail(email, resetLink, platformName = 'MSRM') {
   try {
     const result = await sendMail({
       to: email,

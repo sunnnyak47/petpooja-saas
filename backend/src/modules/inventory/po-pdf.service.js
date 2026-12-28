@@ -477,7 +477,7 @@ function _drawPO(doc, po) {
 
   // Brand
   doc.save().fillColor(C.gold).font('Helvetica-Bold').fontSize(10)
-     .text('MS-RM', ML, y + 14, { width: 60, lineBreak: false })
+     .text('MSRM', ML, y + 14, { width: 60, lineBreak: false })
      .restore();
   doc.save().fillColor(C.gray400).font('Helvetica').fontSize(9)
      .text('Restaurant Management System', ML + 62, y + 15, { width: 170, lineBreak: false })
@@ -517,7 +517,7 @@ async function generatePOPdf(po) {
   const filename = `${(po.po_number || 'PO').replace(/[^a-zA-Z0-9-]/g, '_')}_${Date.now()}.pdf`;
   const filePath = path.join(UPLOADS_DIR, filename);
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', margin: 0, info: { Title: `Purchase Order ${po.po_number}`, Author: 'MS-RM' } });
+    const doc = new PDFDocument({ size: 'A4', margin: 0, info: { Title: `Purchase Order ${po.po_number}`, Author: 'MSRM' } });
     const stream = fs.createWriteStream(filePath);
     doc.pipe(stream);
     stream.on('finish', () => {
@@ -532,7 +532,7 @@ async function generatePOPdf(po) {
 /** Stream directly to HTTP response — no disk write, works on ephemeral filesystems */
 function streamPOPdf(po, res) {
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', margin: 0, info: { Title: `Purchase Order ${po.po_number}`, Author: 'MS-RM' } });
+    const doc = new PDFDocument({ size: 'A4', margin: 0, info: { Title: `Purchase Order ${po.po_number}`, Author: 'MSRM' } });
     doc.pipe(res);
     res.on('finish', () => {
       logger.info('PO PDF streamed', { po_number: po.po_number });
@@ -557,7 +557,7 @@ function buildPOHtml() { return ''; }
  */
 async function generatePOPdfBuffer(po) {
   return new Promise((resolve, reject) => {
-    const doc    = new PDFDocument({ size: 'A4', margin: 0, info: { Title: `Purchase Order ${po.po_number}`, Author: 'MS-RM' } });
+    const doc    = new PDFDocument({ size: 'A4', margin: 0, info: { Title: `Purchase Order ${po.po_number}`, Author: 'MSRM' } });
     const chunks = [];
     doc.on('data',  (chunk) => chunks.push(chunk));
     doc.on('end',   ()      => resolve(Buffer.concat(chunks)));

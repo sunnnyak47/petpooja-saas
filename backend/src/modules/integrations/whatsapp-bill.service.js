@@ -92,13 +92,8 @@ async function sendWhatsAppBill({ orderId, phone, caller, fetchImpl = fetch }) {
       },
     },
   });
-  if (!order) throw new NotFoundError('Order not found');
-  if (caller && caller.role !== 'super_admin') {
-    const inScope = caller.role === 'owner'
-      ? Boolean(caller.head_office_id) && order.outlet?.head_office_id === caller.head_office_id
-      : order.outlet_id === caller.outlet_id;
-    if (!inScope) throw new ForbiddenError('Access denied: order belongs to a different outlet');
-  }
+  const { assertOwned } = require('../../utils/tenant-scope');
+  await assertOwned(order, caller || null, { label: 'Order' });
 
   const recipient = normalizePhone(phone || order.customer_phone);
   if (!/^\d{10,15}$/.test(recipient)) {

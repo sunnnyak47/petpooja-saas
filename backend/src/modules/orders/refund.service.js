@@ -28,6 +28,7 @@ const logger = require('../../config/logger');
 const { BadRequestError, ForbiddenError, NotFoundError, AppError } = require('../../utils/errors');
 const { round2 } = require('../../utils/money');
 const { getPaymentTotals } = require('./payment-totals');
+const { assertOwned } = require('../../utils/tenant-scope');
 
 const MANAGER_ROLES = ['super_admin', 'owner', 'manager'];
 const MANUAL_METHODS = ['cash', 'upi', 'card', 'card_pine_labs', 'eftpos', 'paytm'];
@@ -100,16 +101,10 @@ async function processRefund({ orderId, data, actor }, deps = {}) {
     where: { id: orderId, is_deleted: false },
     include: { outlet: { select: { head_office_id: true } } },
   });
-  if (!order) throw new NotFoundError('Order not found');
-
   // Tenant scope (the route also guards; service must not trust callers).
-  if (actor && actor.role !== 'super_admin') {
-    const inScope = actor.role === 'owner'
-      ? order.outlet_id === actor.outlet_id
-        || (Boolean(actor.head_office_id) && order.outlet?.head_office_id === actor.head_office_id)
-      : order.outlet_id === actor.outlet_id;
-    if (!inScope) throw new ForbiddenError('Access denied: order belongs to a different outlet');
-  }
+  // Cross-tenant order id 404s like a missing one (Batch 3A). A synthesised
+  // legacy actor with no outlet/HO fails closed here.
+  await assertOwned(order, actor, { label: 'Order' });
 
   // Idempotent retry: return the original outcome, never refund twice.
   if (idempotencyKey && prisma.refund) {
@@ -425,4 +420,240 @@ async function processRefund({ orderId, data, actor }, deps = {}) {
   };
 }
 
-module.exports = { processRefund, isGatewayPayment };
+
+/**
+ * Finalise a pending_gateway refund the gateway confirms as processed.
+ * Idempotent: the pending→processed flip is a conditional updateMany, so
+ * only one reconciler (or the original request) wins; the negative Payment
+ * row is created only if absent. Loyalty/audit mirror processRefund.
+ */
+async function finaliseGatewayRefund(prisma, refund, gatewayRefund, actor) {
+  const amount = round2(Number(refund.amount));
+  return prisma.$transaction(async (tx) => {
+    const flipped = await tx.refund.updateMany({
+      where: { id: refund.id, status: 'pending_gateway' },
+      data: { status: 'processed', gateway_refund_id: gatewayRefund.id },
+    });
+    if (flipped.count === 0) return { outcome: 'already_finalised' };
+
+    const order = await tx.order.findFirst({ where: { id: refund.order_id } });
+    const existingNeg = await tx.payment.findFirst({
+      where: { order_id: refund.order_id, transaction_id: gatewayRefund.id, is_deleted: false },
+      select: { id: true },
+    });
+    if (!existingNeg) {
+      await tx.payment.create({
+        data: {
+          outlet_id: refund.outlet_id,
+          order_id: refund.order_id,
+          method: refund.method,
+          amount: -amount,
+          status: 'refunded',
+          transaction_id: gatewayRefund.id,
+          refund_id: gatewayRefund.id,
+          refund_reason: refund.reason,
+          processed_by: refund.processed_by || actor?.id || null,
+          processed_at: new Date(),
+          gateway_response: {
+            gateway: 'razorpay', refund_id: gatewayRefund.id,
+            status: gatewayRefund.status, reconciled: true,
+          },
+        },
+      });
+    }
+    if (refund.payment_id) {
+      await tx.payment.update({
+        where: { id: refund.payment_id },
+        data: { refund_id: gatewayRefund.id },
+      });
+    }
+    if (order) {
+      const totals = await getPaymentTotals(tx, refund.order_id);
+      const isFullRefund = totals.paid > 0 && totals.refunded >= totals.paid - 0.001;
+      await adjustLoyalty(tx, order, { amount, paidTotal: totals.paid, isFullRefund });
+      if (isFullRefund && order.is_paid && order.status !== 'refunded') {
+        await tx.order.update({ where: { id: order.id }, data: { status: 'refunded' } });
+      }
+    }
+    await tx.auditLog.create({
+      data: {
+        user_id: actor?.id || null,
+        outlet_id: refund.outlet_id,
+        action: 'REFUND_RECONCILED_PROCESSED',
+        entity_type: 'order',
+        entity_id: refund.order_id,
+        new_values: { refund_id: refund.id, gateway_refund_id: gatewayRefund.id, amount },
+      },
+    });
+    return { outcome: 'processed' };
+  });
+}
+
+/**
+ * Roll back a pending_gateway reservation the gateway confirms as failed
+ * (or never created): refundable balance is restored exactly once via the
+ * conditional pending→failed flip.
+ */
+async function failGatewayRefund(prisma, refund, reason, actor) {
+  const amount = round2(Number(refund.amount));
+  return prisma.$transaction(async (tx) => {
+    const flipped = await tx.refund.updateMany({
+      where: { id: refund.id, status: 'pending_gateway' },
+      data: { status: 'failed' },
+    });
+    if (flipped.count === 0) return { outcome: 'already_finalised' };
+
+    const order = await tx.order.findFirst({ where: { id: refund.order_id } });
+    if (order) {
+      await tx.order.update({
+        where: { id: order.id },
+        data: {
+          refunded_amount: round2(Math.max((Number(order.refunded_amount) || 0) - amount, 0)),
+          ...(order.status === 'refunded' ? { status: 'paid' } : {}),
+        },
+      });
+    }
+    if (refund.payment_id) {
+      const target = await tx.payment.findFirst({ where: { id: refund.payment_id } });
+      if (target) {
+        await tx.payment.update({
+          where: { id: target.id },
+          data: { refund_amount: round2(Math.max((Number(target.refund_amount) || 0) - amount, 0)) },
+        });
+      }
+    }
+    await tx.auditLog.create({
+      data: {
+        user_id: actor?.id || null,
+        outlet_id: refund.outlet_id,
+        action: 'REFUND_RECONCILED_FAILED',
+        entity_type: 'order',
+        entity_id: refund.order_id,
+        new_values: { refund_id: refund.id, amount, reason },
+      },
+    });
+    return { outcome: 'failed' };
+  });
+}
+
+/**
+ * Reconcile refunds stuck in pending_gateway (process died mid-call, gateway
+ * response lost, or gateway still processing). Polls Razorpay per refund:
+ *  - gateway processed → finalise locally (idempotent)
+ *  - gateway failed    → roll the reservation back (idempotent)
+ *  - gateway pending   → leave for the next run
+ *  - no gateway_refund_id locally → list the payment's refunds; adopt the
+ *    single amount-matching unrecorded one, fail the reservation when
+ *    Razorpay holds none (the call never landed), and leave ambiguous
+ *    matches pending for a human instead of guessing with money.
+ * Unconfigured gateway = honest 503 before any DB write; never mock success.
+ *
+ * @param {object} [args]
+ * @param {?object} [args.actor] - req.user to scope to their tenant; null = job (all)
+ * @param {number} [args.limit=50]
+ * @param {number} [args.olderThanMinutes=5] - don't race in-flight refunds
+ * @param {object} [deps] - test injection { prisma, fetchRefund, fetchPaymentRefunds }
+ * @returns {Promise<{checked:number, processed:number, failed:number,
+ *   still_pending:number, ambiguous:number, errors:object[]}>}
+ */
+async function reconcilePendingRefunds(args = {}, deps = {}) {
+  const prisma = deps.prisma || getDbClient();
+  const paymentService = require('../integrations/payment.service');
+  const fetchRefund = deps.fetchRefund || paymentService.fetchRazorpayRefund;
+  const fetchPaymentRefunds = deps.fetchPaymentRefunds || paymentService.fetchRazorpayPaymentRefunds;
+  if (!deps.fetchRefund && !deps.fetchPaymentRefunds) {
+    paymentService.assertRazorpayConfigured(); // 503, no mock success
+  }
+
+  const limit = Math.min(Math.max(Number(args.limit) || 50, 1), 200);
+  const olderThanMinutes = Math.max(Number(args.olderThanMinutes ?? 5), 0);
+  const cutoff = new Date(Date.now() - olderThanMinutes * 60 * 1000);
+
+  const where = {
+    status: 'pending_gateway', is_deleted: false,
+    created_at: { lt: cutoff },
+  };
+  const actor = args.actor || null;
+  if (actor && actor.role !== 'super_admin') {
+    if (actor.role === 'owner' && actor.head_office_id) {
+      where.outlet = { head_office_id: actor.head_office_id };
+    } else if (actor.outlet_id) {
+      where.outlet_id = actor.outlet_id;
+    } else {
+      where.outlet_id = '__no_scope__'; // fail closed
+    }
+  }
+
+  const pending = await prisma.refund.findMany({
+    where, orderBy: { created_at: 'asc' }, take: limit,
+    include: { payment: { select: { id: true, transaction_id: true } } },
+  });
+
+  const summary = { checked: pending.length, processed: 0, failed: 0, still_pending: 0, ambiguous: 0, errors: [] };
+
+  for (const refund of pending) {
+    try {
+      const amount = round2(Number(refund.amount));
+      let gatewayRefund = null;
+
+      if (refund.gateway_refund_id) {
+        gatewayRefund = await fetchRefund(refund.gateway_refund_id);
+      } else if (refund.payment?.transaction_id) {
+        const remote = await fetchPaymentRefunds(refund.payment.transaction_id);
+        const recorded = await prisma.refund.findMany({
+          where: { payment_id: refund.payment_id, gateway_refund_id: { not: null }, is_deleted: false },
+          select: { gateway_refund_id: true },
+        });
+        const recordedIds = new Set(recorded.map((r) => r.gateway_refund_id));
+        const candidates = remote.filter(
+          (r) => !recordedIds.has(r.id) && Number(r.amount) === Math.round(amount * 100),
+        );
+        if (candidates.length === 1) {
+          gatewayRefund = candidates[0];
+        } else if (candidates.length === 0) {
+          // Razorpay holds no such refund: the original call never landed.
+          const res = await failGatewayRefund(prisma, refund, 'not_found_at_gateway', actor);
+          if (res.outcome === 'failed') summary.failed++;
+          continue;
+        } else {
+          summary.ambiguous++;
+          logger.warn('Refund reconciliation ambiguous — left pending for manual review', {
+            refundId: refund.id, candidates: candidates.map((c) => c.id),
+          });
+          continue;
+        }
+      } else {
+        summary.ambiguous++;
+        continue;
+      }
+
+      if (!gatewayRefund || !gatewayRefund.id) { summary.still_pending++; continue; }
+      if (Number(gatewayRefund.amount) !== Math.round(amount * 100)) {
+        summary.ambiguous++;
+        logger.warn('Refund reconciliation amount mismatch — left pending', {
+          refundId: refund.id, gatewayRefundId: gatewayRefund.id,
+        });
+        continue;
+      }
+
+      if (gatewayRefund.status === 'processed') {
+        const res = await finaliseGatewayRefund(prisma, refund, gatewayRefund, actor);
+        if (res.outcome === 'processed') summary.processed++;
+      } else if (gatewayRefund.status === 'failed') {
+        const res = await failGatewayRefund(prisma, refund, 'gateway_failed', actor);
+        if (res.outcome === 'failed') summary.failed++;
+      } else {
+        summary.still_pending++; // pending at gateway; next run retries
+      }
+    } catch (err) {
+      summary.errors.push({ refund_id: refund.id, error: err.message });
+      logger.warn('Refund reconciliation error (left pending)', { refundId: refund.id, error: err.message });
+    }
+  }
+
+  logger.info('Pending refund reconciliation complete', summary);
+  return summary;
+}
+
+
+module.exports = { processRefund, isGatewayPayment, reconcilePendingRefunds };

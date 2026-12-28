@@ -94,7 +94,7 @@ async function createTableArea(req, res, next) {
 /** PATCH /api/orders/table-areas/:id */
 async function updateTableArea(req, res, next) {
   try {
-    const area = await tableService.updateTableArea(req.params.id, req.body);
+    const area = await tableService.updateTableArea(req.params.id, req.body, req.user);
     sendSuccess(res, area, 'Table area updated');
   } catch (error) { next(error); }
 }
@@ -102,7 +102,7 @@ async function updateTableArea(req, res, next) {
 /** DELETE /api/orders/table-areas/:id */
 async function deleteTableArea(req, res, next) {
   try {
-    await tableService.deleteTableArea(req.params.id);
+    await tableService.deleteTableArea(req.params.id, req.user);
     sendSuccess(res, null, 'Table area deleted');
   } catch (error) { next(error); }
 }

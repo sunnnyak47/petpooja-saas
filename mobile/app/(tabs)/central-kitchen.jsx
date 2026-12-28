@@ -326,7 +326,7 @@ export default function CentralKitchenScreen() {
               <EmptyState icon="🔍" title="No matches" subtitle="No indents match this filter." />
             )
           }
-          ListFooterComponent={<Text style={s.footerNote}>Create new requisitions on the MS-RM web dashboard. Approve, dispatch and receive from here.</Text>}
+          ListFooterComponent={<Text style={s.footerNote}>Create new requisitions on the MSRM web dashboard. Approve, dispatch and receive from here.</Text>}
           renderItem={({ item }) => (
             <View style={{ marginBottom: 10 }}>
               <IndentRow indent={item} colors={colors} s={s} onOpen={setSelected} />

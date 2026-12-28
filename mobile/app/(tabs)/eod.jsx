@@ -1,5 +1,5 @@
 /**
- * End of Day (EOD) Summary Screen — PetPooja ERP
+ * End of Day (EOD) Summary Screen — MSRM ERP
  * Phase 4: Connected to real /reports/eod API
  * Expo SDK 54 · Expo Router 6 · Reanimated v4 · JSX
  */
@@ -284,7 +284,7 @@ export default function EODScreen() {
   const buildShareText = useCallback(() => {
     if (!data) return '';
     return (
-      `*MS-RM EOD Report — ${displayDate(currentDate)}*\n\n` +
+      `*MSRM EOD Report — ${displayDate(currentDate)}*\n\n` +
       `Revenue: ${symbol}${data.revenue.toLocaleString('en-IN')}\n` +
       `Orders: ${data.orders}\n` +
       `Avg Order: ${symbol}${data.avgOrderValue}\n\n` +

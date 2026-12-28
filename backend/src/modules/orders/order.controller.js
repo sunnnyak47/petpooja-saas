@@ -12,6 +12,7 @@ const { computeGrandTotal } = require('./pricing.service');
 const { resolveOutletTaxConfig } = require('../../utils/outlet');
 const { round2 } = require('../../utils/money');
 const discountPolicy = require('../discounts/discount.policy');
+const { isOwned } = require('../../utils/tenant-scope');
 
 /**
  * Recompute an order's tax + grand total from its surviving items, applying a
@@ -229,6 +230,15 @@ async function refundOrder(req, res, next) {
   } catch (error) { next(error); }
 }
 
+/** POST /api/orders/refunds/reconcile — poll Razorpay for pending_gateway refunds (Batch 3A) */
+async function reconcileRefunds(req, res, next) {
+  try {
+    const { reconcilePendingRefunds } = require('./refund.service');
+    const result = await reconcilePendingRefunds({ actor: req.user });
+    sendSuccess(res, result, 'Pending refunds reconciled');
+  } catch (error) { next(error); }
+}
+
 /** POST /api/orders/:id/transfer-table */
 async function transferTable(req, res, next) {
   try {
@@ -284,7 +294,7 @@ async function applyDiscount(req, res, next) {
       where: { id, is_deleted: false },
       include: { outlet: { include: { head_office: { select: { country_code: true, region: true, gst_inclusive: true, currency: true } } } } },
     });
-    if (!order) return sendError(res, 404, 'Order not found');
+    if (!(await isOwned(order, req.user))) return sendError(res, 404, 'Order not found');
 
     const ALLOWED_STATUSES = ['created', 'confirmed', 'held'];
     if (!ALLOWED_STATUSES.includes(order.status) || order.is_paid) {
@@ -462,7 +472,7 @@ async function updateNotes(req, res, next) {
       where: { id, is_deleted: false },
       select: { id: true },
     });
-    if (!order) return sendError(res, 404, 'Order not found');
+    if (!(await isOwned(order, req.user))) return sendError(res, 404, 'Order not found');
 
     const updated = await prisma.order.update({
       where: { id },
@@ -504,7 +514,7 @@ async function voidItem(req, res, next) {
         outlet: { include: { head_office: { select: { country_code: true, region: true, gst_inclusive: true, currency: true } } } },
       },
     });
-    if (!order) return sendError(res, 404, 'Order not found');
+    if (!(await isOwned(order, req.user))) return sendError(res, 404, 'Order not found');
 
     const ALLOWED_STATUSES = ['created', 'confirmed', 'held'];
     if (!ALLOWED_STATUSES.includes(order.status)) {
@@ -618,7 +628,7 @@ async function assignStaff(req, res, next) {
       where: { id, is_deleted: false },
       select: { id: true, outlet_id: true },
     });
-    if (!order) return sendError(res, 404, 'Order not found');
+    if (!(await isOwned(order, req.user))) return sendError(res, 404, 'Order not found');
 
     if (staff_id !== null) {
       // staff_id is a User id (order.staff_id FK -> User). Users have no outlet_id column;
@@ -650,7 +660,7 @@ async function assignCustomer(req, res, next) {
       where: { id, is_deleted: false },
       select: { id: true, outlet_id: true },
     });
-    if (!order) return sendError(res, 404, 'Order not found');
+    if (!(await isOwned(order, req.user))) return sendError(res, 404, 'Order not found');
 
     let customer = null;
     if (customer_id !== null) {
@@ -689,6 +699,6 @@ module.exports = {
   createOrder, listOrders, getOrder, addItems,
   generateKOT, generateBill, updateStatus, processPayment,
   getBillSummary, splitPreview, executeSplit, recordTender,
-  cancelOrder, voidOrder, refundOrder, transferTable, mergeOrder, syncOfflineOrders,
+  cancelOrder, voidOrder, refundOrder, reconcileRefunds, transferTable, mergeOrder, syncOfflineOrders,
   sendEBill, applyDiscount, updateNotes, assignStaff, assignCustomer, voidItem, punchKOT, addTip,
 };

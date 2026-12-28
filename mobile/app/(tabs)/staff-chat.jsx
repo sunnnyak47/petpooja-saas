@@ -4,7 +4,7 @@
  *
  * Bubbles (mine right/blue, others left/slate) with sender name + time,
  * day separators, auto-scroll to newest, poll (5s) + native WS realtime,
- * optimistic send. MS-RM light/dark themed.
+ * optimistic send. MSRM light/dark themed.
  */
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {

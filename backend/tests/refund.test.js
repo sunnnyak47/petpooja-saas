@@ -160,12 +160,12 @@ describe('manual refunds', () => {
     expect(db.orderRow.refunded_amount).toBe(300);
   });
 
-  test('cross-outlet actor is forbidden', async () => {
+  test('cross-outlet actor gets 404 (Batch 3A: no existence leak)', async () => {
     const { client } = makeDb({ payments: cashPaid });
     await expect(processRefund({
       orderId: 'order-1', data: { refund_amount: 10, reason: 'nope nope' },
       actor: { id: 'x', role: 'manager', outlet_id: 'other-outlet' },
-    }, { prisma: client })).rejects.toThrow(/different outlet/);
+    }, { prisma: client })).rejects.toMatchObject({ statusCode: 404 });
   });
 
   test('loyalty earned points clawed back proportionally, redeemed returned on full', async () => {

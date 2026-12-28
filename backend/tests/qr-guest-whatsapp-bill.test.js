@@ -299,13 +299,13 @@ describe('WhatsApp bill (Meta API, never Baileys)', () => {
     expect(result.wa_me_url).toContain('https://wa.me/');
   });
 
-  test('staff from another outlet is forbidden; owner of the chain allowed', async () => {
+  test('staff from another outlet gets 404 (Batch 3A); owner of the chain allowed', async () => {
     await expect(whatsappBill.sendWhatsAppBill({
       orderId: ORDER_ID, caller: { role: 'cashier', outlet_id: OUTLET_B },
-    })).rejects.toThrow(/different outlet/);
+    })).rejects.toMatchObject({ statusCode: 404 });
     await expect(whatsappBill.sendWhatsAppBill({
       orderId: ORDER_ID, caller: { role: 'owner', head_office_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' },
-    })).rejects.toThrow(/different outlet/);
+    })).rejects.toMatchObject({ statusCode: 404 });
     const ok = await whatsappBill.sendWhatsAppBill({
       orderId: ORDER_ID, caller: { role: 'owner', head_office_id: HO_A },
     });

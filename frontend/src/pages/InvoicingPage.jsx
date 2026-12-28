@@ -119,7 +119,7 @@ export default function InvoicingPage() {
       await api.post('/superadmin/invoices/generate', { month: genMonth, year: genYear });
       qc.invalidateQueries(['invoices']);
     } catch (e) {
-      alert(e?.response?.data?.message || 'Failed to generate invoices');
+      toast.error(e?.response?.data?.message || 'Failed to generate invoices');
     }
     setGenerating(false);
   };

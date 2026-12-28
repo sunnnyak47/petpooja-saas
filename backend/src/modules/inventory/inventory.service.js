@@ -8,6 +8,7 @@ const { getIO } = require('../../socket/index');
 const logger = require('../../config/logger');
 const { NotFoundError, BadRequestError } = require('../../utils/errors');
 const { parsePagination } = require('../../utils/helpers');
+const { assertOwned } = require('../../utils/tenant-scope');
 
 /**
  * Gets inventory item definitions (raw materials).
@@ -295,9 +296,15 @@ async function recordWastage(outletId, items, userId) {
  * @param {object} data - Recipe data with ingredients array
  * @returns {Promise<object>} Created recipe
  */
-async function createRecipe(menuItemId, data) {
+async function createRecipe(menuItemId, data, actor = null) {
   const prisma = getDbClient();
   try {
+    if (actor) {
+      const parent = await prisma.menuItem.findFirst({
+        where: { id: menuItemId, is_deleted: false }, select: { outlet_id: true },
+      });
+      await assertOwned(parent, actor, { label: 'Menu item' });
+    }
     const recipe = await prisma.recipe.create({
       data: {
         menu_item_id: menuItemId,
@@ -323,18 +330,85 @@ async function createRecipe(menuItemId, data) {
 }
 
 /**
+ * Creates a variant delta recipe (Batch 3A): extra ingredients deducted on
+ * top of the base recipe when that variant is ordered.
+ */
+async function createVariantRecipe(variantId, data, actor = null) {
+  const prisma = getDbClient();
+  if (actor) {
+    const variant = await prisma.itemVariant.findFirst({
+      where: { id: variantId, is_deleted: false },
+      include: { menu_item: { select: { outlet_id: true } } },
+    });
+    await assertOwned(variant, actor, { label: 'Variant' });
+  }
+  return prisma.recipe.create({
+    data: {
+      variant_id: variantId,
+      name: data.name,
+      yield_quantity: data.yield_quantity || 1,
+      yield_unit: data.yield_unit || 'pcs',
+      instructions: data.instructions,
+      ingredients: {
+        create: data.ingredients.map((ing) => ({
+          inventory_item_id: ing.inventory_item_id,
+          quantity: ing.quantity,
+          unit: ing.unit,
+        })),
+      },
+    },
+    include: { ingredients: { include: { inventory_item: true } } },
+  });
+}
+
+/**
+ * Creates an addon recipe (Batch 3A): ingredients deducted per addon unit.
+ */
+async function createAddonRecipe(addonId, data, actor = null) {
+  const prisma = getDbClient();
+  if (actor) {
+    const addon = await prisma.itemAddon.findFirst({
+      where: { id: addonId, is_deleted: false },
+      include: { menu_item: { select: { outlet_id: true } } },
+    });
+    await assertOwned(addon, actor, { label: 'Addon' });
+  }
+  return prisma.recipe.create({
+    data: {
+      addon_id: addonId,
+      name: data.name,
+      yield_quantity: data.yield_quantity || 1,
+      yield_unit: data.yield_unit || 'pcs',
+      instructions: data.instructions,
+      ingredients: {
+        create: data.ingredients.map((ing) => ({
+          inventory_item_id: ing.inventory_item_id,
+          quantity: ing.quantity,
+          unit: ing.unit,
+        })),
+      },
+    },
+    include: { ingredients: { include: { inventory_item: true } } },
+  });
+}
+
+/**
  * Gets recipe cost for a menu item.
  * @param {string} menuItemId - Menu item UUID
  * @returns {Promise<{recipe_cost: number, ingredients: object[]}>}
  */
-async function getRecipeCost(menuItemId) {
+async function getRecipeCost(menuItemId, actor = null) {
   const prisma = getDbClient();
   try {
     const recipe = await prisma.recipe.findFirst({
       where: { menu_item_id: menuItemId, is_deleted: false },
-      include: { ingredients: { include: { inventory_item: true } } },
+      include: {
+        ingredients: { include: { inventory_item: true } },
+        menu_item: { select: { outlet_id: true } },
+      },
     });
     if (!recipe) throw new NotFoundError('Recipe not found for this item');
+    await assertOwned(recipe, actor, { label: 'Recipe' });
 
     let totalCost = 0;
     const ingredientCosts = recipe.ingredients.map((ing) => {
@@ -570,7 +644,7 @@ async function listItemTransactions(outletId, itemId, limit = 15) {
 }
 
 module.exports = {
-  getStock, adjustStock, deductByRecipe, recordWastage, createRecipe, getRecipeCost,
+  getStock, adjustStock, deductByRecipe, recordWastage, createRecipe, createVariantRecipe, createAddonRecipe, getRecipeCost,
   listInventoryItems, createInventoryItem, updateInventoryItem, deleteInventoryItem,
   getLowStock, getWastageLogs, getConsumptionReport,
   checkAndAutoOrder, restockFromCancelledOrder,

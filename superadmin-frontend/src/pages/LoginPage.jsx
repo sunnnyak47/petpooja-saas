@@ -137,7 +137,7 @@ export default function LoginPage({ onLogin }) {
 
           {/* Footer */}
           <div className="mt-8 pt-6 border-t border-slate-800 flex items-center justify-between text-[10px] font-black text-slate-600 uppercase tracking-widest">
-            <span>Petpooja SaaS v3.0</span>
+            <span>MSRM SaaS v3.0</span>
             <span className="flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
               System Online

@@ -62,7 +62,7 @@ function buildMessages(tokens, payload = {}) {
   const { title, body, data } = payload;
   return tokens.map((to) => ({
     to,
-    title: title || 'MS-RM',
+    title: title || 'MSRM',
     body: body || '',
     sound: 'default',
     priority: 'high',

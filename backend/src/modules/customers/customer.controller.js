@@ -42,7 +42,7 @@ async function deleteCustomer(req, res, next) {
 }
 
 async function addAddress(req, res, next) {
-  try { sendCreated(res, await customerService.addAddress(req.params.id, req.body), 'Address added'); }
+  try { sendCreated(res, await customerService.addAddress(req.params.id, req.body, req.user), 'Address added'); }
   catch (e) { next(e); }
 }
 

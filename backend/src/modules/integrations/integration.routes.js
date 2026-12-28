@@ -88,7 +88,7 @@ router.post('/webhook/:platform', webhookLimiter, express.raw({ type: '*/*' }), 
 /** POST /api/integrations/online-orders/:id/accept */
 router.post('/online-orders/:id/accept', authenticate, enforceOutletScope, hasPermission('MANAGE_ORDERS'), validate(acceptOnlineOrderSchema), async (req, res, next) => {
   try {
-    const order = await aggregatorService.acceptOnlineOrder(req.params.id);
+    const order = await aggregatorService.acceptOnlineOrder(req.params.id, undefined, req.user);
     sendSuccess(res, order, 'Online order accepted');
   } catch (error) { next(error); }
 });
@@ -96,7 +96,7 @@ router.post('/online-orders/:id/accept', authenticate, enforceOutletScope, hasPe
 /** POST /api/integrations/online-orders/:id/reject */
 router.post('/online-orders/:id/reject', authenticate, enforceOutletScope, hasPermission('MANAGE_ORDERS'), validate(rejectOnlineOrderSchema), async (req, res, next) => {
   try {
-    const order = await aggregatorService.rejectOnlineOrder(req.params.id, req.body.reason);
+    const order = await aggregatorService.rejectOnlineOrder(req.params.id, req.body.reason, req.user);
     sendSuccess(res, order, 'Online order rejected');
   } catch (error) { next(error); }
 });
@@ -104,7 +104,7 @@ router.post('/online-orders/:id/reject', authenticate, enforceOutletScope, hasPe
 /** POST /api/integrations/online-orders/:id/ready */
 router.post('/online-orders/:id/ready', authenticate, enforceOutletScope, hasPermission('MANAGE_ORDERS'), validate(markOrderReadySchema), async (req, res, next) => {
   try {
-    const order = await aggregatorService.markOrderReady(req.params.id);
+    const order = await aggregatorService.markOrderReady(req.params.id, req.user);
     sendSuccess(res, order, 'Online order marked ready');
   } catch (error) { next(error); }
 });

@@ -7,6 +7,7 @@ const { getDbClient } = require('../../config/database');
 const { getIO } = require('../../socket/index');
 const logger = require('../../config/logger');
 const { NotFoundError, BadRequestError } = require('../../utils/errors');
+const { assertOwned, isOwned } = require('../../utils/tenant-scope');
 
 /**
  * Multi-tenant ownership guard for single-table :id mutations. Loads the table
@@ -23,10 +24,8 @@ const { NotFoundError, BadRequestError } = require('../../utils/errors');
  */
 async function assertTableAccess(prisma, tableId, caller) {
   const table = await prisma.table.findFirst({ where: { id: tableId, is_deleted: false } });
-  if (!table) throw new NotFoundError('Table not found');
-  if (caller && !['owner', 'super_admin'].includes(caller.role) && table.outlet_id !== caller.outlet_id) {
-    throw new NotFoundError('Table not found');
-  }
+  // Owner = own head office only (Batch 3A); null caller = trusted internal.
+  await assertOwned(table, caller, { label: 'Table' });
   return table;
 }
 
@@ -264,8 +263,10 @@ async function bulkUpdateTableStatus(tableIds, status, caller = null) {
   // Tenant guard: a restricted caller may only touch its own outlet's tables —
   // silently drop any out-of-scope ids before the updateMany (owner/super_admin
   // and the trusted null-caller path keep full cross-outlet reach).
-  if (caller && !['owner', 'super_admin'].includes(caller.role)) {
-    tables = tables.filter((t) => t.outlet_id === caller.outlet_id);
+  if (caller) {
+    const owned = [];
+    for (const t of tables) if (await isOwned(t, caller)) owned.push(t);
+    tables = owned;
   }
   if (tables.length === 0) throw new NotFoundError('No matching tables found');
 
@@ -403,11 +404,11 @@ async function createTableArea(data) {
 /**
  * Updates a table area.
  */
-async function updateTableArea(areaId, data) {
+async function updateTableArea(areaId, data, caller = null) {
   const prisma = getDbClient();
   try {
     const area = await prisma.tableArea.findFirst({ where: { id: areaId, is_deleted: false } });
-    if (!area) throw new NotFoundError('Table area not found');
+    await assertOwned(area, caller, { label: 'Table area' });
 
     const updateData = {};
     if (data.name !== undefined) updateData.name = data.name;
@@ -429,9 +430,11 @@ async function updateTableArea(areaId, data) {
 /**
  * Soft deletes a table area. Unlinks tables from the area.
  */
-async function deleteTableArea(areaId) {
+async function deleteTableArea(areaId, caller = null) {
   const prisma = getDbClient();
   try {
+    const area = await prisma.tableArea.findFirst({ where: { id: areaId, is_deleted: false } });
+    await assertOwned(area, caller, { label: 'Table area' });
     await prisma.$transaction([
       prisma.table.updateMany({ where: { area_id: areaId, is_deleted: false }, data: { area_id: null } }),
       prisma.tableArea.update({ where: { id: areaId }, data: { is_deleted: true } }),
@@ -445,10 +448,10 @@ async function deleteTableArea(areaId) {
 /**
  * Generates the QR ordering URL for a table.
  */
-async function getTableQR(tableId) {
+async function getTableQR(tableId, caller = null) {
   const prisma = getDbClient();
   const table = await prisma.table.findUnique({ where: { id: tableId } });
-  if (!table) throw new NotFoundError('Table not found');
+  await assertOwned(table, caller, { label: 'Table' });
   const baseUrl = process.env.CUSTOMER_UI_URL || 'https://petpooja-menu.vercel.app';
   return `${baseUrl}/?outlet=${table.outlet_id}&table=${table.id}`;
 }

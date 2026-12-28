@@ -1,5 +1,5 @@
 /**
- * Reservations & Bookings — PetPooja ERP
+ * Reservations & Bookings — MSRM ERP
  * Expo SDK 54 · Expo Router 6 · Reanimated v4 · JSX
  */
 
@@ -281,7 +281,7 @@ export default function ReservationsScreen() {
   }
 
   function openWhatsApp(phone, name, time, date) {
-    const msg = `Hi ${name}! Your reservation at MS-RM Restaurant is confirmed for ${date} at ${time}. We look forward to seeing you! 🍽️`;
+    const msg = `Hi ${name}! Your reservation at MSRM Restaurant is confirmed for ${date} at ${time}. We look forward to seeing you! 🍽️`;
     Linking.openURL(`https://wa.me/91${phone}?text=${encodeURIComponent(msg)}`).catch(() =>
       Alert.alert('WhatsApp not installed')
     );

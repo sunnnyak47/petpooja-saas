@@ -212,7 +212,7 @@ export default function StaffScreen() {
             const uri = await exportReportPdf({
               title: 'Staff Report',
               subtitle: `${new Date().toLocaleDateString(dateLocale)}`,
-              outletName: currentOutlet?.name || 'MS-RM',
+              outletName: currentOutlet?.name || 'MSRM',
               sections: [
                 {
                   heading: `On Floor (${staffIn.length} staff)`,

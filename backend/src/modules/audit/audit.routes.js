@@ -115,10 +115,10 @@ router.get('/entity/:entityType/:entityId', authenticate, hasRole('super_admin',
       is_deleted: false,
     };
 
-    // Scope to outlet for non-superadmins
-    if (req.user.outlet_id) {
-      where.outlet_id = req.user.outlet_id;
-    }
+    // Scope to the caller's tenant (Batch 3A): staff own outlet, owner own
+    // head office, super_admin unrestricted. Fail closed with no scope.
+    const { outletScopeWhere } = require('../../utils/tenant-scope');
+    Object.assign(where, outletScopeWhere(req.user));
 
     const logs = await prisma.auditLog.findMany({
       where,

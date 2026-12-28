@@ -317,6 +317,7 @@ model Outlet {
   tables_count           Int                    @default(0)
   addon_groups           AddonGroup[]
   attendance_logs        AttendanceLog[]
+  guest_invoices         GuestInvoice[]
   attendance_otps        AttendanceOTP[]
   audit_logs             AuditLog[]
   campaigns              Campaign[]
@@ -517,6 +518,17 @@ model PayRun {
   created_by   String?   @db.Uuid
   created_at   DateTime  @default(now()) @db.Timestamptz(6)
   is_deleted   Boolean   @default(false)
+  // ── Batch 3B India payroll (additive; AU rows keep country 'AU') ──
+  country                 String   @default("AU") @db.VarChar(2) // IN | AU
+  config_snapshot         Json?
+  pf_employee_total       Decimal  @default(0) @db.Decimal(14, 2)
+  pf_employer_total       Decimal  @default(0) @db.Decimal(14, 2)
+  esi_employee_total      Decimal  @default(0) @db.Decimal(14, 2)
+  esi_employer_total      Decimal  @default(0) @db.Decimal(14, 2)
+  professional_tax_total  Decimal  @default(0) @db.Decimal(14, 2)
+  tds_total               Decimal  @default(0) @db.Decimal(14, 2)
+  deductions_total        Decimal  @default(0) @db.Decimal(14, 2)
+  employer_cost_total     Decimal  @default(0) @db.Decimal(14, 2)
   payslips     Payslip[]
 
   @@index([outlet_id, period_start])
@@ -535,10 +547,53 @@ model Payslip {
   net        Decimal  @default(0) @db.Decimal(12, 2)
   hours      Decimal  @default(0) @db.Decimal(8, 2)
   created_at DateTime @default(now()) @db.Timestamptz(6)
+  // ── Batch 3B India payroll (additive) ──
+  country    String   @default("AU") @db.VarChar(2) // IN | AU
+  breakdown  Json? // IN: PF/ESI/PT/TDS/attendance breakdown snapshot
   pay_run    PayRun   @relation(fields: [pay_run_id], references: [id])
 
   @@index([pay_run_id])
   @@map("payslips")
+}
+
+/// Batch 3B: one GST tax invoice per guest from a split bill. Guest set
+/// reconciles exactly to the parent order totals. One active set per
+/// order (split_key fingerprint); invoice_number unique per outlet.
+model GuestInvoice {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outlet_id       String   @db.Uuid
+  order_id        String   @db.Uuid
+  guest_index     Int
+  guest_label     String?  @db.VarChar(100)
+  buyer_name      String?  @db.VarChar(150)
+  buyer_gstin     String?  @db.VarChar(20)
+  buyer_phone     String?  @db.VarChar(15)
+  buyer_state     String?  @db.VarChar(100)
+  invoice_number  String   @db.VarChar(60)
+  mode            String   @db.VarChar(20) // equal | amount | items
+  split_key       String   @db.VarChar(100)
+  subtotal        Decimal  @default(0) @db.Decimal(12, 2)
+  discount_amount Decimal  @default(0) @db.Decimal(12, 2)
+  taxable_amount  Decimal  @default(0) @db.Decimal(12, 2)
+  cgst            Decimal  @default(0) @db.Decimal(12, 2)
+  sgst            Decimal  @default(0) @db.Decimal(12, 2)
+  igst            Decimal  @default(0) @db.Decimal(12, 2)
+  total_tax       Decimal  @default(0) @db.Decimal(12, 2)
+  round_off       Decimal  @default(0) @db.Decimal(12, 2)
+  grand_total     Decimal  @default(0) @db.Decimal(12, 2)
+  items           Json?
+  created_by      String?  @db.Uuid
+  created_at      DateTime @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime @default(now()) @updatedAt @db.Timestamptz(6)
+  is_deleted      Boolean  @default(false)
+  order           Order    @relation(fields: [order_id], references: [id])
+  outlet          Outlet   @relation(fields: [outlet_id], references: [id])
+
+  @@unique([outlet_id, invoice_number])
+  @@unique([order_id, guest_index])
+  @@index([outlet_id, created_at])
+  @@index([order_id])
+  @@map("guest_invoices")
 }
 
 model FixedAsset {
@@ -840,6 +895,7 @@ model ItemVariant {
   external_id    String?     @db.VarChar(100)
   menu_item      MenuItem    @relation(fields: [menu_item_id], references: [id])
   order_items    OrderItem[]
+  recipe         Recipe?
 
   @@map("item_variants")
 }
@@ -876,6 +932,7 @@ model ItemAddon {
   addon_group       AddonGroup       @relation(fields: [addon_group_id], references: [id])
   menu_item         MenuItem         @relation(fields: [menu_item_id], references: [id])
   order_item_addons OrderItemAddon[]
+  recipe            Recipe?
 
   @@map("item_addons")
 }
@@ -1064,6 +1121,7 @@ model Order {
   refunds             Refund[]
   terminal_transactions TerminalTransaction[]
   inventory_deductions InventoryDeduction[]
+  guest_invoices      GuestInvoice[]
 
   @@index([outlet_id, status])
   @@index([outlet_id, created_at(sort: Desc)])
@@ -1452,7 +1510,11 @@ model GRNItem {
 
 model Recipe {
   id             String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  menu_item_id   String             @unique @db.Uuid
+  // Exactly one of menu_item_id / variant_id / addon_id is set (Batch 3A):
+  // base recipe, variant delta recipe, or addon recipe.
+  menu_item_id   String?            @unique @db.Uuid
+  variant_id     String?            @unique @db.Uuid
+  addon_id       String?            @unique @db.Uuid
   name           String?            @db.VarChar(200)
   yield_quantity Decimal            @default(1) @db.Decimal(10, 3)
   yield_unit     String             @default("pcs") @db.VarChar(20)
@@ -1461,7 +1523,9 @@ model Recipe {
   updated_at     DateTime           @default(now()) @updatedAt @db.Timestamptz(6)
   is_deleted     Boolean            @default(false)
   ingredients    RecipeIngredient[]
-  menu_item      MenuItem           @relation(fields: [menu_item_id], references: [id])
+  menu_item      MenuItem?          @relation(fields: [menu_item_id], references: [id])
+  variant        ItemVariant?       @relation(fields: [variant_id], references: [id])
+  addon          ItemAddon?         @relation(fields: [addon_id], references: [id])
 
   @@map("recipes")
 }

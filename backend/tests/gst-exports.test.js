@@ -218,15 +218,18 @@ describe('invoice model', () => {
 
 describe('per-order tenant guard', () => {
   const order = { outlet_id: 'outlet-1', outlet: { head_office_id: 'ho-1' } };
-  test('own outlet staff and own-chain owner pass', () => {
-    expect(() => assertOrderAccess({ role: 'cashier', outlet_id: 'outlet-1', head_office_id: 'ho-1' }, order)).not.toThrow();
-    expect(() => assertOrderAccess({ role: 'owner', outlet_id: 'outlet-2', head_office_id: 'ho-1' }, order)).not.toThrow();
-    expect(() => assertOrderAccess({ role: 'super_admin' }, order)).not.toThrow();
+  test('own outlet staff and own-chain owner pass', async () => {
+    await expect(assertOrderAccess({ role: 'cashier', outlet_id: 'outlet-1', head_office_id: 'ho-1' }, order)).resolves.toBeUndefined();
+    await expect(assertOrderAccess({ role: 'owner', outlet_id: 'outlet-2', head_office_id: 'ho-1' }, order)).resolves.toBeUndefined();
+    await expect(assertOrderAccess({ role: 'super_admin' }, order)).resolves.toBeUndefined();
   });
-  test('foreign outlet staff and foreign-chain owner are denied', () => {
-    expect(() => assertOrderAccess({ role: 'cashier', outlet_id: 'outlet-9', head_office_id: 'ho-1' }, order)).toThrow(/another outlet/);
-    expect(() => assertOrderAccess({ role: 'owner', outlet_id: 'outlet-9', head_office_id: 'ho-9' }, order)).toThrow(/another account/);
-    expect(() => assertOrderAccess({ role: 'owner' }, order)).toThrow(/cannot verify/);
+  test('foreign outlet staff and foreign-chain owner get 404 (Batch 3A: no existence leak)', async () => {
+    await expect(assertOrderAccess({ role: 'cashier', outlet_id: 'outlet-9', head_office_id: 'ho-1' }, order))
+      .rejects.toMatchObject({ statusCode: 404 });
+    await expect(assertOrderAccess({ role: 'owner', outlet_id: 'outlet-9', head_office_id: 'ho-9' }, order))
+      .rejects.toMatchObject({ statusCode: 404 });
+    await expect(assertOrderAccess({ role: 'owner' }, order))
+      .rejects.toMatchObject({ statusCode: 404 });
   });
 });
 

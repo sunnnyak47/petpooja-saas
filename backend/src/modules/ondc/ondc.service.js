@@ -7,6 +7,7 @@ const { getDbClient } = require('../../config/database');
 const logger = require('../../config/logger');
 const { NotFoundError, BadRequestError, ConflictError } = require('../../utils/errors');
 const { parsePagination } = require('../../utils/helpers');
+const { assertOwned, actorFromOutletArg } = require('../../utils/tenant-scope');
 const crypto = require('crypto');
 const { simulationAllowed, labelSimulation } = require('../../utils/simulation');
 
@@ -289,8 +290,8 @@ async function acceptOrder(orderId, prepTimeMinutes, outletId) {
   const prisma = getDbClient();
   // Cross-tenant IDOR fix: when an outlet scope is supplied (non-owner caller), only match
   // orders belonging to that outlet so a user can't mutate another tenant's ONDC order.
-  const order = await prisma.ondcOrder.findFirst({ where: { id: orderId, is_deleted: false, ...(outletId ? { outlet_id: outletId } : {}) } });
-  if (!order) throw new NotFoundError('ONDC order not found');
+  const order = await prisma.ondcOrder.findFirst({ where: { id: orderId, is_deleted: false } });
+  await assertOwned(order, actorFromOutletArg(outletId), { label: 'ONDC order' });
   if (!['pending'].includes(order.status)) throw new BadRequestError(`Order already ${order.status}`);
 
   const updated = await prisma.ondcOrder.update({
@@ -319,8 +320,8 @@ async function acceptOrder(orderId, prepTimeMinutes, outletId) {
 async function rejectOrder(orderId, reason, outletId) {
   const prisma = getDbClient();
   // Cross-tenant IDOR fix: scope lookup to the caller's outlet when provided.
-  const order = await prisma.ondcOrder.findFirst({ where: { id: orderId, is_deleted: false, ...(outletId ? { outlet_id: outletId } : {}) } });
-  if (!order) throw new NotFoundError('ONDC order not found');
+  const order = await prisma.ondcOrder.findFirst({ where: { id: orderId, is_deleted: false } });
+  await assertOwned(order, actorFromOutletArg(outletId), { label: 'ONDC order' });
   if (!['pending'].includes(order.status)) throw new BadRequestError(`Order already ${order.status}`);
 
   const updated = await prisma.ondcOrder.update({
@@ -348,8 +349,8 @@ async function rejectOrder(orderId, reason, outletId) {
 async function updateOrderStatus(orderId, newStatus, outletId) {
   const prisma = getDbClient();
   // Cross-tenant IDOR fix: scope lookup to the caller's outlet when provided.
-  const order = await prisma.ondcOrder.findFirst({ where: { id: orderId, is_deleted: false, ...(outletId ? { outlet_id: outletId } : {}) } });
-  if (!order) throw new NotFoundError('ONDC order not found');
+  const order = await prisma.ondcOrder.findFirst({ where: { id: orderId, is_deleted: false } });
+  await assertOwned(order, actorFromOutletArg(outletId), { label: 'ONDC order' });
 
   const allowed = { accepted: ['preparing'], preparing: ['ready'], ready: ['picked_up'] };
   if (!allowed[order.status]?.includes(newStatus)) {

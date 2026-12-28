@@ -6,7 +6,7 @@
  * the shared, unit-tested parseTableQr() helper.
  *
  * Props:
- *   onScan(tableId, outletId) — called when a valid MS-RM table QR is scanned
+ *   onScan(tableId, outletId) — called when a valid MSRM table QR is scanned
  *   onClose() — called to dismiss the scanner
  *   visible — boolean controlling display
  */
@@ -57,7 +57,7 @@ export default function QRScanner({ onScan, onClose, visible }) {
       } else {
         Alert.alert(
           'Invalid QR Code',
-          'This QR code is not an MS-RM table code. Please scan a table QR code.',
+          'This QR code is not an MSRM table code. Please scan a table QR code.',
           [{ text: 'Try Again', onPress: () => setScanned(false) }]
         );
       }

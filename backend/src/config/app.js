@@ -8,7 +8,7 @@ const logger = require('./logger');
 
 const appConfig = {
   /** Application name */
-  name: process.env.APP_NAME || 'MS-RM System',
+  name: process.env.APP_NAME || 'MSRM',
 
   /** Server port */
   port: parseInt(process.env.PORT, 10) || 5000,

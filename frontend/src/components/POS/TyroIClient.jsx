@@ -137,8 +137,8 @@ export default function TyroIClient({ outletId, orderId, amountCents, onSuccess,
         throw new Error('iClient loaded but TYRO.IClientWithUI is not on window — script blocked or wrong URL');
       }
       const iclient = new TYRO.IClientWithUI(iclientCfg.api_key || '', {
-        posProductVendor: iclientCfg.pos_product_vendor || 'PetPooja',
-        posProductName:   iclientCfg.pos_product_name   || 'PetPooja POS',
+        posProductVendor: iclientCfg.pos_product_vendor || 'MSRM',
+        posProductName:   iclientCfg.pos_product_name   || 'MSRM POS',
         posProductVersion: iclientCfg.pos_product_version || '1.0.0',
       });
       iclientRef.current = iclient;

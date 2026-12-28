@@ -295,7 +295,7 @@ async function buildWorkbook(data, meta, type = 'all') {
   }
   const ExcelJS = require('exceljs');
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'MS-RM';
+  wb.creator = 'MSRM';
   wb.created = new Date();
   const want = (t) => type === 'all' || type === t;
 

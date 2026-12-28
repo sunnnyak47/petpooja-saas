@@ -647,6 +647,14 @@ export default function SettingsPage() {
                 </button>
               );
             })}
+            {['owner', 'manager'].includes(user?.role) && (
+              <a href="#/settings/billing" aria-label="Open subscription and billing settings"
+                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium text-left"
+                style={{ color: 'var(--text-secondary)' }}>
+                <span className="opacity-70"><CreditCard className="w-5 h-5" /></span>
+                Subscription &amp; Billing
+              </a>
+            )}
           </nav>
         </div>
 

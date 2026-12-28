@@ -202,13 +202,8 @@ async function resolveOrderAmountOwed(orderId, caller) {
     where: { id: orderId, is_deleted: false },
     include: { outlet: { select: { head_office_id: true } } },
   });
-  if (!order) throw new NotFoundError('Order not found');
-  if (caller && caller.role !== 'super_admin') {
-    const inScope = caller.role === 'owner'
-      ? Boolean(caller.head_office_id) && order.outlet?.head_office_id === caller.head_office_id
-      : order.outlet_id === caller.outlet_id;
-    if (!inScope) throw new ForbiddenError('Access denied: order belongs to a different outlet');
-  }
+  const { assertOwned } = require('../../utils/tenant-scope');
+  await assertOwned(order, caller || null, { label: 'Order' });
   if (order.is_paid) throw new BadRequestError('Order is already paid');
   if (['cancelled', 'voided'].includes(order.status)) {
     throw new BadRequestError(`Cannot pay for ${order.status} order`);
@@ -352,9 +347,47 @@ function formatPineLabsRequest(amount, orderId) {
   };
 }
 
+/**
+ * Fetches one refund from Razorpay (server-to-server). Throws 503 when the
+ * gateway is not configured — reconciliation must never fake a status.
+ * @param {string} refundId - e.g. rfnd_xxx
+ * @param {Function} [fetchImpl] - injectable for tests
+ */
+async function fetchRazorpayRefund(refundId, fetchImpl = fetch) {
+  const response = await fetchImpl(`https://api.razorpay.com/v1/refunds/${encodeURIComponent(refundId)}`, {
+    method: 'GET',
+    headers: { Authorization: razorpayAuthHeader() },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new BadRequestError(`Razorpay refund lookup failed: ${data.error?.description || `HTTP ${response.status}`}`);
+  }
+  return data;
+}
+
+/**
+ * Lists refunds Razorpay holds for one payment. Used to recover a refund
+ * whose API response was lost (process died mid-call): the local row is
+ * pending_gateway with no gateway_refund_id, but Razorpay may have it.
+ * @param {string} paymentId - e.g. pay_xxx
+ * @param {Function} [fetchImpl] - injectable for tests
+ * @returns {Promise<object[]>} refund entities
+ */
+async function fetchRazorpayPaymentRefunds(paymentId, fetchImpl = fetch) {
+  const response = await fetchImpl(
+    `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/refunds`,
+    { method: 'GET', headers: { Authorization: razorpayAuthHeader() } },
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new BadRequestError(`Razorpay refund list failed: ${data.error?.description || `HTTP ${response.status}`}`);
+  }
+  return Array.isArray(data.items) ? data.items : [];
+}
+
 module.exports = {
   createRazorpayOrder, createRazorpayOrderForOrder, resolveOrderAmountOwed,
   verifyRazorpayPayment, verifyRazorpayWebhook, fetchRazorpayPayment,
   verifyGatewayPaymentForOrder, classifyManualPayment, assertRazorpayConfigured,
-  initiateRazorpayRefund, formatPineLabsRequest,
+  initiateRazorpayRefund, fetchRazorpayRefund, fetchRazorpayPaymentRefunds, formatPineLabsRequest,
 };

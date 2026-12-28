@@ -13,7 +13,7 @@ import { router } from 'expo-router';
 import { useAuth } from '../src/context/AuthContext';
 import api, { warmup } from '../src/lib/api';
 
-/* ── Design tokens — aligned 1:1 with the web MS-RM theme ─────────────── */
+/* ── Design tokens — aligned 1:1 with the web MSRM theme ─────────────── */
 const C = {
   bg:           '#f8fafc',   // slate-50  (web page bg)
   card:         '#ffffff',
@@ -22,7 +22,7 @@ const C = {
   textSec:      '#475569',   // slate-600
   textMuted:    '#94a3b8',   // slate-400
   accent:       '#2563eb',   // blue-600  (web --accent)
-  btnBg:        '#2563eb',   // MS-RM blue (was pure black)
+  btnBg:        '#2563eb',   // MSRM blue (was pure black)
   btnText:      '#ffffff',
   inputBg:      '#ffffff',
   inputBorder:  '#e2e8f0',
@@ -155,7 +155,7 @@ export default function LoginScreen() {
             <Ionicons name="restaurant-outline" size={24} color="#FFFFFF" />
           </View>
 
-          <Text style={styles.brandName}>MS-RM</Text>
+          <Text style={styles.brandName}>MSRM</Text>
           <Text style={styles.brandTagline}>RESTAURANT MANAGEMENT SYSTEM</Text>
 
           <View style={styles.separator} />
