@@ -1747,6 +1747,13 @@ const ACTIONS = [
         ? subtotal * (Math.min(Number(p.discount_value) || 0, 100) / 100)
         : (Number(p.discount_value) || 0);
       discountAmount = Math.min(discountAmount, subtotal); // never exceed the bill
+      // Role cap (Batch 2): the assistant is not a cap bypass. No PIN channel
+      // exists in chat, so an over-cap discount needs a higher-role caller.
+      const discountPolicy = require('../discounts/discount.policy');
+      const caps = await discountPolicy.loadDiscountCaps(prisma, order.outlet_id);
+      discountPolicy.assertManualDiscountAllowed({
+        caps, actorRole: ctx.role, discountAmount, subtotal,
+      });
       const loyaltyDiscount = Number(order.loyalty_discount) || 0;
 
       const totals = await computeDiscountedTotals(prisma, p.order_id, order.outlet, discountAmount, loyaltyDiscount);

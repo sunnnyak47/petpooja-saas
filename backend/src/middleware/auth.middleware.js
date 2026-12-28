@@ -12,6 +12,22 @@ const logger = require('../config/logger');
 const prisma = require('../config/database').getDbClient();
 const { isPlatformRole } = require('../modules/superadmin/platform-rbac');
 const sessionService = require('../modules/auth/session.service');
+const { verifyOutletScope } = require('./outlet-scope.middleware');
+
+/**
+ * Whether a suspended tenant may still make this request. Suspension blocks
+ * WRITES; reads, login-adjacent self-service, billing (so they can pay) and
+ * support (so they can ask why) stay open — data is never hidden.
+ * @param {import('express').Request} req
+ * @returns {boolean}
+ */
+function suspendedTenantMayProceed(req) {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return true;
+  const url = req.originalUrl || req.url || '';
+  return url.startsWith('/api/auth/')
+    || url.startsWith('/api/billing/me/')
+    || url.startsWith('/api/support');
+}
 
 /**
  * Express middleware that verifies JWT access token.
@@ -114,16 +130,24 @@ async function authenticate(req, res, next) {
             where: { id: headOfficeId },
             select: { is_active: true },
           });
-          if (ho && ho.is_active === false) {
+          if (ho && ho.is_active === false && !suspendedTenantMayProceed(req)) {
             return res.status(403).json({
               success: false,
-              message: 'Your account has been suspended. Contact support.',
+              message: 'Your account has been suspended. Changes are blocked — contact support. Your data remains visible.',
+              code: 'ACCOUNT_SUSPENDED',
             });
           }
         }
       } catch (_) {
         // DB unreachable — allow through to avoid blocking valid sessions
       }
+
+      // Systematic outlet-scope verification (Batch 2A): a client-supplied
+      // outlet_id must belong to the caller's outlet/head office on EVERY
+      // authenticated route, not only routes that remembered
+      // enforceOutletScope. Verify-only (no req mutation). Fail-closed:
+      // ForbiddenError propagates to the error handler as 403.
+      await verifyOutletScope(req);
     }
 
     next();

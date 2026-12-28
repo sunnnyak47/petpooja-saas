@@ -262,6 +262,18 @@ Object.assign(superadminService, {
       update: { value: JSON.stringify(merged) },
       create: { key: superadminService.PLATFORM_SETTINGS_KEY, value: JSON.stringify(merged) },
     });
+    // Write-through (Batch 2C unification): keep the individual public
+    // branding keys in sync so getPublicSystemConfig/getBranding readers
+    // see Platform Settings edits immediately.
+    for (const key of ['platform_name', 'support_email', 'support_whatsapp', 'restaurant_app_url']) {
+      if (merged[key]) {
+        await prisma.systemConfig.upsert({
+          where: { key },
+          update: { value: String(merged[key]) },
+          create: { key, value: String(merged[key]) },
+        });
+      }
+    }
     return merged;
   },
 

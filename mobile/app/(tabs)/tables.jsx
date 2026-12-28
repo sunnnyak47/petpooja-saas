@@ -22,6 +22,7 @@ import { useOfflineTables } from '../../src/hooks/useOfflineTables';
 import { useOutlet } from '../../src/context/OutletContext';
 import { useCurrency } from '../../src/hooks/useCurrency';
 import QRScanner from '../../src/components/QRScanner';
+import api from '../../src/lib/api';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -285,6 +286,22 @@ function TableDetailModal({
   const router = useRouter();
   const { symbol } = useCurrency();
   const [elapsed, setElapsed] = useState(0);
+  const [staffList, setStaffList] = useState([]);
+  useEffect(() => {
+    if (!visible) return undefined;
+    let cancelled = false;
+    api.get('/staff').then((res) => {
+      const raw = res?.data?.items ?? res?.data ?? res?.items ?? res;
+      const list = Array.isArray(raw) ? raw : [];
+      if (!cancelled) {
+        setStaffList(list.map((w) => ({
+          id: String(w.user_id ?? w.id ?? ''),
+          name: w.name ?? w.full_name ?? 'Unnamed',
+        })).filter((w) => w.id));
+      }
+    }).catch(() => { if (!cancelled) setStaffList([]); });
+    return () => { cancelled = true; };
+  }, [visible]);
 
   useEffect(() => {
     if (!table || !table.sinceMs) return;
@@ -327,22 +344,23 @@ function TableDetailModal({
         </View>
 
         <ScrollView showsVerticalScrollIndicator={false}>
-          {/* Waiter row — assignment is order-level on the server and is not
-              wired in mobile yet; do not offer invented waiter names. */}
+          {/* Waiter row — real staff list, assignment saved on the server. */}
           <View style={styles.detailGrid}>
             <View style={styles.detailRow}>
               <View style={styles.detailLeft}>
                 <Ionicons name="person-outline" size={14} color="#94a3b8" />
                 <Text style={styles.detailLabel}>Waiter</Text>
               </View>
-              <Text style={[styles.detailValue, { color: '#94a3b8' }]}>Assign from web POS</Text>
+              <Text style={styles.detailValue}>
+                {staffList.find((w) => w.id === table.waiterId)?.name || 'Unassigned'}
+              </Text>
             </View>
 
             {/* Covers stepper */}
             <View style={styles.detailRow}>
               <View style={styles.detailLeft}>
                 <Ionicons name="people-outline" size={14} color="#94a3b8" />
-                <Text style={styles.detailLabel}>Covers (this device only)</Text>
+                <Text style={styles.detailLabel}>Covers</Text>
               </View>
               <View style={styles.stepper}>
                 <TouchableOpacity
@@ -403,6 +421,27 @@ function TableDetailModal({
               </View>
             )}
           </View>
+
+          {staffList.length > 0 && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 16 }}>
+              <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 20 }}>
+                {staffList.map((w) => {
+                  const active = table.waiterId === w.id;
+                  return (
+                    <TouchableOpacity
+                      key={w.id}
+                      style={[styles.statusChip, active
+                        ? { backgroundColor: '#2563eb', borderColor: '#2563eb' }
+                        : { backgroundColor: '#eff6ff', borderColor: '#2563eb55' }]}
+                      onPress={() => onAssignWaiter(table.id, active ? null : w.id)}
+                    >
+                      <Text style={[styles.statusChipText, { color: active ? '#fff' : '#2563eb' }]}>{w.name}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </ScrollView>
+          )}
 
           {/* Status changer */}
           <Text style={styles.sectionLabel}>Change Status</Text>
@@ -521,14 +560,18 @@ function TableDetailModal({
 
           <View style={styles.actionRow}>
             <TouchableOpacity
-              style={[styles.btnOutline, { flex: 1, opacity: 0.55 }]}
-              onPress={() => Alert.alert(
-                'Merge not available in mobile yet',
-                'Table merge is not wired to the server in the mobile app, so it is disabled here rather than pretending tables merged. Merge orders from the web POS (Running Orders).'
-              )}
+              style={[styles.btnOutline, { flex: 1, borderColor: '#2563eb' }]}
+              onPress={() => {
+                if (!isActive) {
+                  Alert.alert('Nothing to merge', 'Only a table with a live order can be merged into another table.');
+                  return;
+                }
+                onMerge?.(table);
+                onClose();
+              }}
             >
-              <Ionicons name="git-merge-outline" size={15} color="#94a3b8" />
-              <Text style={[styles.btnOutlineText, { color: '#94a3b8' }]}>Merge Table (web only)</Text>
+              <Ionicons name="git-merge-outline" size={15} color="#2563eb" />
+              <Text style={[styles.btnOutlineText, { color: '#2563eb' }]}>Merge Table</Text>
             </TouchableOpacity>
 
             {(table.status === 'bill_pending' || table.status === 'cleaning') && (
@@ -619,10 +662,8 @@ export default function TablesScreen() {
   const [quickVisible, setQuickVisible] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(true);
-  // Table merge is disabled in mobile (not wired to the server; the detail
-  // modal explains and points to web POS). mergeMode can no longer be
-  // entered from the UI; the state machine below is dormant until a real
-  // order-level merge is wired.
+  // Table merge is wired to POST /orders/tables/:id/merge (Batch 2):
+  // detail modal arms mergeMode with the source table, next tap picks target.
   const [mergeMode, setMergeMode] = useState(false);
   const [mergeSourceId, setMergeSourceId] = useState(null);
   const [showQRScanner, setShowQRScanner] = useState(false);
@@ -645,8 +686,9 @@ export default function TablesScreen() {
           capacity: Number.isFinite(cap) && cap > 0 ? cap : 4,
           status: t.status || 'available',
           waiter: null,
-          covers: 0,
-          order_id: null,
+          waiterId: t.waiter_id || null,
+          covers: Number(t.covers) || 0,
+          order_id: t.current_order_id || null,
           time_seated: null,
           orders: [],
           mergedWith: [],
@@ -735,7 +777,15 @@ export default function TablesScreen() {
   }, [updateStatus]);
 
   const handleUpdateCovers = useCallback((id, covers) => {
-    setTables(prev => prev.map(t => t.id === id ? { ...t, covers } : t));
+    let previous = 0;
+    setTables(prev => prev.map(t => {
+      if (t.id === id) { previous = t.covers; return { ...t, covers }; }
+      return t;
+    }));
+    api.patch(`/orders/tables/${id}/covers`, { covers }).catch(() => {
+      setTables(prev => prev.map(t => t.id === id ? { ...t, covers: previous } : t));
+      Alert.alert('Covers not saved', 'Could not update covers on the server. The change was reverted.');
+    });
   }, []);
 
   // Tick every 30s so cleaning timers + "ready to seat" reminders on cards stay live.
@@ -746,7 +796,15 @@ export default function TablesScreen() {
   }, []);
 
   const handleAssignWaiter = useCallback((id, waiterId) => {
-    setTables(prev => prev.map(t => t.id === id ? { ...t, waiterId } : t));
+    let previous = null;
+    setTables(prev => prev.map(t => {
+      if (t.id === id) { previous = t.waiterId; return { ...t, waiterId }; }
+      return t;
+    }));
+    api.patch(`/orders/tables/${id}/waiter`, { waiter_id: waiterId }).catch(() => {
+      setTables(prev => prev.map(t => t.id === id ? { ...t, waiterId: previous } : t));
+      Alert.alert('Waiter not saved', 'Could not assign the waiter on the server. The change was reverted.');
+    });
   }, []);
 
   const handleCardPress = useCallback((table) => {
@@ -761,29 +819,37 @@ export default function TablesScreen() {
         setMergeSourceId(null);
         return;
       }
-      // Execute merge
-      setTables(prev => prev.map(t => {
-        if (t.id === mergeSourceId) {
-          return {
-            ...t,
-            covers: t.covers + table.covers,
-            amount: t.amount + table.amount,
-            orders: [...t.orders, ...table.orders],
-            mergedWith: [...t.mergedWith, table.number],
-          };
-        }
-        if (t.id === table.id) {
-          return { ...t, status: 'empty', covers: 0, amount: 0, orders: [], mergedWith: [] };
-        }
-        return t;
-      }));
+      // Execute merge on the server (orders merge, covers add up, source
+      // table freed). Local state refreshes from the server afterwards —
+      // never pretend a merge happened locally.
+      const sourceId = mergeSourceId;
       setMergeMode(false);
       setMergeSourceId(null);
+      Alert.alert(
+        'Merge tables?',
+        `Merge this table into Table ${table.number}? Their orders and covers combine on Table ${table.number}.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Merge',
+            onPress: async () => {
+              try {
+                await api.post(`/orders/tables/${sourceId}/merge`, { target_table_id: table.id });
+                await refreshTables();
+                Alert.alert('Tables merged', `Orders combined on Table ${table.number}.`);
+              } catch (err) {
+                Alert.alert('Merge failed', err?.response?.data?.message || 'Could not merge tables on the server.');
+                refreshTables();
+              }
+            },
+          },
+        ],
+      );
       return;
     }
     setSelectedTable(table);
     setDetailVisible(true);
-  }, [mergeMode, mergeSourceId]);
+  }, [mergeMode, mergeSourceId, refreshTables]);
 
   const handleLongPress = useCallback((table) => {
     setQuickTable(table);
@@ -1044,6 +1110,7 @@ export default function TablesScreen() {
         onUpdateStatus={handleUpdateStatus}
         onUpdateCovers={handleUpdateCovers}
         onAssignWaiter={handleAssignWaiter}
+        onMerge={(table) => { setMergeSourceId(table.id); setMergeMode(true); }}
         tables={tables}
         mergeMode={mergeMode}
         setMergeMode={(v) => { setMergeMode(v); if (v) setMergeSourceId(null); }}

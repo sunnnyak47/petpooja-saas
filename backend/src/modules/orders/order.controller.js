@@ -11,6 +11,7 @@ const { calculateItemTax } = require('./tax.service');
 const { computeGrandTotal } = require('./pricing.service');
 const { resolveOutletTaxConfig } = require('../../utils/outlet');
 const { round2 } = require('../../utils/money');
+const discountPolicy = require('../discounts/discount.policy');
 
 /**
  * Recompute an order's tax + grand total from its surviving items, applying a
@@ -99,7 +100,7 @@ async function recomputeOrderWithDiscount(tx, orderId, outlet, requestedDiscount
 /** POST /api/orders */
 async function createOrder(req, res, next) {
   try {
-    const order = await orderService.createOrder(req.body, req.user.id);
+    const order = await orderService.createOrder(req.body, req.user.id, req.user);
     sendCreated(res, order, 'Order created successfully');
   } catch (error) { next(error); }
 }
@@ -168,9 +169,20 @@ async function getBillSummary(req, res, next) {
 /** POST /api/orders/:id/split-preview — compute equal/custom split portions */
 async function splitPreview(req, res, next) {
   try {
-    const summary = await splitService.getBillSummary(req.params.id, req.user.outlet_id || null);
-    const result = splitService.computeSplit(summary.balance_due > 0 ? summary.balance_due : summary.grand_total, req.body);
+    const result = await splitService.computeSplitForOrder(
+      req.params.id, req.body, req.user.outlet_id || null,
+    );
     sendSuccess(res, result, 'Split preview');
+  } catch (error) { next(error); }
+}
+
+/** POST /api/orders/:id/split — execute split (equal/amount/items) tenders */
+async function executeSplit(req, res, next) {
+  try {
+    const result = await splitService.executeSplit(
+      req.params.id, req.body, req.user.id, req.user.outlet_id || null,
+    );
+    sendSuccess(res, result, result.closed ? 'Split bill settled' : 'Split tenders recorded');
   } catch (error) { next(error); }
 }
 
@@ -212,7 +224,7 @@ async function voidOrder(req, res, next) {
 /** POST /api/orders/:id/refund */
 async function refundOrder(req, res, next) {
   try {
-    const result = await orderService.refundOrder(req.params.id, req.body, req.user.id);
+    const result = await orderService.refundOrder(req.params.id, req.body, req.user.id, req.user);
     sendSuccess(res, result, 'Refund processed');
   } catch (error) { next(error); }
 }
@@ -266,7 +278,7 @@ async function applyDiscount(req, res, next) {
   try {
     const prisma = getDbClient();
     const { id } = req.params;
-    const { discount_type, discount_value, discount_reason, coupon_code } = req.body;
+    const { discount_type, discount_value, discount_reason, coupon_code, manager_pin } = req.body;
 
     const order = await prisma.order.findFirst({
       where: { id, is_deleted: false },
@@ -275,45 +287,165 @@ async function applyDiscount(req, res, next) {
     if (!order) return sendError(res, 404, 'Order not found');
 
     const ALLOWED_STATUSES = ['created', 'confirmed', 'held'];
-    if (!ALLOWED_STATUSES.includes(order.status)) {
+    if (!ALLOWED_STATUSES.includes(order.status) || order.is_paid) {
       return sendError(res, 422, `Cannot apply discount on an order with status '${order.status}'`);
     }
+    // A bill with money already tendered must not shrink under the tenders.
+    const tendered = await prisma.payment.aggregate({
+      where: { order_id: id, status: 'success', is_deleted: false },
+      _sum: { amount: true },
+    });
+    if ((Number(tendered._sum.amount) || 0) > 0) {
+      return sendError(res, 422, 'Cannot change the discount after a payment has been tendered');
+    }
+        await require('../reports/eod.service').assertBusinessDayOpen(prisma, order.outlet_id);
 
     const subtotal = Number(order.subtotal) || 0;
-    let discount_amount = 0;
-    if (discount_type === 'percentage') {
-      // Cap percentage at 100% (defence-in-depth; Joi also enforces .max(100)).
-      discount_amount = subtotal * (Math.min(Number(discount_value) || 0, 100) / 100);
+    const couponCode = coupon_code ? String(coupon_code).trim().toUpperCase() : null;
+
+    // Resolve amount + authorisation BEFORE the write tx. Coupon amount is
+    // derived from the DB row (client type/value ignored); manual discounts
+    // are role-capped, with manager-PIN override for a higher cap.
+    let discountAmount;
+    let resolvedType = discount_type;
+    let resolvedValue = discount_value;
+    let auditExtra = {};
+    if (couponCode) {
+      const result = await discountPolicy.validateCouponCode(prisma, {
+        code: couponCode, outletId: order.outlet_id, orderTotal: subtotal,
+        customerId: order.customer_id || null, channel: 'pos',
+      });
+      if (!result.valid) return sendError(res, 400, result.message);
+      discountAmount = result.discountAmount;
+      resolvedType = result.discount.type;
+      resolvedValue = Number(result.discount.value);
+      auditExtra = { kind: 'coupon', discount_id: result.discount.id };
     } else {
-      discount_amount = Number(discount_value) || 0;
+      discountAmount = discount_type === 'percentage'
+        ? subtotal * (Math.min(Number(discount_value) || 0, 100) / 100)
+        : (Number(discount_value) || 0);
+      discountAmount = round2(Math.min(Math.max(discountAmount, 0), subtotal));
+      if (discountAmount > 0) {
+        if (!discount_reason || String(discount_reason).trim().length < 3) {
+          return sendError(res, 400, 'A discount reason is required');
+        }
+        const authorizer = await orderService.authorizerRoleFromPin(prisma, manager_pin, order.outlet_id);
+        const caps = await discountPolicy.loadDiscountCaps(prisma, order.outlet_id);
+        const check = discountPolicy.assertManualDiscountAllowed({
+          caps, actorRole: req.user.role, authorizerRole: authorizer?.role,
+          discountAmount, subtotal,
+        });
+        auditExtra = {
+          kind: 'manual', actor_role: req.user.role,
+          effective_role: check.effectiveRole, override: check.override,
+          authorized_by: authorizer?.user_id || null, cap_percent: check.cap.max_percent,
+        };
+      }
     }
-    // Never let the discount exceed the bill — prevents a negative grand_total.
-    discount_amount = Math.min(discount_amount, subtotal);
 
-    const loyalty_discount = Number(order.loyalty_discount) || 0;
+    const loyaltyDiscount = Number(order.loyalty_discount) || 0;
+    const previous = {
+      discount_amount: Number(order.discount_amount) || 0,
+      coupon_code: order.coupon_code || null,
+      grand_total: Number(order.grand_total),
+    };
 
-    // Recompute tax on the DISCOUNTED base and refresh round_off / grand_total via
-    // the shared tax engine so GST is no longer over-collected and the total stays
-    // a whole rupee in IN (whole cent in AU).
-    const totals = await recomputeOrderWithDiscount(prisma, id, order.outlet, discount_amount, loyalty_discount);
+    const updated = await prisma.$transaction(async (tx) => {
+      // Lock the order row so discount vs payment races serialise; re-check
+      // state under the lock (a tender may have landed since the pre-check).
+      if (typeof tx.$queryRawUnsafe === 'function') {
+        await tx.$queryRawUnsafe('SELECT id FROM orders WHERE id = $1::uuid FOR UPDATE', id);
+      }
+      const fresh = await tx.order.findFirst({ where: { id, is_deleted: false } });
+      if (!fresh || fresh.is_paid || !ALLOWED_STATUSES.includes(fresh.status)) {
+        const err = new Error(`Cannot apply discount on an order with status '${fresh?.status}'`);
+        err.statusCode = 422;
+        throw err;
+      }
+      const freshTendered = await tx.payment.aggregate({
+        where: { order_id: id, status: 'success', is_deleted: false },
+        _sum: { amount: true },
+      });
+      if ((Number(freshTendered._sum.amount) || 0) > 0) {
+        const err = new Error('Cannot change the discount after a payment has been tendered');
+        err.statusCode = 422;
+        throw err;
+      }
 
-    const updated = await prisma.order.update({
-      where: { id },
-      data: {
-        discount_type,
-        discount_value,
-        discount_amount: totals.discount_amount,
-        discount_reason: discount_reason || null,
-        coupon_code: coupon_code || null,
-        cgst: totals.cgst,
-        sgst: totals.sgst,
-        igst: totals.igst,
-        total_tax: totals.total_tax,
-        total_amount: totals.total_amount,
-        round_off: totals.round_off,
-        grand_total: totals.grand_total,
-      },
+      let discountId = null;
+      if (couponCode) {
+        const consumed = await discountPolicy.consumeCoupon(tx, {
+          code: couponCode, outletId: order.outlet_id, orderId: id,
+          customerId: order.customer_id || null, orderTotal: subtotal, channel: 'pos',
+        });
+        discountId = consumed.discount.id;
+        discountAmount = consumed.discountAmount;
+        await discountPolicy.releaseCouponUsage(tx, id, discountId);
+      } else {
+        // Manual discount (or removal) releases any coupon use on this order.
+        await discountPolicy.releaseCouponUsage(tx, id);
+      }
+
+      const totals = await recomputeOrderWithDiscount(tx, id, order.outlet, discountAmount, loyaltyDiscount);
+      const row = await tx.order.update({
+        where: { id },
+        data: {
+          discount_type: discountAmount > 0 ? resolvedType : null,
+          discount_value: discountAmount > 0 ? resolvedValue : 0,
+          discount_amount: totals.discount_amount,
+          discount_reason: discountAmount > 0 ? (discount_reason || (couponCode ? `Coupon: ${couponCode}` : null)) : null,
+          coupon_code: couponCode,
+          discount_id: discountId,
+          cgst: totals.cgst,
+          sgst: totals.sgst,
+          igst: totals.igst,
+          total_tax: totals.total_tax,
+          total_amount: totals.total_amount,
+          round_off: totals.round_off,
+          grand_total: totals.grand_total,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          user_id: req.user.id,
+          outlet_id: order.outlet_id,
+          action: couponCode ? 'COUPON_APPLIED' : 'DISCOUNT_APPLIED',
+          entity_type: 'order',
+          entity_id: id,
+          old_values: previous,
+          new_values: {
+            discount_amount: totals.discount_amount,
+            discount_type: resolvedType,
+            discount_value: resolvedValue,
+            discount_reason: discount_reason || null,
+            coupon_code: couponCode,
+            grand_total: totals.grand_total,
+            ...auditExtra,
+          },
+        },
+      });
+      return row;
     });
+
+    await prisma.auditLog.create({
+      data: {
+        user_id: req.user?.id || null,
+        outlet_id: order.outlet_id,
+        action: 'DISCOUNT_APPLIED',
+        entity_type: 'order',
+        entity_id: id,
+        old_values: { discount_amount: Number(order.discount_amount) || 0, grand_total: Number(order.grand_total) || 0 },
+        new_values: {
+          discount_type, discount_value,
+          discount_amount: totals.discount_amount,
+          discount_reason: discount_reason || null,
+          coupon_code: coupon_code || null,
+          grand_total: totals.grand_total,
+        },
+        ip_address: req.ip || null,
+        user_agent: req.get('User-Agent') || null,
+      },
+    }).catch(() => null);
 
     sendSuccess(res, updated, 'Discount applied successfully');
   } catch (error) { next(error); }
@@ -470,7 +602,7 @@ async function voidItem(req, res, next) {
 /** POST /api/orders/punch-kot */
 async function punchKOT(req, res, next) {
   try {
-    const result = await orderService.punchKOT(req.body, req.user.id);
+    const result = await orderService.punchKOT(req.body, req.user.id, req.user);
     sendCreated(res, result, 'Order punched & KOT sent to kitchen');
   } catch (error) { next(error); }
 }
@@ -556,7 +688,7 @@ async function assignCustomer(req, res, next) {
 module.exports = {
   createOrder, listOrders, getOrder, addItems,
   generateKOT, generateBill, updateStatus, processPayment,
-  getBillSummary, splitPreview, recordTender,
+  getBillSummary, splitPreview, executeSplit, recordTender,
   cancelOrder, voidOrder, refundOrder, transferTable, mergeOrder, syncOfflineOrders,
   sendEBill, applyDiscount, updateNotes, assignStaff, assignCustomer, voidItem, punchKOT, addTip,
 };

@@ -463,15 +463,15 @@ export default function AUIntegrationsPage() {
         })}
       </div>
 
-      {/* Google Reviews Panel — demo data until GBP API is live */}
-      {status?.google_reviews?.connected && reviews?.mock !== false && (
+      {/* Google Reviews — honest not-configured state (no GBP client yet) */}
+      {reviews && reviews.configured === false && (
         <SimulationBanner title="Google Reviews:">
-          The reviews below are sample/demo data, not your real Google reviews,
-          and replies are not posted to Google until the Google Business Profile
-          integration is connected.
+          Not connected — the Google Business Profile integration is not live
+          yet, so no reviews are shown and replies cannot be posted. Any
+          business/place details you save are stored for when it launches.
         </SimulationBanner>
       )}
-      {status?.google_reviews?.connected && reviews?.reviews?.length > 0 && (
+      {reviews?.reviews?.length > 0 && (
         <div className="rounded-2xl border" style={{ background: 'var(--bg-card)', borderColor: 'var(--border)' }}>
           <div className="p-5 border-b flex items-center justify-between" style={{ borderColor: 'var(--border)' }}>
             <div>

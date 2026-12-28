@@ -2,7 +2,7 @@
  * RefundModal — Process full or partial refunds on paid POS orders.
  * Supports: Full Refund · Partial Refund · Original Method · Cash Override · Loyalty Credit
  */
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import api from '../../lib/api';
 import Modal from '../Modal';
@@ -89,9 +89,28 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
   /* step-3 */
   const [reason, setReason]   = useState('');
   const [notes,  setNotes]    = useState('');
+  const [managerPin, setManagerPin] = useState('');
+  // One idempotency key per modal session: a double-tap / retry replays the
+  // same refund server-side instead of refunding twice.
+  const idempotencyKey = useRef(
+    (typeof crypto !== 'undefined' && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : `refund-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
 
   /* derived */
-  const maxAmount    = order?.grand_total ?? 0;
+  // Refundable = actually paid minus already refunded (not grand_total:
+  // a partially tendered or partially refunded bill refunds less).
+  const paidTotal = (order?.payments || [])
+    .filter((p) => p.status === 'success' && Number(p.amount) > 0)
+    .reduce((sum, p) => sum + Number(p.amount), 0);
+  const refundedTotal = Math.max(
+    Number(order?.refunded_amount) || 0,
+    (order?.payments || []).reduce((sum, p) => sum + (Number(p.amount) < 0 ? -Number(p.amount) : 0), 0),
+  );
+  const maxAmount = paidTotal > 0
+    ? Math.max(Math.round((paidTotal - refundedTotal) * 100) / 100, 0)
+    : (order?.grand_total ?? 0);
   const refundAmount = refundType === 'full'
     ? maxAmount
     : Math.min(parseFloat(customAmount || '0'), maxAmount);
@@ -109,9 +128,11 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
         ? `${reason} — ${notes.trim()}`
         : reason;
       return api.post(`/orders/${order.id}/refund`, {
-        amount:  refundAmount,
-        method:  refundMethod,
-        reason:  combinedReason,
+        refund_amount: refundAmount,
+        method: refundMethod === 'cash' ? 'cash' : 'original',
+        reason: combinedReason,
+        manager_pin: managerPin || undefined,
+        idempotency_key: idempotencyKey.current,
       });
     },
     onSuccess: () => {
@@ -140,6 +161,7 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
     setRefundMethod('original');
     setReason('');
     setNotes('');
+    setManagerPin('');
     onClose();
   }
 
@@ -404,11 +426,11 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
             {/* Option: loyalty */}
             <MethodOption
               id="loyalty"
-              selected={refundMethod === 'loyalty'}
-              onSelect={() => setRefundMethod('loyalty')}
+              selected={false}
+              onSelect={() => toast.error('Loyalty-credit refunds are not available yet — refund to original method or cash')}
               Icon={Star}
-              label="Credit to Loyalty"
-              description="Add credit to customer's loyalty account"
+              label="Credit to Loyalty (not available)"
+              description="Not wired yet — use original method or cash"
               iconColor="var(--warning)"
               iconBg="color-mix(in srgb, var(--warning) 15%, transparent)"
             />
@@ -506,6 +528,24 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
                   border:       '1px solid var(--border)',
                   color:        'var(--text-primary)',
                 }}
+              />
+            </div>
+
+            {/* Manager PIN — required for cashier logins; manager/owner may skip */}
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                Manager PIN (cashier logins)
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                autoComplete="off"
+                value={managerPin}
+                onChange={(e) => setManagerPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="••••"
+                className="rounded-xl px-4 py-3 text-sm outline-none"
+                style={{ background: 'var(--bg-hover)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
               />
             </div>
 

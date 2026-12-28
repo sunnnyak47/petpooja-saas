@@ -3,9 +3,9 @@
  *
  * Creates a Razorpay Payment Link for an issued {@link SubscriptionInvoice} and
  * reconciles payment (via the success callback or the billing webhook), marking
- * the invoice paid and advancing the subscription. Falls back to a deterministic
- * mock when Razorpay keys are absent so the pilot flow works end-to-end without
- * live credentials. No secrets are ever stored in code — keys come from env.
+ * the invoice paid and advancing the subscription. When Razorpay keys are
+ * absent it fails honestly with 503 — never a mock payment link (Batch 2A).
+ * No secrets are ever stored in code — keys come from env.
  *
  * @module modules/headoffice/billing.collection.service
  */
@@ -13,11 +13,21 @@
 const crypto = require('crypto');
 const { getDbClient } = require('../../config/database');
 const logger = require('../../config/logger');
-const { BadRequestError, NotFoundError } = require('../../utils/errors');
+const { BadRequestError, NotFoundError, ServiceUnavailableError } = require('../../utils/errors');
 
-const RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID || '';
-const RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || '';
-const RAZORPAY_WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || '';
+function razorpayKeys() {
+  return {
+    keyId: process.env.RAZORPAY_KEY_ID || '',
+    keySecret: process.env.RAZORPAY_KEY_SECRET || '',
+    webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || '',
+  };
+}
+
+/** @returns {boolean} whether Razorpay checkout can be offered at all */
+function isRazorpayConfigured() {
+  const { keyId, keySecret } = razorpayKeys();
+  return Boolean(keyId && keySecret);
+}
 
 const NEXT_BILLING_DAYS = 30;
 
@@ -46,12 +56,12 @@ async function createPaymentLink(invoiceId) {
   let linkId;
   let linkUrl;
 
-  if (!RAZORPAY_KEY_ID || !RAZORPAY_KEY_SECRET) {
-    logger.warn('Razorpay not configured — issuing mock payment link', { invoiceId });
-    linkId = `plink_mock_${invoice.invoice_number}`;
-    linkUrl = `https://rzp.io/i/mock/${invoice.invoice_number}`;
-  } else {
-    const auth = Buffer.from(`${RAZORPAY_KEY_ID}:${RAZORPAY_KEY_SECRET}`).toString('base64');
+  const { keyId, keySecret } = razorpayKeys();
+  if (!keyId || !keySecret) {
+    throw new ServiceUnavailableError('Online payment is not configured on this server. Contact support to pay this invoice.');
+  }
+  {
+    const auth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
     const response = await fetch('https://api.razorpay.com/v1/payment_links', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Basic ${auth}` },
@@ -112,17 +122,45 @@ async function markInvoicePaid(invoiceId, paymentRef = {}) {
 
     if (invoice.subscription_id) {
       const nextBilling = new Date(now.getTime() + NEXT_BILLING_DAYS * 24 * 60 * 60 * 1000);
+      const data = {
+        status: 'active',
+        last_payment_at: now,
+        next_billing_at: nextBilling,
+        expires_at: nextBilling,
+        grace_until: null,
+        suspended_at: null,
+      };
+      // Trial->paid upgrade invoice: switch the subscription onto the bought
+      // plan and end the trial. Plan identity travels in invoice.notes JSON
+      // (written by billing.upgrade.service) so webhook-paid upgrades apply
+      // exactly like checkout-verified ones.
+      if (invoice.invoice_kind === 'upgrade') {
+        let meta = {};
+        try { meta = JSON.parse(invoice.notes || '{}'); } catch (_) { meta = {}; }
+        if (meta.plan_id) data.plan_id = meta.plan_id;
+        if (meta.plan_code) data.plan_name = meta.plan_code;
+        if (meta.amount != null) data.amount = meta.amount;
+        data.trial_ends_at = null;
+      }
       await tx.subscription.update({
         where: { id: invoice.subscription_id },
-        data: {
-          status: 'active',
-          last_payment_at: now,
-          next_billing_at: nextBilling,
-          grace_until: null,
-          suspended_at: null,
-        },
+        data,
       });
     }
+    await tx.auditLog.create({
+      data: {
+        action: invoice.invoice_kind === 'upgrade' ? 'SUBSCRIPTION_UPGRADED' : 'SUBSCRIPTION_INVOICE_PAID',
+        entity_type: 'subscription_invoice',
+        entity_id: invoice.id,
+        new_values: {
+          invoice_number: invoice.invoice_number,
+          total: Number(invoice.total),
+          currency: invoice.currency,
+          razorpay_payment_id: paymentRef.razorpay_payment_id || null,
+          head_office_id: invoice.head_office_id,
+        },
+      },
+    }).catch(() => null);
     logger.info('Invoice marked paid', { invoiceId, subscriptionId: invoice.subscription_id });
     return updated;
   });
@@ -135,8 +173,12 @@ async function markInvoicePaid(invoiceId, paymentRef = {}) {
  * @returns {boolean}
  */
 function verifyWebhookSignature(signature, rawBody) {
-  if (!RAZORPAY_WEBHOOK_SECRET) return process.env.NODE_ENV !== 'production';
-  const expected = crypto.createHmac('sha256', RAZORPAY_WEBHOOK_SECRET).update(rawBody).digest('hex');
+  const { webhookSecret } = razorpayKeys();
+  // Fail closed in every environment: without the secret the sender cannot
+  // be authenticated, and an unauthenticated webhook must never mark an
+  // invoice paid.
+  if (!webhookSecret || !signature) return false;
+  const expected = crypto.createHmac('sha256', webhookSecret).update(rawBody).digest('hex');
   try {
     return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature || ''));
   } catch {
@@ -176,11 +218,31 @@ async function handleWebhookEvent(event) {
     logger.warn('Billing webhook: no matching invoice', { type });
     return { handled: false };
   }
+  // Amount binding: the captured amount must equal the invoice total.
+  // Payment-link/order entities carry amount in minor units; a mismatch
+  // (partial payment, wrong invoice, tampered link) never marks paid.
+  const entityAmount = entity.amount_paid ?? entity.amount;
+  if (entityAmount != null) {
+    const expectedMinor = Math.round(Number(invoice.total) * 100);
+    if (Number(entityAmount) !== expectedMinor) {
+      logger.warn('Billing webhook amount mismatch — not marking paid', {
+        invoiceId: invoice.id, entityAmount, expectedMinor,
+      });
+      return { handled: false, reason: 'amount_mismatch' };
+    }
+  }
+  if (entity.currency && invoice.currency
+      && String(entity.currency).toUpperCase() !== String(invoice.currency).toUpperCase()) {
+    logger.warn('Billing webhook currency mismatch — not marking paid', { invoiceId: invoice.id });
+    return { handled: false, reason: 'currency_mismatch' };
+  }
   await markInvoicePaid(invoice.id, { razorpay_payment_id: paymentId });
   return { handled: true, invoiceId: invoice.id };
 }
 
 module.exports = {
+  isRazorpayConfigured,
+  razorpayKeys,
   createPaymentLink,
   markInvoicePaid,
   verifyWebhookSignature,

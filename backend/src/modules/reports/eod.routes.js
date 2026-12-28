@@ -9,7 +9,7 @@ const eod     = require('./eod.service');
 const { authenticate }     = require('../../middleware/auth.middleware');
 const { hasPermission, enforceOutletScope } = require('../../middleware/rbac.middleware');
 const { validate }         = require('../../middleware/validate.middleware');
-const { saveDraftSchema, lockEODSchema } = require('./eod.validation');
+const { saveDraftSchema, lockEODSchema, reopenEODSchema } = require('./eod.validation');
 const { sendSuccess }      = require('../../utils/response');
 const { BadRequestError, ForbiddenError } = require('../../utils/errors');
 const { getDbClient }      = require('../../config/database');
@@ -80,6 +80,17 @@ router.get('/history', authenticate, hasPermission('VIEW_REPORTS'), enforceOutle
   } catch (e) { next(e); }
 });
 
+/* ── GET /api/reports/eod/reconcile?date= — payments/refunds/due/tax vs orders ── */
+router.get('/reconcile', authenticate, hasPermission('VIEW_REPORTS'), enforceOutletScope, async (req, res, next) => {
+  try {
+    const outletId = await resolveOutletId(req);
+    assertValidDate(req.query.date);
+    const date = req.query.date || new Date().toISOString().slice(0, 10);
+    const data = await eod.reconcileDay(outletId, date);
+    sendSuccess(res, data, data.reconciled ? 'Day reconciled' : 'Day has reconciliation mismatches');
+  } catch (e) { next(e); }
+});
+
 /* ── GET /api/reports/eod/:date — get report for a specific date ── */
 router.get('/:date', authenticate, hasPermission('VIEW_REPORTS'), enforceOutletScope, async (req, res, next) => {
   try {
@@ -121,6 +132,15 @@ router.post('/lock', authenticate, hasPermission('MANAGE_POS'), enforceOutletSco
     if (!report_id) return res.status(400).json({ success: false, message: 'report_id required' });
     const report = await eod.lockEOD(outletId, report_id, req.user.id);
     sendSuccess(res, report, 'EOD report locked successfully');
+  } catch (e) { next(e); }
+});
+
+/* ── POST /api/reports/eod/reopen — owner/manager only, reason + audit ── */
+router.post('/reopen', authenticate, hasPermission('MANAGE_POS'), enforceOutletScope, validate(reopenEODSchema), async (req, res, next) => {
+  try {
+    const outletId = await resolveOutletId(req);
+    const report = await eod.reopenEOD(outletId, req.body.report_id, req.user, req.body.reason);
+    sendSuccess(res, report, 'EOD day reopened');
   } catch (e) { next(e); }
 });
 

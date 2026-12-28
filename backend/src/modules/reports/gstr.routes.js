@@ -21,6 +21,6 @@ router.get('/gstr3b', authenticate, hasPermission('VIEW_REPORTS'), enforceOutlet
 router.get('/gstr1/export', authenticate, hasPermission('VIEW_REPORTS'), enforceOutletScope, gstExports.downloadGstr1Export);
 
 /** GET /api/gst/orders/:orderId/invoice.pdf — GST tax invoice PDF (tenant-checked per order). */
-router.get('/orders/:orderId/invoice.pdf', authenticate, hasPermission('VIEW_REPORTS'), gstExports.downloadInvoicePdf);
+router.get('/orders/:orderId/invoice.pdf', authenticate, enforceOutletScope, hasPermission('VIEW_REPORTS'), gstExports.downloadInvoicePdf);
 
 module.exports = router;

@@ -192,8 +192,30 @@ async function sendOrderReadySms(phone, orderNumber, outletName = 'our kitchen')
   return sendTemplatedSms(phone, 'ORDER_READY', { orderNumber, outletName });
 }
 
+/** Whether MSG91 SMS is configured. Unconfigured = honest not-sent. */
+function isSmsConfigured() {
+  return Boolean(process.env.MSG91_AUTH_KEY);
+}
+
+/**
+ * Sends a password-reset OTP via the DLT OTP template.
+ * @returns {Promise<{sent:boolean, reason?:string}>} never fake-sent
+ */
+async function sendOtpSms(phone, otp) {
+  if (!isSmsConfigured()) return { sent: false, reason: 'sms_not_configured' };
+  try {
+    const result = await sendTemplatedSms(phone, 'OTP', { otp });
+    return result && result.sent ? { sent: true } : { sent: false, reason: result?.reason || 'sms_send_failed' };
+  } catch (err) {
+    logger.error('OTP SMS failed', { error: err.message });
+    return { sent: false, reason: 'sms_send_failed' };
+  }
+}
+
 module.exports = {
   sendSms,
+  isSmsConfigured,
+  sendOtpSms,
   sendOrderReadySms,
   sendTemplatedSms,
   TEMPLATES,

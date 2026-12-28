@@ -3,6 +3,7 @@
  */
 const superadminService = require('./superadmin.service');
 const onboardingService = require('../onboarding/onboarding.service');
+const sessionService = require('../auth/session.service');
 const { sendSuccess, sendError } = require('../../utils/response');
 
 const superadminController = {
@@ -593,6 +594,18 @@ const superadminController = {
     try {
       const result = await superadminService.deactivateStaff(req.params.id, req.user);
       sendSuccess(res, result, 'Platform staff deactivated');
+    } catch (err) { next(err); }
+  },
+
+  /** POST /api/superadmin/users/:id/revoke-sessions */
+  async revokeUserSessions(req, res, next) {
+    try {
+      const result = await sessionService.revokeAllSessions(req.params.id, {
+        reason: 'platform_admin_revoke',
+        actorId: req.user?.id || null,
+        auditInfo: { ip: req.ip, user_agent: req.get('User-Agent') },
+      });
+      sendSuccess(res, result, `Signed out ${result.count} session(s)`);
     } catch (err) { next(err); }
   },
 

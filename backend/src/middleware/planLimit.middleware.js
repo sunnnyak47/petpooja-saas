@@ -64,8 +64,11 @@ function evaluateSubscription(subscription, now = new Date()) {
     }
     return { blocked: false };
   }
-  if (status === 'past_due') {
-    // Dunning grace window: writes continue until grace_until passes.
+  if (status === 'past_due' || status === 'grace') {
+    // Dunning grace window: writes continue until grace_until passes, then
+    // block (reads/login stay open — this middleware guards writes only).
+    // 'grace' is the dunning final-warning state; it must block once the
+    // window elapses even if the dunning cron has not run yet.
     if (subscription.grace_until && new Date(subscription.grace_until).getTime() > now.getTime()) {
       return { blocked: false };
     }

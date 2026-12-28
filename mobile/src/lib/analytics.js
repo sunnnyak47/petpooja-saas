@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import api from './api';
 
 const EVENTS_KEY = 'analytics_events';
 const BATCH_SIZE = 20;
@@ -43,22 +44,34 @@ class Analytics {
     const events = [...this.queue];
     this.queue = [];
 
-    // No /analytics/events endpoint exists on the backend, so events are
-    // kept on-device only (capped below) instead of POSTing into a 404.
-    // Wire this to a real ingestion endpoint before relying on the data.
+    // POST to the real ingestion endpoint (tenant scope is stamped from
+    // the auth token server-side). On failure (offline / logged out) the
+    // events are kept on-device (capped) and retried by flushStored().
     try {
-      const existing = await AsyncStorage.getItem(EVENTS_KEY);
-      const stored = existing ? JSON.parse(existing) : [];
-      stored.push(...events);
-      // Keep max 500 events locally
-      const trimmed = stored.slice(-500);
-      await AsyncStorage.setItem(EVENTS_KEY, JSON.stringify(trimmed));
-    } catch {}
+      await api.post('/analytics/events', { events });
+    } catch {
+      try {
+        const existing = await AsyncStorage.getItem(EVENTS_KEY);
+        const stored = existing ? JSON.parse(existing) : [];
+        stored.push(...events);
+        await AsyncStorage.setItem(EVENTS_KEY, JSON.stringify(stored.slice(-500)));
+      } catch {}
+    }
   }
 
   async flushStored() {
-    // Nothing to flush to (see flush()); stored events stay on-device.
-    return;
+    try {
+      const existing = await AsyncStorage.getItem(EVENTS_KEY);
+      const stored = existing ? JSON.parse(existing) : [];
+      if (!stored.length) return;
+      // Endpoint accepts max 50 per batch.
+      for (let i = 0; i < stored.length; i += 50) {
+        await api.post('/analytics/events', { events: stored.slice(i, i + 50) });
+      }
+      await AsyncStorage.removeItem(EVENTS_KEY);
+    } catch {
+      // Still offline/logged out — keep the on-device queue for next time.
+    }
   }
 }
 

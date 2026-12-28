@@ -110,7 +110,7 @@ router.post('/expenses', authenticate, MANAGE, enforceOutletScope, async (req, r
 });
 
 /** PATCH /api/expenses/:id */
-router.patch('/expenses/:id', authenticate, MANAGE, async (req, res, next) => {
+router.patch('/expenses/:id', authenticate, enforceOutletScope, MANAGE, async (req, res, next) => {
   try {
     const prisma = getDbClient();
     const { title, description, amount, category, expense_date, payment_method, notes } = req.body;
@@ -153,7 +153,7 @@ router.patch('/expenses/:id', authenticate, MANAGE, async (req, res, next) => {
 });
 
 /** DELETE /api/expenses/:id */
-router.delete('/expenses/:id', authenticate, MANAGE, async (req, res, next) => {
+router.delete('/expenses/:id', authenticate, enforceOutletScope, MANAGE, async (req, res, next) => {
   try {
     const prisma = getDbClient();
 

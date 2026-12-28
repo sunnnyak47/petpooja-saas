@@ -38,6 +38,81 @@ function computeGrandTotal(totalAmount, countryCode) {
   return { grandTotal, roundOff };
 }
 
+
+/**
+ * Enforces modifier (addon-group) rules for one cart line and resolves the
+ * chosen addons from DB rows — client-supplied names/prices are never read.
+ *
+ * Rules (Batch 2, workflow QA "modifier min/max/required not enforced"):
+ *  - every requested addon must exist on this menu item and be active;
+ *  - duplicate addon entries are rejected (use quantity);
+ *  - per addon group attached to the item: distinct selections must be
+ *    >= max(min_selection, is_required ? 1 : 0) and <= max_selection
+ *    (when max_selection > 0). Groups with no active addons on the item
+ *    cannot be satisfied and are skipped rather than blocking the sale.
+ *
+ * @param {object} menuItem - DB menu item with addons[] (each may carry addon_group)
+ * @param {Array} requested - [{ addon_id, quantity }]
+ * @returns {{orderAddons: Array, addonsTotal: number}}
+ */
+function resolveModifiers(menuItem, requested) {
+  const reqs = Array.isArray(requested) ? requested : [];
+  const seen = new Set();
+  const orderAddons = [];
+  let addonsTotal = 0;
+  const selectionsByGroup = new Map();
+
+  for (const addonReq of reqs) {
+    if (seen.has(addonReq.addon_id)) {
+      throw new BadRequestError(`Duplicate modifier for ${menuItem.name} — use quantity instead`);
+    }
+    seen.add(addonReq.addon_id);
+    const addon = (menuItem.addons || []).find((a) => a.id === addonReq.addon_id);
+    if (!addon) throw new BadRequestError(`Addon not found: ${addonReq.addon_id}`);
+    if (addon.is_active === false) {
+      throw new BadRequestError(`Modifier '${addon.name}' is not available for ${menuItem.name}`);
+    }
+    const qty = addonReq.quantity || 1;
+    if (!Number.isInteger(qty) || qty < 1 || qty > 20) {
+      throw new BadRequestError(`Invalid modifier quantity for '${addon.name}'`);
+    }
+    addonsTotal += Number(addon.price) * qty;
+    orderAddons.push({
+      addon_id: addon.id,
+      name: addon.name,
+      price: Number(addon.price),
+      quantity: qty,
+    });
+    const groupId = addon.addon_group_id || addon.addon_group?.id;
+    if (groupId) selectionsByGroup.set(groupId, (selectionsByGroup.get(groupId) || 0) + 1);
+  }
+
+  // Group rules from the groups actually attached to this item's addons.
+  const groups = new Map();
+  for (const addon of menuItem.addons || []) {
+    const group = addon.addon_group;
+    if (group && addon.is_active !== false && !groups.has(group.id)) groups.set(group.id, group);
+  }
+  for (const group of groups.values()) {
+    if (group.is_active === false) continue;
+    const selected = selectionsByGroup.get(group.id) || 0;
+    const min = Math.max(Number(group.min_selection) || 0, group.is_required ? 1 : 0);
+    const max = Number(group.max_selection) || 0;
+    if (selected < min) {
+      throw new BadRequestError(
+        `Please choose at least ${min} option(s) from '${group.name}' for ${menuItem.name}`,
+      );
+    }
+    if (max > 0 && selected > max) {
+      throw new BadRequestError(
+        `Choose at most ${max} option(s) from '${group.name}' for ${menuItem.name}`,
+      );
+    }
+  }
+
+  return { orderAddons, addonsTotal };
+}
+
 /**
  * Build the order-item rows from a request payload and accumulate the subtotal
  * and per-item tax. Pure: no DB, no mutation of inputs other than the rows it
@@ -73,26 +148,13 @@ function buildOrderItems(items, menuItemMap, taxConfig) {
     if (item.variant_id) {
       const variant = menuItem.variants.find((v) => v.id === item.variant_id);
       if (!variant) throw new BadRequestError(`Variant not found for ${menuItem.name}`);
+      if (variant.is_active === false) throw new BadRequestError(`Variant '${variant.name}' is not available for ${menuItem.name}`);
       variantPrice = Number(variant.price_addition);
       variantName = variant.name;
     }
 
-    let addonsTotal = 0;
-    const orderAddons = [];
-    if (item.addons && item.addons.length > 0) {
-      for (const addonReq of item.addons) {
-        const addon = menuItem.addons.find((a) => a.id === addonReq.addon_id);
-        if (!addon) throw new BadRequestError(`Addon not found: ${addonReq.addon_id}`);
-        const addonLineTotal = Number(addon.price) * (addonReq.quantity || 1);
-        addonsTotal += addonLineTotal;
-        orderAddons.push({
-          addon_id: addon.id,
-          name: addon.name,
-          price: Number(addon.price),
-          quantity: addonReq.quantity || 1,
-        });
-      }
-    }
+    // Modifier rules + DB prices (client price/name fields are ignored).
+    const { orderAddons, addonsTotal } = resolveModifiers(menuItem, item.addons);
 
     // variantPrice may be negative (smaller size below base). Floor the effective
     // per-unit price at 0 so a variant can never produce a negative charge.
@@ -170,4 +232,4 @@ function computeOrderTotals(subtotal, taxConfig, countryCode, taxPaise) {
   return { cgst, sgst, igst, totalTax, totalAmount, grandTotal, roundOff };
 }
 
-module.exports = { buildOrderItems, computeOrderTotals, computeGrandTotal };
+module.exports = { buildOrderItems, computeOrderTotals, computeGrandTotal, resolveModifiers };

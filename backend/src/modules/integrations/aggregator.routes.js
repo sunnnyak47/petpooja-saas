@@ -29,7 +29,7 @@ const logger = require('../../config/logger');
 ══════════════════════════════════════════════════════ */
 
 /** GET /api/aggregators/platforms — list platform definitions */
-router.get('/platforms', authenticate, (req, res) => {
+router.get('/platforms', authenticate, enforceOutletScope, (req, res) => {
   const platforms = Object.entries(agg.PLATFORMS).map(([id, p]) => ({
     id, name: p.name, region: p.region, color: p.color, commission: p.commission,
   }));
@@ -237,7 +237,7 @@ router.get('/orders/stats', authenticate, enforceOutletScope, async (req, res, n
 });
 
 /** POST /api/aggregators/orders/:id/accept */
-router.post('/orders/:id/accept', authenticate, hasPermission('MANAGE_ORDERS'), validate(acceptAggOrderSchema), async (req, res, next) => {
+router.post('/orders/:id/accept', authenticate, enforceOutletScope, hasPermission('MANAGE_ORDERS'), validate(acceptAggOrderSchema), async (req, res, next) => {
   try {
     const order = await agg.acceptOnlineOrder(req.params.id, req.body.prep_time);
     sendSuccess(res, order, 'Order accepted');
@@ -245,7 +245,7 @@ router.post('/orders/:id/accept', authenticate, hasPermission('MANAGE_ORDERS'), 
 });
 
 /** POST /api/aggregators/orders/:id/reject */
-router.post('/orders/:id/reject', authenticate, hasPermission('MANAGE_ORDERS'), validate(rejectAggOrderSchema), async (req, res, next) => {
+router.post('/orders/:id/reject', authenticate, enforceOutletScope, hasPermission('MANAGE_ORDERS'), validate(rejectAggOrderSchema), async (req, res, next) => {
   try {
     const order = await agg.rejectOnlineOrder(req.params.id, req.body.reason || 'Rejected by restaurant');
     sendSuccess(res, order, 'Order rejected');
@@ -253,7 +253,7 @@ router.post('/orders/:id/reject', authenticate, hasPermission('MANAGE_ORDERS'), 
 });
 
 /** POST /api/aggregators/orders/:id/ready */
-router.post('/orders/:id/ready', authenticate, hasPermission('MANAGE_ORDERS'), async (req, res, next) => {
+router.post('/orders/:id/ready', authenticate, enforceOutletScope, hasPermission('MANAGE_ORDERS'), async (req, res, next) => {
   try {
     const order = await agg.markOrderReady(req.params.id);
     sendSuccess(res, order, 'Order marked ready');
@@ -275,14 +275,14 @@ router.get('/logs', authenticate, enforceOutletScope, async (req, res, next) => 
 
 /* ── Per-channel pricing (Phase 1) ──────────────────────────────────────── */
 /** GET /api/aggregators/pricing/:platform — saved markup config */
-router.get('/pricing/:platform', authenticate, hasPermission('MANAGE_POS'), async (req, res, next) => {
+router.get('/pricing/:platform', authenticate, enforceOutletScope, hasPermission('MANAGE_POS'), async (req, res, next) => {
   try {
     const outletId = req.user.outlet_id || req.query.outlet_id;
     sendSuccess(res, await pricingService.getChannelPricing(outletId, req.params.platform), 'Channel pricing retrieved');
   } catch (e) { next(e); }
 });
 /** PUT /api/aggregators/pricing/:platform — { type, value, enabled } */
-router.put('/pricing/:platform', authenticate, hasPermission('MANAGE_POS'), async (req, res, next) => {
+router.put('/pricing/:platform', authenticate, enforceOutletScope, hasPermission('MANAGE_POS'), async (req, res, next) => {
   try {
     const outletId = req.user.outlet_id || req.query.outlet_id;
     const saved = await pricingService.setChannelPricing(outletId, req.params.platform, req.body);
@@ -290,7 +290,7 @@ router.put('/pricing/:platform', authenticate, hasPermission('MANAGE_POS'), asyn
   } catch (e) { next(e); }
 });
 /** GET /api/aggregators/pricing/:platform/preview — margin preview vs live menu */
-router.get('/pricing/:platform/preview', authenticate, hasPermission('MANAGE_POS'), async (req, res, next) => {
+router.get('/pricing/:platform/preview', authenticate, enforceOutletScope, hasPermission('MANAGE_POS'), async (req, res, next) => {
   try {
     const outletId = req.user.outlet_id || req.query.outlet_id;
     sendSuccess(res, await pricingService.previewChannelMenu(outletId, req.params.platform), 'Margin preview generated');
@@ -299,7 +299,7 @@ router.get('/pricing/:platform/preview', authenticate, hasPermission('MANAGE_POS
 
 /* ── Manual status push-back (Phase 2) ──────────────────────────────────── */
 /** POST /api/aggregators/orders/:orderId/status — push order status to the aggregator */
-router.post('/orders/:orderId/status', authenticate, hasPermission('MANAGE_POS'), async (req, res, next) => {
+router.post('/orders/:orderId/status', authenticate, enforceOutletScope, hasPermission('MANAGE_POS'), async (req, res, next) => {
   try {
     const result = await aggStatus.pushStatus(req.params.orderId, req.body.status);
     sendSuccess(res, result, 'Status pushed to aggregator');

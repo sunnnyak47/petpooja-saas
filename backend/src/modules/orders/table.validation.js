@@ -97,6 +97,18 @@ const saveFloorPlanSchema = Joi.object({
   ).default([]),
 });
 
+const updateCoversSchema = Joi.object({
+  covers: Joi.number().integer().min(0).max(50).required(),
+});
+
+const assignWaiterSchema = Joi.object({
+  waiter_id: Joi.string().uuid().allow(null).required(),
+});
+
+const mergeTableSchema = Joi.object({
+  target_table_id: Joi.string().uuid().required(),
+});
+
 module.exports = {
   createTableSchema,
   updateTableStatusSchema,
@@ -106,4 +118,7 @@ module.exports = {
   createTableAreaSchema,
   updateTableAreaSchema,
   saveFloorPlanSchema,
+  updateCoversSchema,
+  assignWaiterSchema,
+  mergeTableSchema,
 };
