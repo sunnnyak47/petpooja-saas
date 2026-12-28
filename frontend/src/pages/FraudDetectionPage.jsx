@@ -295,9 +295,9 @@ export default function FraudDetectionPage() {
   });
 
   const invalidate = () => {
-    qc.invalidateQueries(['fraud-alerts', outletId]);
-    qc.invalidateQueries(['fraud-stats', outletId]);
-    qc.invalidateQueries(['fraud-risks', outletId]);
+    qc.invalidateQueries({ queryKey: ['fraud-alerts', outletId] });
+    qc.invalidateQueries({ queryKey: ['fraud-stats', outletId] });
+    qc.invalidateQueries({ queryKey: ['fraud-risks', outletId] });
   };
 
   const handleScan = async () => {

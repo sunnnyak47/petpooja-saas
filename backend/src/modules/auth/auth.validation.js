@@ -20,7 +20,7 @@ const registerSchema = Joi.object({
   phone: phoneRequired,
   password: Joi.string().pattern(passwordRegex).required()
     .messages({ 'string.pattern.base': 'Password must be 8-50 chars with uppercase, lowercase, number, and special character' }),
-  role: Joi.string().valid('owner', 'manager', 'cashier', 'kitchen_staff', 'delivery_boy').default('cashier'),
+  role: Joi.string().valid('owner', 'manager', 'cashier', 'waiter', 'kitchen_staff', 'delivery_boy').default('cashier'),
   outlet_id: Joi.string().uuid().optional(),
 });
 

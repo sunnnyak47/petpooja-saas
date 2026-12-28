@@ -40,6 +40,7 @@ router.post('/purchase-orders', authenticate, MANAGE, validate(createPurchaseOrd
 router.get('/purchase-orders/:id', authenticate, enforceOutletScope, VIEW, c.getPurchaseOrder);
 router.patch('/purchase-orders/:id', authenticate, enforceOutletScope, MANAGE, validate(updatePurchaseOrderSchema), c.updatePurchaseOrder);
 router.delete('/purchase-orders/:id', authenticate, enforceOutletScope, MANAGE, c.deletePurchaseOrder);
+router.post('/purchase-orders/:id/duplicate', authenticate, enforceOutletScope, MANAGE, c.duplicatePurchaseOrder);
 router.post('/purchase-orders/:id/approve', authenticate, enforceOutletScope, MANAGE, c.approvePurchaseOrder);
 router.post('/purchase-orders/:id/receive', authenticate, MANAGE, validate(receivePurchaseOrderSchema), enforceOutletScope, c.receivePurchaseOrder);
 

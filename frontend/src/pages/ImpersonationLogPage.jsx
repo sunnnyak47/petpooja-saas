@@ -28,9 +28,9 @@ function formatDate(dt) {
 export default function ImpersonationLogPage() {
   const [search, setSearch] = useState('');
 
-  const { data: logs = [], isLoading } = useQuery({
+  const { data: logs = [], isLoading, isError, refetch } = useQuery({
     queryKey: ['impersonation-log'],
-    queryFn: () => api.get('/superadmin/impersonation-log').then(r => r.data),
+    queryFn: () => api.get('/superadmin/impersonation-log').then(r => Array.isArray(r.data) ? r.data : (r.data?.logs || [])),
     staleTime: 30_000,
   });
 
@@ -53,6 +53,13 @@ export default function ImpersonationLogPage() {
           Complete audit trail of all superadmin impersonation sessions
         </p>
       </div>
+
+      {isError && (
+        <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-sm flex items-center justify-between" role="alert">
+          <span style={{ color: 'var(--text-primary)' }}>Could not load the impersonation log.</span>
+          <button onClick={() => refetch()} className="btn-secondary btn-sm">Retry</button>
+        </div>
+      )}
 
       {/* Stats */}
       <div className="grid grid-cols-3 gap-4">

@@ -411,22 +411,32 @@ export default function POSPage() {
         return sum + ((itemBase + addonsTotal) * item.quantity * (item.gst_rate ?? item.tax_rate ?? defaultGstRate) / 100);
       }, 0);
     }
-    // BOGO: deduct the free item's unit price from the total
-    const bogoDeduction = discount?.type === 'bogo' ? (Number(discount.value) || 0) : 0;
+    // Staged discount (Batch 6 fix): percentage/flat/coupon/BOGO all reduce
+    // the taxable base, exactly like the backend totalsWithDiscount. Before,
+    // only quick-BOGO was deducted here, so a manager %/flat/coupon discount
+    // left the POS total (and PAY amount) higher than the server bill.
+    // Coupon staged value mirrors the coupon row (percent or flat amount);
+    // the server re-derives the authoritative amount from the DB.
+    const discountBase = isAU ? lineTotal : subtotal;
+    let discountAmount = 0;
+    if (discount?.type === 'percentage') discountAmount = discountBase * Math.min(Number(discount.value) || 0, 100) / 100;
+    else if (discount?.type === 'flat' || discount?.type === 'bogo') discountAmount = Number(discount.value) || 0;
+    discountAmount = Math.round(Math.min(Math.max(discountAmount, 0), discountBase) * 100) / 100;
+    const bogoDeduction = discountAmount; // legacy field name for the summary line
+
+    // Tax is charged post-discount: scale proportionally (server rounds per item).
+    const factor = discountBase > 0 ? Math.max(discountBase - discountAmount, 0) / discountBase : 0;
+    const finalTax = isCompMode ? 0 : tax * factor;
 
     // AU: keep 2 decimal places (cents). IN: round to nearest whole rupee.
-    const rawTotal = isAU ? lineTotal : subtotal + tax;
-    const rawTotalAfterBogo = Math.max(0, rawTotal - bogoDeduction);
-    const total = isCompMode ? 0 : (isAU ? Math.round(rawTotalAfterBogo * 100) / 100 : Math.round(rawTotalAfterBogo));
-
-    // Recalculate tax proportionally after BOGO (tax reduction = bogoDeduction * taxRate)
-    const bogoTaxReduction = isCompMode ? 0 : (rawTotal > 0 ? (tax / rawTotal) * bogoDeduction : 0);
-    const finalTax = Math.max(0, tax - bogoTaxReduction);
+    const rawTotal = isAU ? Math.max(lineTotal - discountAmount, 0) : Math.max(subtotal - discountAmount, 0) + finalTax;
+    const total = isCompMode ? 0 : (isAU ? Math.round(rawTotal * 100) / 100 : Math.round(rawTotal));
 
     const totalWithGratuity = isCompMode ? 0 : Math.round((total + gratuity - appliedLoyaltyDiscount) * 100) / 100;
 
     return {
-      subtotal: Math.round((isCompMode ? 0 : Math.max(0, subtotal - (isAU ? 0 : bogoDeduction))) * 100) / 100,
+      subtotal: Math.round((isCompMode ? 0 : Math.max(0, subtotal - (isAU ? 0 : discountAmount))) * 100) / 100,
+      discountAmount,
       tax: Math.round(finalTax * 100) / 100,
       bogoDeduction: Math.round(bogoDeduction * 100) / 100,
       total,
@@ -1047,8 +1057,9 @@ export default function POSPage() {
   };
 
   const handleBogo = () => {
-    // Toggle off if already active
-    if (discount?.type === 'bogo') {
+    // Toggle off if already active (staged as flat with a BOGO reason —
+    // the backend only accepts percentage/flat discount_type)
+    if (discount?.type === 'bogo' || /^BOGO:/.test(discount?.reason || '')) {
       dispatch(setDiscount({ type: null, value: 0, reason: '' }));
       toast.success('BOGO removed');
       return;
@@ -1072,7 +1083,7 @@ export default function POSPage() {
     const freeItemName = freeItem.variant_name
       ? `${freeItem.name} (${freeItem.variant_name})`
       : freeItem.name;
-    dispatch(setDiscount({ type: 'bogo', value: cheapestUnitPrice, reason: `BOGO: ${freeItemName} free` }));
+    dispatch(setDiscount({ type: 'flat', value: cheapestUnitPrice, reason: `BOGO: ${freeItemName} free` }));
     toast.success(`BOGO applied — ${freeItemName} is free!`);
   };
 
@@ -1274,7 +1285,7 @@ export default function POSPage() {
            await hybridAPI.transferTable(tempOrderId, targetTableId);
          } else {
            try {
-             await api.post(`/orders/${tempOrderId}/transfer-table`, { new_table_id: targetTableId });
+             await api.post(`/orders/${tempOrderId}/transfer-table`, { target_table_id: targetTableId });
            } catch (err) {
              if (IS_ELECTRON && isNetworkError(err)) {
                await hybridAPI.transferTable(tempOrderId, targetTableId);
@@ -1462,8 +1473,8 @@ export default function POSPage() {
         {/* Search + Controls */}
         <div className="flex flex-col gap-2 mb-4">
           {/* Row 1: Search (full width) + voice + shortcode */}
-          <div className="flex items-center gap-2 relative">
-            <div className="relative flex-1">
+          <div className="flex items-center gap-2 relative flex-wrap">
+            <div className="relative flex-1 min-w-[180px]">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4" style={{ color: 'var(--text-secondary)' }} />
               <input
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl text-sm border outline-none"
@@ -2029,6 +2040,7 @@ export default function POSPage() {
                 gratuity={gratuity}
                 onGratuityChange={setGratuity}
                 isAU={isAU}
+                serviceChargePct={Number(outletSettings?.service_charge_pct) || 0}
               />
             </div>
 
@@ -2352,6 +2364,11 @@ export default function POSPage() {
             orderId = order.id;
             await fireKOTOrWarn(orderId);
           }
+          // Gratuity/service charge shown in payableAmount must exist on the
+          // server bill before paying, else payment amount != amount owed.
+          if (gratuity > 0 && !(IS_ELECTRON && !isOnline)) {
+            await api.post(`/orders/${orderId}/tip`, { amount: gratuity });
+          }
 
           // ── Part payment → multi-tender endpoint. Records one tender; the order
           //    stays open until the balance is covered, then auto-finalises. ──
@@ -2359,6 +2376,7 @@ export default function POSPage() {
             const res = await api.post(`/orders/${orderId}/tender`, {
               method: meta?.partMethod || 'cash',
               amount: paidAmount,
+              loyalty_points_redeem: appliedLoyaltyPoints || 0,
             });
             const data = res?.data || {};
             if (data.closed) {
@@ -2384,6 +2402,7 @@ export default function POSPage() {
                   method: METHOD_MAP[method] || method,
                   amount: paidAmount,
                   razorpay_payment_id: razorpayId || undefined,
+                  loyalty_points_redeem: appliedLoyaltyPoints || 0,
                 });
               } catch (err) {
                 // Backend briefly unreachable → record the payment in local SQLite

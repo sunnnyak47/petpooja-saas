@@ -103,12 +103,15 @@ function computeSplit(grandTotal, opts = {}) {
     if (!Number.isInteger(count) || count < 2 || count > 50) {
       throw new BadRequestError('Equal split requires a count between 2 and 50');
     }
-    // Floor each portion to 2dp; the last portion absorbs the rounding remainder
-    // so the portions always sum exactly to the total.
-    const base = Math.floor((total / count) * 100) / 100;
+    // Paise-exact equal split: distribute the remainder 1 paisa at a time to
+    // the first guests (₹839/3 = 279.67/279.67/279.66), never dump it all on
+    // the last guest (279.66/279.66/279.68). Portions sum exactly to total.
+    const totalPaise = Math.round(total * 100);
+    const basePaise = Math.floor(totalPaise / count);
+    const remainder = totalPaise - basePaise * count;
     const portions = Array.from({ length: count }, (_, i) => ({
       label: `Guest ${i + 1}`,
-      amount: i === count - 1 ? round2(total - base * (count - 1)) : base,
+      amount: (basePaise + (i < remainder ? 1 : 0)) / 100,
     }));
     return { mode, total, portions };
   }

@@ -106,6 +106,23 @@ async function createCustomer(data, caller) {
   });
 
   await prisma.loyaltyPoints.create({ data: { customer_id: customer.id } });
+  // Signup bonus from loyalty config (was config-only, never awarded).
+  const signupOutletId = data.outlet_id || caller?.outlet_id || null;
+  if (signupOutletId) {
+    try {
+      const cfg = await getLoyaltyConfig(signupOutletId);
+      const bonus = Math.floor(Number(cfg.signup_bonus) || 0);
+      if (cfg.enabled && bonus > 0) {
+        await prisma.loyaltyPoints.update({
+          where: { customer_id: customer.id },
+          data: { total_earned: bonus, current_balance: bonus },
+        });
+        await prisma.loyaltyTransaction.create({
+          data: { customer_id: customer.id, outlet_id: signupOutletId, type: 'earn', points: bonus, balance_after: bonus, description: 'Signup bonus' },
+        });
+      }
+    } catch (e) { logger.warn('Signup bonus failed', { error: e.message }); }
+  }
   logger.info('Customer created', { id: customer.id });
   return customer;
 }
@@ -131,6 +148,7 @@ async function listCustomers(outletId, query = {}, caller) {
     where.AND = [{ OR: orBranches }];
   }
   if (query.segment) where.segment = query.segment;
+  if (query.marketing_consent !== undefined) where.marketing_consent = query.marketing_consent === 'true' || query.marketing_consent === true;
   if (query.dietary_preference) where.dietary_preference = query.dietary_preference;
   if (query.search) {
     where.OR = [
@@ -145,7 +163,10 @@ async function listCustomers(outletId, query = {}, caller) {
       where,
       skip: offset,
       take: limit,
-      orderBy: { created_at: 'desc' },
+      orderBy: query.sort === 'name_asc' ? { full_name: 'asc' }
+        : query.sort === 'spend_desc' ? { total_spend: 'desc' }
+        : query.sort === 'visits_desc' ? { total_visits: 'desc' }
+        : query.sort === 'oldest' ? { created_at: 'asc' } : { created_at: 'desc' },
       include: {
         loyalty_points: { select: { current_balance: true, total_earned: true, total_redeemed: true } },
         _count: { select: { orders: true } },
@@ -244,6 +265,20 @@ async function addAddress(customerId, data, caller) {
 
 async function getCRMDashboard(outletId) {
   const prisma = getDbClient();
+  // Scope = customers with an order at this outlet OR stamped to the
+  // outlet's head office (order-less signups). Previously order-less
+  // customers were invisible here while showing in the customer list.
+  let headOfficeId = null; let outletTz = 'Asia/Kolkata';
+  if (outletId && prisma.outlet?.findUnique) {
+    try {
+      const outlet = await prisma.outlet.findUnique({ where: { id: outletId }, select: { head_office_id: true, timezone: true } });
+      headOfficeId = outlet?.head_office_id || null;
+      outletTz = outlet?.timezone || outletTz;
+    } catch (_) {}
+  }
+  const scopeWhere = outletId
+    ? { OR: [{ orders: { some: { outlet_id: outletId, is_deleted: false } } }, ...(headOfficeId ? [{ head_office_id: headOfficeId }] : [])] }
+    : {};
 
   const [
     totalCustomers,
@@ -253,16 +288,16 @@ async function getCRMDashboard(outletId) {
     recentTransactions,
     loyaltyStats,
   ] = await Promise.all([
-    prisma.customer.count({ where: { is_deleted: false, ...(outletId ? { orders: { some: { outlet_id: outletId } } } : {}) } }),
+    prisma.customer.count({ where: { is_deleted: false, ...scopeWhere } }),
 
     prisma.customer.groupBy({
       by: ['segment'],
-      where: { is_deleted: false, ...(outletId ? { orders: { some: { outlet_id: outletId } } } : {}) },
+      where: { is_deleted: false, ...scopeWhere },
       _count: { id: true },
     }),
 
     prisma.customer.findMany({
-      where: { is_deleted: false, ...(outletId ? { orders: { some: { outlet_id: outletId } } } : {}) },
+      where: { is_deleted: false, ...scopeWhere },
       orderBy: { total_spend: 'desc' },
       take: 10,
       select: {
@@ -272,18 +307,19 @@ async function getCRMDashboard(outletId) {
       },
     }),
 
-    // Birthdays in next 7 days
-    prisma.$queryRaw`
-      SELECT id, full_name, phone, date_of_birth
-      FROM customers
-      WHERE is_deleted = false
-        AND date_of_birth IS NOT NULL
-        AND (
-          EXTRACT(MONTH FROM date_of_birth) = EXTRACT(MONTH FROM CURRENT_DATE + INTERVAL '0 days')
-          AND EXTRACT(DAY FROM date_of_birth) BETWEEN EXTRACT(DAY FROM CURRENT_DATE) AND EXTRACT(DAY FROM CURRENT_DATE + INTERVAL '7 days')
-        )
-      LIMIT 20
-    `,
+    // Birthdays today + next 7 days, outlet-local (raw SQL month/day logic
+    // missed today and month boundaries).
+    prisma.customer.findMany({
+      where: { is_deleted: false, date_of_birth: { not: null }, ...scopeWhere },
+      select: { id: true, full_name: true, phone: true, date_of_birth: true },
+      take: 500,
+    }).then((rows) => {
+      const { dayKeyInTz, safeTz } = require('../reports/report-helpers');
+      const todayKey = dayKeyInTz(new Date(), safeTz(outletTz));
+      const keys = new Set();
+      for (let i = 0; i <= 7; i++) keys.add(dayKeyInTz(new Date(Date.now() + i * 86400000), safeTz(outletTz))?.slice(5));
+      return rows.filter((r) => keys.has(String(r.date_of_birth.toISOString()).slice(5, 10))).slice(0, 20);
+    }),
 
     prisma.loyaltyTransaction.findMany({
       where: { outlet_id: outletId },
@@ -296,7 +332,7 @@ async function getCRMDashboard(outletId) {
     // a where clause the aggregate summed balances across ALL outlets/tenants in
     // the single-DB row-level-tenant model even when an outletId was supplied.
     prisma.loyaltyPoints.aggregate({
-      where: { is_deleted: false, ...(outletId ? { customer: { orders: { some: { outlet_id: outletId } } } } : {}) },
+      where: { is_deleted: false, ...(outletId ? { customer: scopeWhere } : {}) },
       _sum: { current_balance: true, total_earned: true, total_redeemed: true },
     }),
   ]);
@@ -355,6 +391,17 @@ async function earnPoints(customerId, outletId, orderId, orderAmount) {
   if (!cfg.enabled) return { points_earned: 0, new_balance: 0 };
   const pointsEarned = Math.floor((orderAmount / cfg.earn_per_amount) * cfg.earn_rate);
   if (pointsEarned <= 0) return { points_earned: 0, new_balance: 0 };
+  // Idempotent per order: a retry/double-call must not earn twice or
+  // double-count visits/spend.
+  if (orderId) {
+    const existing = await prisma.loyaltyTransaction.findFirst({
+      where: { customer_id: customerId, order_id: orderId, type: 'earn', is_deleted: false },
+    });
+    if (existing) {
+      const bal = await prisma.loyaltyPoints.findFirst({ where: { customer_id: customerId } });
+      return { points_earned: existing.points, new_balance: bal?.current_balance || existing.balance_after, already_earned: true };
+    }
+  }
 
   const result = await prisma.$transaction(async (tx) => {
     const loyalty = await tx.loyaltyPoints.upsert({
@@ -458,20 +505,24 @@ async function adjustPoints(customerId, outletId, points, reason, caller) {
   const current = await prisma.loyaltyPoints.findFirst({ where: { customer_id: customerId } });
   const currentBalance = current?.current_balance || 0;
 
+  // Record the ACTUAL delta after clamping at zero so the ledger foots:
+  // earned - redeemed = balance. Previously -1000 on a 500 balance was
+  // recorded as -1000 with balance_after 0.
+  const actualDelta = points > 0 ? points : -Math.min(currentBalance, Math.abs(points));
   const loyalty = await prisma.loyaltyPoints.upsert({
     where: { customer_id: customerId },
-    create: { customer_id: customerId, total_earned: Math.max(0, points), current_balance: Math.max(0, points) },
-    update: points > 0
-      ? { total_earned: { increment: points }, current_balance: { increment: points } }
-      : { current_balance: Math.max(0, currentBalance + points) },
+    create: { customer_id: customerId, total_earned: Math.max(0, actualDelta), current_balance: Math.max(0, actualDelta) },
+    update: actualDelta > 0
+      ? { total_earned: { increment: actualDelta }, current_balance: { increment: actualDelta } }
+      : { total_redeemed: { increment: Math.abs(actualDelta) }, current_balance: Math.max(0, currentBalance + actualDelta) },
   });
 
   await prisma.loyaltyTransaction.create({
     data: {
       customer_id: customerId,
       outlet_id: outletId,
-      type: points > 0 ? 'earn' : 'redeem',
-      points,
+      type: actualDelta > 0 ? 'earn' : 'redeem',
+      points: actualDelta,
       balance_after: loyalty.current_balance,
       description: reason || 'Manual adjustment',
     },
@@ -554,27 +605,31 @@ async function dispatchCampaign(customers, data) {
   const channel = String(data.type || 'sms').toLowerCase();
   const results = [];
   for (const c of customers) {
-    let ok = true;
+    // Honest states: 'sent' only when a real gateway accepted it.
+    // Dev-mode no-op (no provider keys) and email (no mail dispatch wired)
+    // are 'queued', never 'sent'/'delivered'.
+    let status = 'queued';
     try {
+      let result = null;
       if (channel === 'whatsapp') {
         if (!c.phone) throw new Error('no phone on file');
-        // Marketing WhatsApp is delivered via an approved template with the
-        // campaign copy passed as the body parameter.
-        await notifications.sendWhatsApp(c.phone, data.template_name || 'campaign', [data.message]);
+        result = await notifications.sendWhatsApp(c.phone, data.template_name || 'campaign', [data.message]);
       } else if (channel === 'email') {
-        // Email campaigns are delivered by the mail pipeline, not the SMS/WhatsApp
-        // gateway — nothing to dispatch here.
-        ok = true;
+        status = 'queued'; // no email dispatch wired for campaigns
       } else {
-        // sms / text — MSG91 transactional route.
         if (!c.phone) throw new Error('no phone on file');
-        await notifications.sendSMS(c.phone, data.message);
+        result = await notifications.sendSMS(c.phone, data.message);
+      }
+      if (result) {
+        if (result.mode === 'dev') status = 'queued';
+        else if (result.success === false || result.error) status = 'failed';
+        else status = 'sent';
       }
     } catch (err) {
-      ok = false;
+      status = 'failed';
       logger.warn('Campaign message dispatch failed', { customer_id: c.id, channel, error: err.message });
     }
-    results.push({ customer_id: c.id, status: ok ? 'sent' : 'failed' });
+    results.push({ customer_id: c.id, status });
   }
   return results;
 }
@@ -582,9 +637,22 @@ async function dispatchCampaign(customers, data) {
 async function createCampaign(outletId, data) {
   const prisma = getDbClient();
 
-  // Scope customers to those who have placed at least one order at this outlet
-  const where = { is_deleted: false };
-  if (outletId) where.orders = { some: { outlet_id: outletId, is_deleted: false } };
+  // Consent is mandatory for marketing; scope includes order-less signups
+  // stamped to the outlet's head office (same scope as customer list).
+  const where = { is_deleted: false, marketing_consent: true };
+  if (outletId) {
+    let headOfficeId = null;
+    if (prisma.outlet?.findUnique) {
+      try {
+        const outlet = await prisma.outlet.findUnique({ where: { id: outletId }, select: { head_office_id: true } });
+        headOfficeId = outlet?.head_office_id || null;
+      } catch (_) {}
+    }
+    where.OR = [
+      { orders: { some: { outlet_id: outletId, is_deleted: false } } },
+      ...(headOfficeId ? [{ head_office_id: headOfficeId }] : []),
+    ];
+  }
   if (data.target_segment && data.target_segment !== 'all') where.segment = data.target_segment;
 
   const customers = await prisma.customer.findMany({
@@ -592,7 +660,7 @@ async function createCampaign(outletId, data) {
     select: { id: true, phone: true, email: true, full_name: true },
   });
 
-  if (customers.length === 0) throw new BadRequestError('No customers in target segment');
+  if (customers.length === 0) throw new BadRequestError('No consented customers in target segment');
 
   const campaign = await prisma.campaign.create({
     data: {
@@ -602,8 +670,8 @@ async function createCampaign(outletId, data) {
       target_segment: data.target_segment || 'all',
       message_template: data.message,
       total_recipients: customers.length,
-      status: data.schedule_at ? 'scheduled' : 'sent',
-      sent_at: data.schedule_at ? null : new Date(),
+      status: data.schedule_at ? 'scheduled' : 'queued',
+      sent_at: null,
       scheduled_at: data.schedule_at ? new Date(data.schedule_at) : null,
     },
   });
@@ -613,7 +681,7 @@ async function createCampaign(outletId, data) {
   // unset, so this is safe unconfigured; a per-recipient failure is recorded, not
   // thrown. Scheduled campaigns are sent later by their scheduler — not here.
   const results = data.schedule_at
-    ? customers.map((c) => ({ customer_id: c.id, status: 'sent' }))
+    ? customers.map((c) => ({ customer_id: c.id, status: 'scheduled' }))
     : await dispatchCampaign(customers, data);
 
   const logs = results.map((r) => ({
@@ -623,16 +691,26 @@ async function createCampaign(outletId, data) {
   }));
   await prisma.campaignLog.createMany({ data: logs });
 
+  const sentCount = results.filter((r) => r.status === 'sent').length;
+  const queuedCount = results.filter((r) => r.status === 'queued').length;
+  const failedCount = results.filter((r) => r.status === 'failed').length;
+  const finalStatus = data.schedule_at ? 'scheduled'
+    : sentCount > 0 ? 'sent' : queuedCount > 0 ? 'queued' : 'failed';
   if (!data.schedule_at) {
-    const sentCount = results.filter((r) => r.status === 'sent').length;
+    // delivered_count stays 0: gateway acceptance is not delivery.
     await prisma.campaign.update({
       where: { id: campaign.id },
-      data: { sent_count: sentCount, delivered_count: sentCount },
+      data: { sent_count: sentCount, delivered_count: 0, status: finalStatus, sent_at: sentCount > 0 ? new Date() : null },
     });
   }
 
-  logger.info('Campaign created', { id: campaign.id, recipients: customers.length });
-  return { ...campaign, total_recipients: customers.length };
+  logger.info('Campaign created', { id: campaign.id, recipients: customers.length, sentCount, queuedCount, failedCount });
+  return {
+    ...campaign, total_recipients: customers.length, status: finalStatus,
+    sent_count: sentCount, delivered_count: 0, queued_count: queuedCount, failed_count: failedCount,
+    gateway_configured: sentCount > 0 || failedCount > 0,
+    ...(queuedCount > 0 ? { note: 'Messages queued, not sent: SMS/WhatsApp gateway is not configured (or email dispatch is not wired).' } : {}),
+  };
 }
 
 async function getCampaigns(outletId, query = {}) {
@@ -676,22 +754,28 @@ async function getCampaignDetail(campaignId, outletId = null) {
 
 async function sendBirthdayCampaign(outletId, messageTemplate) {
   const prisma = getDbClient();
-  // Customers whose birthday is today
-  const customers = await prisma.$queryRaw`
-    SELECT id, full_name, phone, email
-    FROM customers
-    WHERE is_deleted = false
-      AND date_of_birth IS NOT NULL
-      AND EXTRACT(MONTH FROM date_of_birth) = EXTRACT(MONTH FROM CURRENT_DATE)
-      AND EXTRACT(DAY FROM date_of_birth) = EXTRACT(DAY FROM CURRENT_DATE)
-  `;
-
-  if (!customers || customers.length === 0) {
-    return { sent: 0, message: 'No birthdays today' };
+  let headOfficeId = null; let outletTz = 'Asia/Kolkata';
+  if (outletId && prisma.outlet?.findUnique) {
+    try {
+      const outlet = await prisma.outlet.findUnique({ where: { id: outletId }, select: { head_office_id: true, timezone: true } });
+      headOfficeId = outlet?.head_office_id || null;
+      outletTz = outlet?.timezone || outletTz;
+    } catch (_) {}
   }
+  const scopeWhere = outletId
+    ? { OR: [{ orders: { some: { outlet_id: outletId, is_deleted: false } } }, ...(headOfficeId ? [{ head_office_id: headOfficeId }] : [])] }
+    : {};
+  const rows = await prisma.customer.findMany({
+    where: { is_deleted: false, marketing_consent: true, date_of_birth: { not: null }, ...scopeWhere },
+    select: { id: true, full_name: true, phone: true, email: true, date_of_birth: true },
+  });
+  const { dayKeyInTz, safeTz } = require('../reports/report-helpers');
+  const todayMd = dayKeyInTz(new Date(), safeTz(outletTz))?.slice(5);
+  const customers = rows.filter((r) => r.date_of_birth && r.date_of_birth.toISOString().slice(5, 10) === todayMd);
 
-  const template = messageTemplate || 'Happy Birthday {name}! 🎂 Enjoy 10% off your next visit with code BDAY10. From Team MSRM!';
+  if (!customers.length) return { sent: 0, queued: 0, message: 'No consented birthdays today' };
 
+  const template = messageTemplate || 'Happy Birthday {name}! Enjoy 10% off your next visit with code BDAY10. From Team MSRM!';
   const campaign = await prisma.campaign.create({
     data: {
       outlet_id: outletId,
@@ -700,21 +784,31 @@ async function sendBirthdayCampaign(outletId, messageTemplate) {
       target_segment: 'birthday',
       message_template: template,
       total_recipients: customers.length,
-      status: 'sent',
-      sent_at: new Date(),
-      sent_count: customers.length,
-      delivered_count: customers.length,
+      status: 'queued',
+      sent_at: null,
+      sent_count: 0,
+      delivered_count: 0,
     },
   });
-
-  const logs = customers.map(c => ({
-    campaign_id: campaign.id,
-    customer_id: c.id,
-    status: 'sent',
-  }));
-  await prisma.campaignLog.createMany({ data: logs });
-
-  return { sent: customers.length, campaign_id: campaign.id };
+  const results = [];
+  for (const c of customers) {
+    const message = template.replace('{name}', c.full_name || 'there');
+    results.push(...await dispatchCampaign([c], { type: 'sms', message }));
+  }
+  await prisma.campaignLog.createMany({
+    data: results.map((r) => ({ campaign_id: campaign.id, customer_id: r.customer_id, status: r.status })),
+  });
+  const sentCount = results.filter((r) => r.status === 'sent').length;
+  const queuedCount = results.filter((r) => r.status === 'queued').length;
+  const finalStatus = sentCount > 0 ? 'sent' : queuedCount > 0 ? 'queued' : 'failed';
+  await prisma.campaign.update({
+    where: { id: campaign.id },
+    data: { status: finalStatus, sent_count: sentCount, delivered_count: 0, sent_at: sentCount > 0 ? new Date() : null },
+  });
+  return {
+    sent: sentCount, queued: queuedCount, campaign_id: campaign.id, status: finalStatus,
+    ...(queuedCount > 0 ? { note: 'Birthday messages queued, not sent: SMS gateway is not configured.' } : {}),
+  };
 }
 
 /* ============================
@@ -798,7 +892,36 @@ async function updateLoyaltyConfig(outletId, patch) {
   return next;
 }
 
+
+/** Bulk import customers from rows/CSV; existing phone = skipped. */
+async function importCustomers(rows, caller, outletId) {
+  if (!Array.isArray(rows) || !rows.length) throw new BadRequestError('Provide rows[] or csv with at least one customer');
+  if (rows.length > 1000) throw new BadRequestError('Import is limited to 1000 rows at a time');
+  let created = 0;
+  const errors = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i] || {};
+    try {
+      const phone = String(r.phone || r.mobile || '').replace(/\D/g, '').slice(-10);
+      if (phone.length !== 10) throw new Error('valid 10-digit phone is required');
+      await createCustomer({
+        phone,
+        full_name: r.full_name || r.name || null,
+        email: r.email || null,
+        date_of_birth: r.date_of_birth || r.dob || null,
+        segment: r.segment || undefined,
+        marketing_consent: ['true','1','yes'].includes(String(r.marketing_consent ?? '').toLowerCase()) ? true
+          : ['false','0','no'].includes(String(r.marketing_consent ?? '').toLowerCase()) ? false : undefined,
+        outlet_id: outletId,
+      }, caller);
+      created++;
+    } catch (e) { errors.push({ row: i + 1, error: e.message }); }
+  }
+  return { created, skipped: errors.length, errors, total: rows.length };
+}
+
 module.exports = {
+  importCustomers,
   // Exported so sibling services (e.g. customer.privacy.service) can apply the
   // exact same tenant scoping as the scoped CRUD reads, closing cross-tenant IDOR.
   tenantScopeFilter,

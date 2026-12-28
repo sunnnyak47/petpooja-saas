@@ -45,7 +45,7 @@ export default function AnnouncementsPage() {
   const createMutation = useMutation({
     mutationFn: (data) => api.post('/superadmin/announcements', data),
     onSuccess: () => {
-      queryClient.invalidateQueries(['announcements']);
+      queryClient.invalidateQueries({ queryKey: ['announcements'] });
       toast.success('Announcement created');
       setShowCreate(false);
       setForm(emptyForm);
@@ -55,14 +55,14 @@ export default function AnnouncementsPage() {
 
   const toggleMutation = useMutation({
     mutationFn: ({ id, is_active }) => api.patch(`/superadmin/announcements/${id}`, { is_active }),
-    onSuccess: () => queryClient.invalidateQueries(['announcements']),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['announcements'] }),
     onError: (e) => toast.error(e.message || 'Failed to update'),
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id) => api.delete(`/superadmin/announcements/${id}`),
     onSuccess: () => {
-      queryClient.invalidateQueries(['announcements']);
+      queryClient.invalidateQueries({ queryKey: ['announcements'] });
       toast.success('Announcement deleted');
       setDeleteConfirm(null);
     },

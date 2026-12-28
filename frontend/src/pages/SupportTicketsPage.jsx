@@ -140,7 +140,7 @@ function TicketDetail({ ticket, onClose, onUpdate }) {
     try {
       await api.post(`/superadmin/support-tickets/${ticket.id}/reply`, { from: 'admin', body: replyText });
       setReplyText('');
-      qc.invalidateQueries(['support-tickets']);
+      qc.invalidateQueries({ queryKey: ['support-tickets'] });
       onUpdate();
     } catch(e) { toast.error('Failed to send reply'); }
     setSending(false);
@@ -149,7 +149,7 @@ function TicketDetail({ ticket, onClose, onUpdate }) {
   const handleStatus = async (status) => {
     try {
       await api.patch(`/superadmin/support-tickets/${ticket.id}`, { status });
-      qc.invalidateQueries(['support-tickets']);
+      qc.invalidateQueries({ queryKey: ['support-tickets'] });
       onUpdate();
     } catch(e) { toast.error('Failed to update status'); }
   };
@@ -368,7 +368,7 @@ export default function SupportTicketsPage() {
         <TicketDetail ticket={selectedTicket} onClose={() => setSelected(null)} onUpdate={refetch} />
       )}
       {showNew && (
-        <NewTicketForm onClose={() => setShowNew(false)} onCreated={() => { qc.invalidateQueries(['support-tickets']); }} />
+        <NewTicketForm onClose={() => setShowNew(false)} onCreated={() => { qc.invalidateQueries({ queryKey: ['support-tickets'] }); }} />
       )}
     </div>
   );

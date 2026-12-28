@@ -187,8 +187,12 @@ function calcIndiaPayslip(line = {}, config = DEFAULT_INDIA_CONFIG, { month = nu
   const tds = round2(gross * (Number.isFinite(tdsRate) ? tdsRate : 0));
   const otherDeductions = round2(line.other_deductions || 0);
 
+  if (otherDeductions < 0) throw new BadRequestError('other_deductions cannot be negative');
   const totalDeductions = round2(pfEmployee + esiEmployee + professionalTax + tds + otherDeductions);
   const net = round2(gross - totalDeductions);
+  if (net < 0) {
+    throw new BadRequestError(`Deductions (${totalDeductions}) exceed earned gross (${gross}); net pay cannot be negative`);
+  }
   const employerCost = round2(gross + pfEmployer + esiEmployer);
 
   return {
@@ -247,11 +251,14 @@ function resolvePayrollCountry(outlet, settingValue) {
   return 'AU';
 }
 
-/** Distinct attendance days (UTC date of clock_in) per user in a log set. */
-function presentDaysByUser(logs) {
+/** Distinct attendance days (outlet-local date of clock_in) per user. */
+function presentDaysByUser(logs, tz = 'Asia/Kolkata') {
+  const { dayKeyInTz, safeTz } = require('../reports/report-helpers');
+  const zone = safeTz(tz);
   const byUser = new Map();
   for (const log of logs || []) {
-    const day = new Date(log.clock_in).toISOString().slice(0, 10);
+    const day = dayKeyInTz(log.clock_in, zone);
+    if (!day) continue;
     if (!byUser.has(log.user_id)) byUser.set(log.user_id, new Set());
     byUser.get(log.user_id).add(day);
   }
@@ -265,9 +272,9 @@ function presentDaysByUser(logs) {
  * month. Profiles without a monthly salary are skipped (reported).
  * Pure given its inputs.
  */
-function buildMonthlyLines(profiles, logs, config) {
+function buildMonthlyLines(profiles, logs, config, tz) {
   const cfg = resolveIndiaConfig(config);
-  const present = presentDaysByUser(logs);
+  const present = presentDaysByUser(logs, tz);
   const lines = [];
   const skipped = [];
   for (const profile of profiles || []) {

@@ -198,8 +198,8 @@ async function getSummary(req, res, next) {
       prisma.inventoryStock.findMany({
         where: { outlet_id: outletId, is_deleted: false },
         include: {
-          item: {
-            select: { name: true, unit: true, category: true, min_threshold: true },
+          inventory_item: {
+            select: { name: true, unit: true, category: true, min_threshold: true, cost_per_unit: true },
           },
         },
       }),
@@ -215,17 +215,20 @@ async function getSummary(req, res, next) {
 
     const outOfStock = allStock.filter((s) => Number(s.current_stock) <= 0);
 
+    const itemCount = await prisma.inventoryItem.count({ where: { outlet_id: outletId, is_deleted: false } });
+    const totalValue = Math.round(allStock.reduce((a,s)=>a+Number(s.current_stock)*Number(s.inventory_item?.cost_per_unit||0),0)*100)/100;
     const summary = {
       outlet_id: outletId,
-      total_items: allStock.length,
+      total_items: itemCount,
+      total_stock_value: totalValue,
       low_stock_count: lowStockItems.length,
       out_of_stock_count: outOfStock.length,
       categories: categories.map((c) => c.category).filter(Boolean),
       low_stock_items: lowStockItems.slice(0, 20),
       out_of_stock_items: outOfStock.slice(0, 20).map((s) => ({
         item_id: s.inventory_item_id,
-        name: s.item?.name,
-        unit: s.item?.unit,
+        name: s.inventory_item?.name,
+        unit: s.inventory_item?.unit,
         current_stock: Number(s.current_stock),
       })),
     };
@@ -234,7 +237,24 @@ async function getSummary(req, res, next) {
   } catch (error) { next(error); }
 }
 
+async function importItems(req, res, next) {
+  try {
+    const outletId = req.body.outlet_id || req.user.outlet_id;
+    const { rowsFromBody } = require('../../utils/csv-import');
+    const result = await inventoryService.importInventoryItems(outletId, rowsFromBody(req.body));
+    sendSuccess(res, result, `Import complete: ${result.created} created, ${result.updated} updated, ${result.skipped} skipped`);
+  } catch (error) { next(error); }
+}
+async function duplicateItem(req, res, next) {
+  try {
+    const outletId = req.body?.outlet_id || req.user.outlet_id;
+    const item = await inventoryService.duplicateInventoryItem(outletId, req.params.id);
+    sendCreated(res, item, 'Inventory item duplicated');
+  } catch (error) { next(error); }
+}
+
 module.exports = {
+  importItems, duplicateItem,
   getStock, adjustStock, recordWastage, createRecipe, createVariantRecipe, createAddonRecipe, getRecipeCost,
   listItems, createItem, updateItem, deleteItem,
   getItemTransactions,

@@ -26,6 +26,13 @@ async function main() {
   }
   console.log('✅ Core Roles Created.');
 
+  // 1a. Tenant RBAC — permission catalog + role presets (manager/cashier/
+  // waiter/kitchen_staff/delivery_boy). Without this a fresh install's
+  // manager/cashier log in with permissions: [] and every POS route 403s.
+  const { ensureTenantRbac } = require('../src/modules/auth/tenant-rbac');
+  const tenantRbac = await ensureTenantRbac(prisma);
+  console.log(`✅ Tenant RBAC seeded (${tenantRbac.roles} roles, ${tenantRbac.permissions} permissions).`);
+
   // 1b. Platform (SuperAdmin) RBAC — scoped roles + permission catalog.
   //     Lets platform access be handed to staff with least privilege.
   //     Data-only (no schema change): reuses roles / permissions / role_permissions.

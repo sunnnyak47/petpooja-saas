@@ -95,7 +95,33 @@ router.get('/tax-preview', authenticate, enforceOutletScope, async (req, res, ne
     const result = taxService.calculateOrderTax(items, outletConfig);
     const formatted = taxService.formatTaxBreakdown(result);
 
-    sendSuccess(res, { ...result, formatted: formatted.lines }, 'Tax preview calculated');
+    // Flat aliases the POS TaxBreakdownPanel reads (tax_lines/total_tax/
+    // taxable_amount/grand_total). Without them the panel showed ₹0 tax.
+    const tax_lines = result.items.map((line) => ({
+      gst_rate: Number(line.item?.gst_rate ?? line.item?.tax_rate ?? 0),
+      taxable_amount: line.taxable_amount,
+      cgst: line.cgst,
+      sgst: line.sgst,
+      igst: line.igst,
+      cess: line.cess,
+      tax: line.total_tax,
+      tax_amount: line.total_tax,
+    }));
+    const itemsWithTax = result.items.map((line) => ({ ...line, tax_amount: line.total_tax }));
+
+    sendSuccess(res, {
+      ...result,
+      items: itemsWithTax,
+      tax_lines,
+      cgst: result.totals.cgst,
+      sgst: result.totals.sgst,
+      igst: result.totals.igst,
+      cess: result.totals.cess,
+      total_tax: result.totals.total_tax,
+      taxable_amount: result.totals.taxable,
+      grand_total: Math.round((result.totals.taxable + result.totals.total_tax) * 100) / 100,
+      formatted: formatted.lines,
+    }, 'Tax preview calculated');
   } catch (error) {
     next(error);
   }

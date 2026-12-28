@@ -40,7 +40,9 @@ const STATUS_LABELS = {
 };
 // Guest may pay once staff have accepted (bill exists in DB). Not while
 // 'pending' (unconfirmed — totals may still change/be rejected).
-const PAYABLE_STATUSES = ['created', 'preparing', 'ready', 'served', 'billed', 'completed'];
+// 'confirmed' is what acceptOrder sets — omitting it made pay-at-table
+// permanently unpayable after acceptance (Batch 6 operator-day find).
+const PAYABLE_STATUSES = ['created', 'confirmed', 'preparing', 'ready', 'served', 'billed', 'completed'];
 
 function tokenSecret() {
   return process.env.GUEST_ORDER_TOKEN_SECRET

@@ -51,7 +51,7 @@ export default function BroadcastPage() {
   const sendMutation = useMutation({
     mutationFn: (data) => api.post('/superadmin/broadcasts', data),
     onSuccess: () => {
-      qc.invalidateQueries(['broadcasts']);
+      qc.invalidateQueries({ queryKey: ['broadcasts'] });
       setForm({ title: '', body: '', type: 'INFO', target: 'ALL' });
       setPreview(false);
       setSent(true);

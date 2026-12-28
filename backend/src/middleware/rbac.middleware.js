@@ -10,7 +10,7 @@ const { ForbiddenError } = require('../utils/errors');
  * Valid system roles in hierarchical order.
  * @type {string[]}
  */
-const VALID_ROLES = ['super_admin', 'owner', 'manager', 'cashier', 'kitchen_staff', 'delivery_boy'];
+const VALID_ROLES = ['super_admin', 'owner', 'manager', 'cashier', 'waiter', 'kitchen_staff', 'delivery_boy'];
 
 /**
  * Middleware factory: restricts access to users with specified roles.
@@ -50,7 +50,7 @@ function hasRole(...allowedRoles) {
  * @example
  * router.post('/void', authenticate, hasPermission('VOID_ORDER'), controller);
  */
-function hasPermission(requiredPermission) {
+function hasPermission(...requiredPermissions) {
   return (req, res, next) => {
     try {
       if (!req.user) {
@@ -63,9 +63,11 @@ function hasPermission(requiredPermission) {
       }
 
       const userPermissions = req.user.permissions || [];
-      if (!userPermissions.includes(requiredPermission)) {
+      // Any-of: hasPermission('VIEW_REPORTS', 'MANAGE_PAYMENTS') lets a
+      // cashier (payments, no reports) download a GST invoice at the counter.
+      if (!requiredPermissions.some((p) => userPermissions.includes(p))) {
         throw new ForbiddenError(
-          `Missing required permission: ${requiredPermission}`
+          `Missing required permission: ${requiredPermissions.join(' or ')}`
         );
       }
 

@@ -353,7 +353,7 @@ export default function EODReportPage() {
   /* ── EOD History ── */
   const { data: history = [] } = useQuery({
     queryKey: ['eod-history', outletId],
-    queryFn:  () => api.get(`/reports/eod/history?outlet_id=${outletId}&limit=20`).then(r => r.data?.data || r.data || []),
+    queryFn:  () => api.get(`/reports/eod/history?outlet_id=${outletId}&limit=20`).then(r => { const d = r.data?.data || r.data || []; return Array.isArray(d) ? d : (d.history || []); }),
     enabled:  !!outletId && activeView === 'history',
   });
 
@@ -363,8 +363,8 @@ export default function EODReportPage() {
     onSuccess: (res) => {
       toast.success('Draft saved successfully');
       // v5 requires the { queryKey } object form — the old positional-array form
-      // (qc.invalidateQueries([...])) silently no-ops in @tanstack/react-query v5,
-      // so saved report / history never refreshed after a save.
+      // is treated as a filter with no queryKey, so it invalidates/refetches
+      // EVERY active query instead of just these.
       qc.invalidateQueries({ queryKey: ['eod-report', outletId, selectedDate] });
       qc.invalidateQueries({ queryKey: ['eod-snapshot', outletId, selectedDate] });
       qc.invalidateQueries({ queryKey: ['eod-history', outletId] });
@@ -557,7 +557,7 @@ export default function EODReportPage() {
             <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800">
               <strong className="flex items-center gap-2"><AlertTriangle size={18}/> Reconciliation mismatches</strong>
               <ul className="text-sm mt-2 space-y-1">
-                {reconcile.mismatches.map(m => (
+                {(reconcile.mismatches || []).map(m => (
                   <li key={m.code}>{m.message}: expected {fmt(m.expected)}, actual {fmt(m.actual)} (difference {fmt(m.difference)})</li>
                 ))}
               </ul>

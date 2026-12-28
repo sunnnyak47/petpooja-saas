@@ -16,9 +16,9 @@ const METRICS = [
 ];
 
 const TESTIMONIAL = {
-  quote: 'Cut our end-of-day reconciliation from 45 minutes to under 5. The kitchen display alone paid for the whole system in two weeks.',
-  name:  'Aarav Mehta',
-  role:  'Owner · Garden State Eatery (Sydney + Mumbai)',
+  quote: 'Orders, kitchen tickets, stock and end-of-day reports in one place — built for busy counters.',
+  name:  'MSRM',
+  role:  'Restaurant management system',
 };
 
 export default function LoginPage() {
@@ -256,7 +256,7 @@ export default function LoginPage() {
               width: 7, height: 7, borderRadius: '50%', background: '#10b981',
             }} />
             <span style={{ fontSize: 11.5, fontWeight: 600, color: '#6ee7b7', letterSpacing: '0.02em' }}>
-              All systems operational — {(220 + (tick % 12)).toString()} locations live
+              POS · Kitchen · Inventory · Reports
             </span>
           </div>
 
@@ -361,7 +361,7 @@ export default function LoginPage() {
               color: '#fff', fontWeight: 800, fontSize: 14,
               boxShadow: '0 4px 14px rgba(251,191,36,0.3), inset 0 -2px 0 rgba(0,0,0,0.1)',
             }}>
-              AM
+              M
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
               <p style={{
@@ -573,10 +573,10 @@ export default function LoginPage() {
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 11.5, fontWeight: 700, color: '#0f172a' }}>
-                  Enterprise-grade security
+                  Secure sign-in
                 </div>
                 <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 1 }}>
-                  256-bit TLS · SOC 2 Type II · GDPR-compliant
+                  Encrypted connection · role-based access
                 </div>
               </div>
             </div>

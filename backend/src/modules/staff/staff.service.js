@@ -334,14 +334,10 @@ async function verifyManagerPIN(outletId, pin) {
 /**
  * Complex: Creates a new User AND their Staff Profile in one go.
  */
-// Floor/kitchen tenant roles (waiter/chef/delivery) aren't seeded with their own
-// permission set yet, so map them to 'cashier' (which has POS access) — mirroring
-// onboarding.service.js. manager/cashier resolve directly. This guarantees every new
-// staff member gets a real, permissioned role instead of being silently skipped.
-const STAFF_ROLE_MAP = {
-  manager: 'manager', cashier: 'cashier',
-  waiter: 'cashier', chef: 'cashier', delivery: 'cashier', captain: 'cashier',
-};
+// Spoken staff roles map to seeded tenant roles with least-privilege presets
+// (tenant-rbac.js): a waiter must NOT become a cashier (payment rights + 10%
+// discount cap instead of 5%), and a chef gets the KDS-only kitchen_staff role.
+const { STAFF_ROLE_MAP } = require('../auth/tenant-rbac');
 
 async function createStaffWithUser(outletId, data) {
   const prisma = getDbClient();

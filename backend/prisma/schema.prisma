@@ -1085,6 +1085,9 @@ model Order {
   split_parent_id     String?              @db.Uuid
   loyalty_points_used Int                  @default(0)
   loyalty_discount    Decimal              @default(0) @db.Decimal(10, 2)
+  // Gratuity/tip folded into grand_total (Batch 6: previously tip lived only
+  // in grand_total, so any totals recompute silently dropped it).
+  tip_amount          Decimal              @default(0) @db.Decimal(10, 2)
   taxable_amount      Decimal              @default(0) @db.Decimal(12, 2)
   cgst                Decimal              @default(0) @db.Decimal(10, 2)
   sgst                Decimal              @default(0) @db.Decimal(10, 2)

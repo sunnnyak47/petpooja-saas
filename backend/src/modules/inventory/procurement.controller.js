@@ -180,7 +180,15 @@ async function sendWhatsApp(req, res, next) {
   } catch (error) { next(error); }
 }
 
+async function duplicatePurchaseOrder(req, res, next) {
+  try {
+    const po = await procurementService.duplicatePurchaseOrder(req.params.id, req.user, req.user.id);
+    sendCreated(res, po, 'Purchase order duplicated as draft');
+  } catch (error) { next(error); }
+}
+
 module.exports = {
+  duplicatePurchaseOrder,
   listSuppliers, createSupplier, updateSupplier, deleteSupplier,
   listItemPresets, createItemPreset, updateItemPreset, deleteItemPreset,
   listPurchaseOrders, getPurchaseOrder, createPurchaseOrder, updatePurchaseOrder,

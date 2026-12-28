@@ -5,6 +5,29 @@
 
 const { getDbClient } = require('../../config/database');
 const { sendSuccess } = require('../../utils/response');
+const { getDateRange, dayKeyInTz, hourInTz, safeTz, DEFAULT_TZ } = require('../reports/report-helpers');
+const { netCollectedFromPayments } = require('../reports/reports.service');
+
+/** Outlet-local [todayStart, todayEnd) window + tz (server clock is UTC in prod). */
+async function outletToday(prisma, outletId) {
+  let tz = DEFAULT_TZ;
+  try {
+    const outlet = await prisma.outlet.findUnique({ where: { id: outletId }, select: { timezone: true } });
+    tz = safeTz(outlet?.timezone);
+  } catch (_) { /* default tz */ }
+  const key = dayKeyInTz(new Date(), tz);
+  const { start, end } = getDateRange(key, key, tz);
+  return { start, end, tz, key };
+}
+
+/** Net collected today (EOD definition) for an outlet. */
+async function netCollectedToday(prisma, outletId, start, end) {
+  const payments = await prisma.payment.findMany({
+    where: { outlet_id: outletId, is_deleted: false, created_at: { gte: start, lt: end }, status: { in: ['success', 'completed', 'refunded', 'pending'] } },
+    include: { splits: { where: { is_deleted: false } } },
+  });
+  return netCollectedFromPayments(payments);
+}
 
 /** GET /api/dashboard/summary */
 async function getSummary(req, res, next) {
@@ -12,17 +35,11 @@ async function getSummary(req, res, next) {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     const prisma = getDbClient();
 
-    // Date window — today in the server timezone
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
-
-    // Base where clause scoped to outlet + today
+    const { start: todayStart, end: todayEnd, tz, key: todayKey } = await outletToday(prisma, outletId);
     const baseWhere = {
       outlet_id: outletId,
       is_deleted: false,
-      created_at: { gte: todayStart, lte: todayEnd },
+      created_at: { gte: todayStart, lt: todayEnd },
     };
 
     // Run aggregations in parallel
@@ -45,10 +62,12 @@ async function getSummary(req, res, next) {
       prisma.orderItem.groupBy({
         by: ['menu_item_id'],
         where: {
+          is_deleted: false,
           order: {
             outlet_id: outletId,
             is_deleted: false,
-            created_at: { gte: todayStart, lte: todayEnd },
+            status: { notIn: ['cancelled', 'voided'] },
+            created_at: { gte: todayStart, lt: todayEnd },
           },
         },
         _sum: { quantity: true, item_total: true },
@@ -59,7 +78,7 @@ async function getSummary(req, res, next) {
       // Hourly breakdown — fetch all orders with grand_total for the day
       prisma.order.findMany({
         where: { ...baseWhere, is_paid: true },
-        select: { grand_total: true, created_at: true },
+        select: { grand_total: true, loyalty_discount: true, created_at: true },
       }),
     ]);
 
@@ -71,11 +90,13 @@ async function getSummary(req, res, next) {
 
     // Build hourly breakdown (0-23)
     const hourly = Array.from({ length: 24 }, (_, h) => ({ hour: h, revenue: 0, orders: 0 }));
-    allTodayOrders.forEach(({ grand_total, created_at }) => {
-      const h = new Date(created_at).getHours();
-      hourly[h].revenue += Number(grand_total);
+    allTodayOrders.forEach(({ grand_total, loyalty_discount, created_at }) => {
+      const h = hourInTz(created_at, tz);
+      if (h === null) return;
+      hourly[h].revenue += Number(grand_total) - (Number(loyalty_discount) || 0);
       hourly[h].orders += 1;
     });
+    hourly.forEach((h) => { h.revenue = Math.round(h.revenue * 100) / 100; });
 
     // Resolve top item names from menu_item_id (best-effort — skip if DB call fails)
     let topItems = topItemsRaw.map((r) => ({
@@ -99,11 +120,12 @@ async function getSummary(req, res, next) {
     } catch (_) { /* non-fatal */ }
 
     const totalOrders = statusGroups.reduce((acc, s) => acc + s._count.id, 0);
-    const totalRevenue = Number(revenueAgg._sum.grand_total) || 0;
+    // Net collected (EOD definition), not gross paid grand totals.
+    const totalRevenue = (await netCollectedToday(prisma, outletId, todayStart, todayEnd)).total;
     const paidOrders = revenueAgg._count.id || 0;
 
     const summary = {
-      date: todayStart.toISOString().split('T')[0],
+      date: todayKey,
       revenue: {
         total: totalRevenue,
         currency: 'INR',
@@ -144,15 +166,11 @@ async function getLive(req, res, next) {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     const prisma = getDbClient();
 
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
-
+    const { start: todayStart, end: todayEnd } = await outletToday(prisma, outletId);
     const baseWhere = {
       outlet_id: outletId,
       is_deleted: false,
-      created_at: { gte: todayStart, lte: todayEnd },
+      created_at: { gte: todayStart, lt: todayEnd },
     };
 
     // Run all queries in parallel for speed
@@ -199,7 +217,7 @@ async function getLive(req, res, next) {
         where: {
           outlet_id: outletId,
           is_deleted: false,
-          created_at: { gte: todayStart, lte: todayEnd },
+          created_at: { gte: todayStart, lt: todayEnd },
         },
         _count: { id: true },
       }),
@@ -245,7 +263,7 @@ async function getLive(req, res, next) {
       kotMap[k.status] = k._count.id;
     }
 
-    const totalRevenue = Number(paidAgg._sum.grand_total) || 0;
+    const totalRevenue = (await netCollectedToday(prisma, outletId, todayStart, todayEnd)).total;
     const paidOrderCount = paidAgg._count.id || 0;
 
     // Compute average prep time from KOTs that have been completed
@@ -256,7 +274,7 @@ async function getLive(req, res, next) {
           outlet_id: outletId,
           is_deleted: false,
           status: { in: ['completed', 'served', 'delivered'] },
-          created_at: { gte: todayStart, lte: todayEnd },
+          created_at: { gte: todayStart, lt: todayEnd },
           completed_at: { not: null },
         },
         select: { created_at: true, completed_at: true },
@@ -325,13 +343,12 @@ async function getOrderPipeline(req, res, next) {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     const prisma = getDbClient();
-    const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
-    const todayEnd = new Date(); todayEnd.setHours(23, 59, 59, 999);
+    const { start: todayStart, end: todayEnd } = await outletToday(prisma, outletId);
 
     const orders = await prisma.order.findMany({
       where: {
         outlet_id: outletId, is_deleted: false,
-        created_at: { gte: todayStart, lte: todayEnd },
+        created_at: { gte: todayStart, lt: todayEnd },
         status: { notIn: ['cancelled', 'voided'] },
       },
       select: {

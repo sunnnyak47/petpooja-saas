@@ -207,7 +207,7 @@ export default function SubscriptionPage() {
                 <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
                   Current Plan
                 </span>
-                <h2 className="text-2xl font-bold mt-0.5" style={{ color: 'var(--text-primary)' }}>{sub.plan}</h2>
+                <h2 className="text-2xl font-bold mt-0.5" style={{ color: 'var(--text-primary)' }}>{typeof sub.plan === 'object' ? (sub.plan?.name || sub.plan?.code || '—') : sub.plan}</h2>
                 <p className="text-sm mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                   {sub.plan_price === 0 ? 'Free' : `${format(sub.plan_price)}/month`}
                 </p>

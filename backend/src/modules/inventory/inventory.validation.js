@@ -59,6 +59,8 @@ const createItemSchema = Joi.object({
   auto_order_enabled: Joi.boolean().default(false),
   reorder_qty: Joi.number().min(0).allow(null),
   preferred_supplier_id: Joi.string().uuid().allow(null, ''),
+  opening_stock: Joi.number().min(0).default(0),
+  current_stock: Joi.number().min(0),
   outlet_id: Joi.string().uuid().required(),
 });
 

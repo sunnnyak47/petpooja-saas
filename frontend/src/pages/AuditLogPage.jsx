@@ -45,7 +45,7 @@ export default function AuditLogPage() {
   const [actionFilter, setActionFilter] = useState('all');
   const [page, setPage] = useState(1);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['audit-log', outletId, dateFilter, actionFilter, page],
     // Backend route is GET /audit-logs (outlet scope comes from the token);
     // it takes start_date/end_date, not a period name.
@@ -114,13 +114,13 @@ export default function AuditLogPage() {
         </div>
         <div className="flex bg-surface-800 rounded-xl p-1">
           {['today', 'week', 'month', 'all'].map((d) => (
-            <button key={d} onClick={() => setDateFilter(d)}
+            <button key={d} onClick={() => { setDateFilter(d); setPage(1); }}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase transition-all ${dateFilter === d ? 'tab-btn-active' : 'text-surface-400 hover:text-white'}`}>
               {d}
             </button>
           ))}
         </div>
-        <select value={actionFilter} onChange={(e) => setActionFilter(e.target.value)} className="input text-sm">
+        <select value={actionFilter} onChange={(e) => { setActionFilter(e.target.value); setPage(1); }} className="input text-sm">
           <option value="all">All Actions</option>
           <option value="login">Logins</option>
           <option value="create">Creates</option>
@@ -148,6 +148,11 @@ export default function AuditLogPage() {
           <tbody className="divide-y divide-surface-800/50">
             {isLoading ? (
               <tr><td colSpan={6} className="text-center py-12 text-surface-500">Loading audit trail...</td></tr>
+            ) : isError ? (
+              <tr><td colSpan={6} className="text-center py-12 text-surface-500">
+                <p className="mb-3">Could not load the audit trail.</p>
+                <button onClick={() => refetch()} className="btn-secondary btn-sm">Retry</button>
+              </td></tr>
             ) : logs.length === 0 ? (
               <tr><td colSpan={6} className="text-center py-12 text-surface-500">
                 <Shield className="w-12 h-12 mx-auto mb-3 opacity-30" />
@@ -185,6 +190,13 @@ export default function AuditLogPage() {
             ))}
           </tbody>
         </table>
+      </div>
+      <div className="flex items-center justify-between">
+        <span className="text-xs text-surface-400">Page {page} · {logs.length} events shown</span>
+        <div className="flex gap-2">
+          <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page <= 1} className="btn-secondary btn-sm disabled:opacity-50">Previous</button>
+          <button onClick={() => setPage(p => p + 1)} disabled={logs.length < 50} className="btn-secondary btn-sm disabled:opacity-50">Next</button>
+        </div>
       </div>
     </div>
   );

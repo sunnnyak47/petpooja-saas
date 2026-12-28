@@ -100,6 +100,15 @@ router.get('/phone/:phone', authenticate, enforceOutletScope, findByPhoneScoped)
 router.get('/loyalty/config', authenticate, enforceOutletScope, hasPermission('VIEW_CUSTOMERS'),    c.getLoyaltyConfig);
 router.put('/loyalty/config', authenticate, enforceOutletScope, hasPermission('MANAGE_CUSTOMERS'),  c.updateLoyaltyConfig);
 
+router.post('/import', authenticate, enforceOutletScope, hasPermission('MANAGE_CUSTOMERS'), async (req, res, next) => {
+  try {
+    const { rowsFromBody } = require('../../utils/csv-import');
+    const outletId = req.body.outlet_id || req.user?.outlet_id;
+    const result = await customerService.importCustomers(rowsFromBody(req.body), req.user, outletId);
+    sendSuccess(res, result, `Import complete: ${result.created} created, ${result.skipped} skipped`);
+  } catch (e) { next(e); }
+});
+
 /** Customer CRUD */
 router.post('/', authenticate, enforceOutletScope, hasPermission('MANAGE_CUSTOMERS'), validate(createCustomerSchema), c.createCustomer);
 router.get('/', authenticate, enforceOutletScope, hasPermission('VIEW_CUSTOMERS'), listCustomersScoped);

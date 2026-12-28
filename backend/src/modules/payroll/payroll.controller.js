@@ -14,7 +14,7 @@ const { NotFoundError, BadRequestError } = require('../../utils/errors');
 async function list(req, res, next) {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
-    const payRuns = await payroll.listPayRuns(outletId);
+    const payRuns = await payroll.listPayRuns(outletId, req.query);
     sendSuccess(res, payRuns, 'Pay runs retrieved');
   } catch (error) { next(error); }
 }

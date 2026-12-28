@@ -87,8 +87,9 @@ function fmtTime(s) {
 function KOTCard({ kot, col, onBump, onItemReady, onServeItem, onMarkAllReady, onServeAll, loading, hideAction }) {
   const secs    = useElapsed(kot.created_at);
   const mins    = Math.floor(secs / 60);
-  const urgent  = mins >= 15;
-  const warn    = mins >= 8 && !urgent;
+  const alertMins = (() => { try { const v = Number(JSON.parse(localStorage.getItem('msrm_settings') || '{}').kds_alert_threshold); return v > 0 ? v : 15; } catch { return 15; } })();
+  const urgent  = mins >= alertMins;
+  const warn    = mins >= Math.max(1, Math.round(alertMins / 2)) && !urgent;
 
   const items   = kot.items ?? kot.kot_items ?? [];
   // Item stage lives on KOTItem.status: cooking → 'ready' (cooked) → 'served' (handed off).
@@ -549,7 +550,9 @@ export default function KitchenDisplayPage() {
   const isOnline    = useOnlineStatus();
 
   const [activeStation, setActiveStation] = useState('ALL');
-  const [soundEnabled,  setSoundEnabled]  = useState(true);
+  const [soundEnabled,  setSoundEnabled]  = useState(() => {
+    try { return JSON.parse(localStorage.getItem('msrm_settings') || '{}').kds_sound !== false; } catch { return true; }
+  });
   const soundRef = useRef(soundEnabled);
   const [showCompleted, setShowCompleted] = useState(false);
   const [confirmClear,  setConfirmClear]  = useState(null);

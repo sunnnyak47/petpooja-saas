@@ -100,7 +100,7 @@ export default function SuperAdminLoginPage() {
             style={{ background: 'rgba(34, 197, 94, 0.08)', border: '1px solid rgba(34, 197, 94, 0.2)' }}
           >
             <Activity className="w-4 h-4 text-green-400" />
-            <span className="text-green-400 text-xs font-medium">System operational — all services live</span>
+            <span className="text-slate-400 text-xs font-medium">Authorized platform access only</span>
           </div>
 
           {/* Form */}

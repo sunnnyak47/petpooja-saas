@@ -462,7 +462,7 @@ export const hybridAPI = {
    */
   async transferTable(orderId, newTableId) {
     if (IS_ELECTRON) return invoke('db-transfer-table', orderId, newTableId)
-    const res = await api.post(`/orders/${orderId}/transfer-table`, { new_table_id: newTableId })
+    const res = await api.post(`/orders/${orderId}/transfer-table`, { target_table_id: newTableId })
     return res.data?.data ?? res.data
   },
 

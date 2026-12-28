@@ -355,9 +355,17 @@ export default function DiscountModal({
         return;
       }
     }
-    if (activeTab === 'bogo' && bogoDiscountAmount() <= 0) {
-      toast.error('No eligible items for BOGO — add at least two items');
-      return;
+    if (activeTab === 'bogo') {
+      if (bogoDiscountAmount() <= 0) {
+        toast.error('No eligible items for BOGO — add at least two items');
+        return;
+      }
+      // BOGO is a flat manual discount server-side and role-capped; without a
+      // manager PIN a cashier/waiter punch 403s at order time (Batch 6).
+      if (!pinVerified) {
+        toast.error('Manager PIN must be verified before applying BOGO');
+        return;
+      }
     }
     if (activeTab === 'coupon' && !couponResult) {
       toast.error('Validate a coupon code first');
@@ -410,7 +418,7 @@ export default function DiscountModal({
       return true;
     }
     if (activeTab === 'bogo') {
-      return bogoDiscountAmount() > 0;
+      return bogoDiscountAmount() > 0 && pinVerified;
     }
     if (activeTab === 'coupon') {
       return !!couponResult;
@@ -684,12 +692,33 @@ export default function DiscountModal({
             />
           )}
 
-          <p
-            className="text-xs mt-3 text-center"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            No manager PIN required for BOGO
-          </p>
+          {!pinVerified ? (
+            <>
+              <PinInput pin={pin} onChange={setPin} disabled={verifyPinMutation.isPending} />
+              <button
+                onClick={handleVerifyPin}
+                disabled={verifyPinMutation.isPending}
+                className="w-full mt-2 py-2.5 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2"
+                style={{
+                  background: pin.length >= 4 ? 'var(--accent)' : 'var(--bg-hover)',
+                  color: pin.length >= 4 ? '#fff' : 'var(--text-secondary)',
+                  opacity: verifyPinMutation.isPending ? 0.7 : 1,
+                  cursor: verifyPinMutation.isPending ? 'not-allowed' : 'pointer',
+                }}
+              >
+                <Lock className="w-4 h-4" />
+                {verifyPinMutation.isPending ? 'Verifying…' : 'Verify PIN'}
+              </button>
+            </>
+          ) : (
+            <div
+              className="flex items-center gap-2 mt-4 px-4 py-2.5 rounded-xl text-sm font-semibold"
+              style={{ background: 'color-mix(in srgb, var(--success) 15%, transparent)', color: 'var(--success, #16a34a)' }}
+            >
+              <Check className="w-4 h-4" />
+              Manager PIN verified
+            </div>
+          )}
         </div>
       )}
 

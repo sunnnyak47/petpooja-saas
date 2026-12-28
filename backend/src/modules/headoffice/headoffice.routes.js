@@ -361,7 +361,7 @@ async function assertOutletOwnership(req, outletId) {
 /**
  * GET /api/ho/settings — Get all settings for an outlet.
  */
-router.get('/settings', authenticate, hasRole('super_admin', 'owner', 'manager'), async (req, res, next) => {
+router.get('/settings', authenticate, async (req, res, next) => {
   try {
     const prisma = require('../../config/database').getDbClient();
     const outlet_id = req.query.outlet_id || req.user?.outlet_id || req.user?.outlets?.[0]?.id;
@@ -397,6 +397,15 @@ router.get('/settings', authenticate, hasRole('super_admin', 'owner', 'manager')
         ? Number(r.setting_value)
         : r.setting_value;
     });
+    // Cashier/waiter/kitchen may read POS behaviour settings (service charge,
+    // table rules, UPI VPA) but never secrets. Before Batch 6 the whole
+    // endpoint was owner/manager-only, so the POS settings query 403'd for
+    // the cashier and service_charge_pct could never reach the till.
+    if (!['super_admin', 'owner', 'manager'].includes(req.user?.role)) {
+      for (const k of Object.keys(result)) {
+        if (/key|secret|token|password/i.test(k)) delete result[k];
+      }
+    }
 
     sendSuccess(res, result, 'Settings retrieved');
   } catch (error) { next(error); }
@@ -432,6 +441,16 @@ router.put('/settings', authenticate, hasRole('super_admin', 'owner', 'manager')
     if ('abn'           in settings) outletPatch.abn           = settings.abn           || null;
     if ('gstin'         in settings) outletPatch.gstin         = settings.gstin         || null;
     if ('fssai_number'  in settings) outletPatch.fssai_number  = settings.fssai_number  || null;
+    // Outlet identity for bills/GST place-of-supply (Batch 6: Settings had no
+    // way to set address/state, so receipts printed no address and the outlet
+    // state stayed null after signup).
+    if ('outlet_name'   in settings && settings.outlet_name) outletPatch.name = String(settings.outlet_name).slice(0, 200);
+    if ('address_line1' in settings) outletPatch.address_line1 = settings.address_line1 || null;
+    if ('address_line2' in settings) outletPatch.address_line2 = settings.address_line2 || null;
+    if ('city'          in settings) outletPatch.city          = settings.city || null;
+    if ('state'         in settings) outletPatch.state         = settings.state || null;
+    if ('pincode'       in settings) outletPatch.pincode       = settings.pincode || null;
+    if ('phone'         in settings) outletPatch.phone         = settings.phone || null;
     if (Object.keys(outletPatch).length) {
       await prisma.outlet.update({ where: { id: outlet_id }, data: outletPatch });
     }
