@@ -27,7 +27,7 @@ async function createSupplier(req, res, next) {
 
 async function updateSupplier(req, res, next) {
   try {
-    const supplier = await procurementService.updateSupplier(req.params.id, req.user.outlet_id, req.body);
+    const supplier = await procurementService.updateSupplier(req.params.id, req.user, req.body);
     sendSuccess(res, supplier, 'Supplier updated');
   } catch (error) { next(error); }
 }
@@ -36,7 +36,7 @@ async function deleteSupplier(req, res, next) {
   try {
     // Pass outlet_id so the service scopes the delete — prevents a manager
     // from soft-deleting another outlet's supplier by id (tenant IDOR).
-    await procurementService.deleteSupplier(req.params.id, req.user.outlet_id);
+    await procurementService.deleteSupplier(req.params.id, req.user);
     sendSuccess(res, null, 'Supplier deleted');
   } catch (error) { next(error); }
 }
@@ -63,7 +63,7 @@ async function updateItemPreset(req, res, next) {
   try {
     // Service signature is (id, outletId, data); passing outlet_id fixes the
     // arg shift that made outletId=body and data=undefined (every PATCH errored).
-    const preset = await procurementService.updateItemPreset(req.params.id, req.user.outlet_id, req.body);
+    const preset = await procurementService.updateItemPreset(req.params.id, req.user, req.body);
     sendSuccess(res, preset, 'Item preset updated');
   } catch (error) { next(error); }
 }
@@ -72,7 +72,7 @@ async function deleteItemPreset(req, res, next) {
   try {
     // Pass outlet_id so the service scopes the delete — prevents soft-deleting
     // another outlet's preset by id (tenant IDOR).
-    await procurementService.deleteItemPreset(req.params.id, req.user.outlet_id);
+    await procurementService.deleteItemPreset(req.params.id, req.user);
     sendSuccess(res, null, 'Item preset deleted');
   } catch (error) { next(error); }
 }
@@ -108,7 +108,7 @@ async function updatePurchaseOrder(req, res, next) {
   try {
     // Service signature is (id, outletId, data); passing outlet_id fixes the arg
     // shift (outletId=body, data=undefined) that crashed every PATCH, and scopes the update.
-    const po = await procurementService.updatePurchaseOrder(req.params.id, req.user.outlet_id, req.body);
+    const po = await procurementService.updatePurchaseOrder(req.params.id, req.user, req.body);
     sendSuccess(res, po, 'Purchase order updated');
   } catch (error) { next(error); }
 }
@@ -117,7 +117,7 @@ async function approvePurchaseOrder(req, res, next) {
   try {
     // Pass outlet_id so the service scopes the lookup — prevents a manager from
     // approving another outlet's PO (tenant IDOR).
-    const po = await procurementService.approvePurchaseOrder(req.params.id, req.user.id, req.user.outlet_id);
+    const po = await procurementService.approvePurchaseOrder(req.params.id, req.user.id, req.user);
     sendSuccess(res, po, 'Purchase order approved');
   } catch (error) { next(error); }
 }
@@ -126,7 +126,7 @@ async function deletePurchaseOrder(req, res, next) {
   try {
     // Pass outlet_id so the service scopes the delete — prevents a manager from
     // soft-deleting another outlet's PO by id (tenant IDOR).
-    await procurementService.deletePurchaseOrder(req.params.id, req.user.outlet_id);
+    await procurementService.deletePurchaseOrder(req.params.id, req.user);
     sendSuccess(res, null, 'Purchase order deleted');
   } catch (error) { next(error); }
 }

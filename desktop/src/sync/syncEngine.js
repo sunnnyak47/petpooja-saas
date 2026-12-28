@@ -891,7 +891,7 @@ class SyncEngine {
   }
 
   getHeaders() {
-    const token = SettingsDB.get('token') // Petpooja stores it as 'token' usually or fallback
+    const token = SettingsDB.get('token') // web app stores it as 'token' usually or fallback
     return token
       ? { 'Authorization': `Bearer ${token}` }
       : {}

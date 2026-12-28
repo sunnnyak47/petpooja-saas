@@ -1,5 +1,5 @@
 /**
- * Petpooja ERP — Local SQLite Database Service
+ * MSRM — Local SQLite Database Service
  *
  * Provides offline-first storage for all POS data using better-sqlite3.
  * Database is stored in the user's OS application data directory:

@@ -171,10 +171,50 @@ async function createSplitInvoices(req, res, next) {
 /** GET /api/gst/orders/:orderId/split-invoices — issued guest invoice set. */
 async function listSplitInvoices(req, res, next) {
   try {
-    const { invoices } = await guestInvoices.listGuestInvoices(
-      getDbClient(), req.params.orderId, req.user
+    const includeVoided = req.query.include_voided === 'true';
+    const { invoices, voided_invoices } = await guestInvoices.listGuestInvoices(
+      getDbClient(), req.params.orderId, req.user, { includeVoided }
     );
-    return sendSuccess(res, { invoices }, 'Guest split invoices retrieved');
+    return sendSuccess(res, { invoices, voided_invoices }, 'Guest split invoices retrieved');
+  } catch (error) {
+    return next(error);
+  }
+}
+
+/** POST /api/gst/orders/:orderId/split-invoices/void — void active set {reason}. */
+async function voidSplitInvoices(req, res, next) {
+  try {
+    const result = await guestInvoices.voidGuestInvoices(
+      getDbClient(), req.params.orderId, { reason: req.body?.reason }, req.user
+    );
+    return sendSuccess(res, result, result.already_voided
+      ? 'Guest split invoices already voided' : 'Guest split invoices voided');
+  } catch (error) {
+    return next(error);
+  }
+}
+
+/**
+ * POST /api/gst/orders/:orderId/split-invoices/reissue — void active set
+ * (reason required when the split changes) and issue a new generation.
+ * Body: split spec + {reason?, split_key?}. Idempotent for same split.
+ */
+async function reissueSplitInvoices(req, res, next) {
+  try {
+    const result = await guestInvoices.reissueGuestInvoices(
+      getDbClient(), req.params.orderId, req.body || {}, req.user
+    );
+    const payload = {
+      invoices: result.invoices,
+      voided: result.voided,
+      reconciliation: result.reconciliation,
+      already_issued: result.already_issued,
+      generation: result.generation,
+    };
+    if (result.already_issued) {
+      return sendSuccess(res, payload, 'Guest invoices already issued for this split');
+    }
+    return sendCreated(res, payload, 'Guest split invoices re-issued');
   } catch (error) {
     return next(error);
   }
@@ -204,6 +244,8 @@ module.exports = {
   downloadExcelExport,
   downloadGstr1Export,
   createSplitInvoices,
+  voidSplitInvoices,
+  reissueSplitInvoices,
   listSplitInvoices,
   downloadGuestInvoicePdf,
 };

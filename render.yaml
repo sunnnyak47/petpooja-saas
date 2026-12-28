@@ -33,7 +33,7 @@ services:
       - key: JWT_REFRESH_EXPIRY
         value: 7d
       - key: APP_NAME
-        value: Petpooja ERP
+        value: MSRM
       - key: APP_URL
         value: https://petpooja-saas.onrender.com
       - key: FRONTEND_URL
@@ -61,4 +61,25 @@ services:
       - key: SENDGRID_API_KEY
         sync: false
       - key: SENDGRID_FROM_EMAIL
+        sync: false
+      # Batch 4B env checklist keys (values set in Render dashboard, never here)
+      - key: SECRETS_ENC_KEY
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: WHATSAPP_META_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: WHATSAPP_BILL_TEMPLATE
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+      - key: PLATFORM_GSTIN
+        sync: false
+      - key: METRICS_TOKEN
         sync: false

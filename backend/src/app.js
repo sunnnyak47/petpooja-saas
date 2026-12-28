@@ -38,6 +38,9 @@ server.headersTimeout = 66_000;
 
 // Enable trust proxy for correct IP detection behind Render/Vercel load balancers
 app.set('trust proxy', 1);
+app.disable('x-powered-by');
+// Sentry: env-gated, honest-off unless SENTRY_DSN set + @sentry/node installed.
+require('./config/sentry');
 
 /* ------------------------------------------------------------------
    SECURITY MIDDLEWARE
@@ -47,19 +50,26 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false,
 }));
 
+const isProd = process.env.NODE_ENV === 'production';
+if (isProd && appConfig.corsWhitelist.includes('*')) {
+  logger.warn('CORS_WHITELIST contains * — ignored in production; list exact origins.');
+}
 app.use(cors({
   origin: function originCheck(origin, callback) {
     // Always allow requests with no origin (mobile apps, curl, Electron)
     if (!origin) return callback(null, true);
 
-    // Allow only this project's Vercel URLs (production + preview deploys)
-    const isVercel = /^https:\/\/petpooja[-\w]*\.vercel\.app$/.test(origin);
-    // Allow any localhost port for dev
-    const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
-    // Allow explicitly whitelisted origins
-    const isWhitelisted = appConfig.corsWhitelist.includes(origin) || appConfig.corsWhitelist.includes('*');
+    // Explicit allowlist (CORS_WHITELIST env) — the only prod path by default.
+    // '*' is honoured outside production only; credentials + '*' is unsafe.
+    const isWhitelisted = appConfig.corsWhitelist.includes(origin)
+      || (!isProd && appConfig.corsWhitelist.includes('*'));
+    // Dev conveniences, OFF in production unless explicitly opted in:
+    // localhost any port, and this project's Vercel preview URLs.
+    const isLocalhost = !isProd && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+    const isVercelPreview = (!isProd || process.env.CORS_ALLOW_VERCEL_PREVIEWS === 'true')
+      && /^https:\/\/petpooja[-\w]*\.vercel\.app$/.test(origin);
 
-    if (isVercel || isLocalhost || isWhitelisted) {
+    if (isWhitelisted || isLocalhost || isVercelPreview) {
       callback(null, true);
     } else {
       logger.warn(`CORS blocked origin: ${origin}`);
@@ -133,26 +143,43 @@ app.get('/public/kitchen/*', (req, res) => {
 const { getDbClient } = require('./config/database');
 
 app.get('/health', async (req, res) => {
+  // Default: DB ping (Render healthCheckPath). ?deep=1 adds ping latency,
+  // Redis mode and Sentry state for operator triage. No secrets, ever.
+  const deep = req.query.deep === '1';
   let dbStatus = 'disconnected';
+  let dbPingMs = null;
   try {
     const prisma = getDbClient();
-    await prisma.$queryRaw`SELECT 1`;
+    const started = Date.now();
+    await Promise.race([
+      prisma.$queryRaw`SELECT 1`,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('db ping timeout')), 2000)),
+    ]);
+    dbPingMs = Date.now() - started;
     dbStatus = 'healthy';
   } catch (err) {
     logger.error('Health Check DB Failure:', err.message);
     dbStatus = 'error';
   }
 
+  const data = {
+    service: appConfig.name,
+    version: '1.0.0',
+    environment: appConfig.env,
+    uptime: Math.floor(process.uptime()),
+    database: dbStatus,
+    timestamp: new Date().toISOString(),
+  };
+  if (deep) {
+    data.db_ping_ms = dbPingMs;
+    try { data.redis = getRedisMode(); } catch (_) { data.redis = 'in-process'; }
+    data.sentry = require('./config/sentry').sentryState();
+    data.memory_mb = Math.round(process.memoryUsage().rss / 1048576);
+  }
+
   res.status(dbStatus === 'healthy' ? 200 : 500).json({
     success: dbStatus === 'healthy',
-    data: {
-      service: appConfig.name,
-      version: '1.0.0',
-      environment: appConfig.env,
-      uptime: Math.floor(process.uptime()),
-      database: dbStatus,
-      timestamp: new Date().toISOString(),
-    },
+    data,
     message: dbStatus === 'healthy' ? 'MSRM API running' : 'Database connection issues',
   });
 });
@@ -1294,12 +1321,33 @@ async function startApp() {
           round_off DECIMAL(12,2) NOT NULL DEFAULT 0,
           grand_total DECIMAL(12,2) NOT NULL DEFAULT 0,
           items JSONB, created_by UUID,
+          status VARCHAR(20) NOT NULL DEFAULT 'issued',
+          generation INTEGER NOT NULL DEFAULT 1,
+          void_reason VARCHAR(500), voided_at TIMESTAMPTZ, voided_by UUID,
           created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
           updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
           is_deleted BOOLEAN NOT NULL DEFAULT false,
           CONSTRAINT guest_invoices_outlet_invoice_key UNIQUE (outlet_id, invoice_number),
-          CONSTRAINT guest_invoices_order_guest_key UNIQUE (order_id, guest_index)
+          CONSTRAINT guest_invoices_order_guest_key UNIQUE (order_id, generation, guest_index)
         )`);
+      // Batch 4A void/re-issue on pre-existing tables: additive columns,
+      // widen the (order, guest) unique to include generation so a voided
+      // set and its re-issue can coexist (voided rows are never deleted).
+      for (const col of [
+        "status VARCHAR(20) NOT NULL DEFAULT 'issued'",
+        'generation INTEGER NOT NULL DEFAULT 1',
+        'void_reason VARCHAR(500)',
+        'voided_at TIMESTAMPTZ',
+        'voided_by UUID',
+      ]) {
+        await prisma.$executeRawUnsafe(`ALTER TABLE guest_invoices ADD COLUMN IF NOT EXISTS ${col}`);
+      }
+      await prisma.$executeRawUnsafe(
+        'ALTER TABLE guest_invoices DROP CONSTRAINT IF EXISTS guest_invoices_order_guest_key'
+      );
+      await prisma.$executeRawUnsafe(
+        'CREATE UNIQUE INDEX IF NOT EXISTS guest_invoices_order_gen_guest_key ON guest_invoices(order_id, generation, guest_index)'
+      );
       await prisma.$executeRawUnsafe(
         'CREATE INDEX IF NOT EXISTS idx_guest_invoices_order ON guest_invoices(order_id)'
       );

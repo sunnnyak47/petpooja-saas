@@ -24,6 +24,7 @@ import {
   CreatePOSheet,
 } from '../components/Inventory/QuickActionSheet';
 import { useCurrency } from '../hooks/useCurrency';
+import VariantAddonRecipes from '../components/Inventory/VariantAddonRecipes';
 
 const UNIT_OPTIONS = ['kg','gm','ltr','ml','pcs','pkt','box','dozen'];
 const CAT_OPTIONS  = ['Vegetables','Dairy','Meat','Seafood','Groceries','Beverages','Packaging','Cleaning','Other'];
@@ -589,15 +590,28 @@ export default function InventoryPage() {
                   <ChefHat className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                      {r.menu_item?.name || r.name}
+                      {r.variant
+                        ? `${r.variant.menu_item?.name || 'Item'} — ${r.variant.name} (variant extra)`
+                        : r.addon
+                          ? `${r.addon.menu_item?.name || 'Item'} — ${r.addon.name} (addon)`
+                          : (r.menu_item?.name || r.name)}
                     </p>
                     <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                       {r.ingredients?.length || 0} ingredients
+                      {r.ingredients?.length
+                        ? ` · ${r.ingredients.map(i => `${i.inventory_item?.name || 'item'} ${Number(i.quantity)}${i.unit}`).join(', ')}`
+                        : ''}
                     </p>
                   </div>
                 </div>
               ))
             )}
+            <div className="pt-4 mt-2" style={{ borderTop: '1px solid var(--border)' }}>
+              <p className="text-sm font-black mb-3" style={{ color: 'var(--text-primary)' }}>
+                Variant &amp; addon stock deduction
+              </p>
+              <VariantAddonRecipes outletId={outletId} />
+            </div>
           </div>
         </Section>
 

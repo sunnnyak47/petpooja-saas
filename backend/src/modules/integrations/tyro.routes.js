@@ -198,7 +198,7 @@ router.post('/transactions', hasPermission('MANAGE_POS'), validate(startTxSchema
 /** PATCH /api/integrations/tyro/transactions/:id — finalise with iClient result. */
 router.patch('/transactions/:id', hasPermission('MANAGE_POS'), validate(finaliseTxSchema), enforceOutletScope, async (req, res, next) => {
   try {
-    const row = await tyroService.finaliseTransaction(req.params.id, req.body.raw);
+    const row = await tyroService.finaliseTransaction(req.params.id, req.body.raw, req.user);
     // Optional linking to a Payment record — set by the POS once it records the
     // customer money side of the transaction. We just persist the FK here.
     if (req.body.payment_id) {
@@ -256,7 +256,7 @@ router.post('/transactions/:id/mock-complete', hasPermission('MANAGE_POS'), enfo
       amount_cents: row.amount_cents,
       decline: req.body?.decline === true,
     });
-    const finalRow = await tyroService.finaliseTransaction(row.id, raw);
+    const finalRow = await tyroService.finaliseTransaction(row.id, raw, req.user);
     sendSuccess(res, finalRow, `Mock transaction ${finalRow.status}`);
   } catch (err) { next(err); }
 });

@@ -1,5 +1,10 @@
 /**
  * @fileoverview HTTP request/response logging middleware using Morgan + Winston.
+ *
+ * Production logs are structured (one JSON object per request via Winston).
+ * Only the URL *path* is logged — never the query string, headers, or body —
+ * so tokens passed as query params (e.g. /metrics?token=...) or credentials
+ * can never leak into log files/aggregators.
  * @module middleware/logger
  */
 
@@ -23,6 +28,9 @@ morgan.token('colored-status', (req, res) => {
  */
 morgan.token('request-id', (req) => req.id || '-');
 
+/** URL path only — query string deliberately excluded (secret hygiene). */
+morgan.token('path-only', (req) => req.path || (req.url || '').split('?')[0]);
+
 /**
  * Morgan stream that writes to Winston logger.
  */
@@ -35,19 +43,31 @@ const stream = {
 /**
  * Development HTTP logger — colorized, concise format.
  */
-const devLogger = morgan(':method :url :colored-status :response-time ms - :res[content-length]', {
+const devLogger = morgan(':method :path-only :colored-status :response-time ms - :res[content-length]', {
   stream,
-  skip: (req) => req.url === '/health',
+  skip: (req) => req.path === '/health',
 });
 
 /**
- * Production HTTP logger — structured JSON-compatible format.
+ * Production HTTP logger — structured JSON fields, path only.
+ * Emitted through Winston's JSON format as the message payload.
  */
 const prodLogger = morgan(
-  ':remote-addr :method :url :status :response-time ms - :res[content-length] id=:request-id',
+  (tokens, req, res) => JSON.stringify({
+    type: 'http_request',
+    method: tokens.method(req, res),
+    path: tokens['path-only'](req, res),
+    status: Number(tokens.status(req, res)) || res.statusCode,
+    response_ms: Number(tokens['response-time'](req, res)) || null,
+    content_length: tokens.res(req, res, 'content-length') || null,
+    request_id: tokens['request-id'](req, res),
+    ip: req.ip || null,
+    user_id: req.user?.id || null,
+    outlet_id: req.user?.outlet_id || null,
+  }),
   {
     stream,
-    skip: (req) => req.url === '/health',
+    skip: (req) => req.path === '/health',
   }
 );
 

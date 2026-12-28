@@ -65,7 +65,7 @@ function classify(rel, callText, followingText, delegate) {
   const isIdFetch = /(^|[\s{,])id\s*:/.test(whereText)
     || /(^|[\s{,])id\s*[,}]/.test(whereText);
   const scopedInWhere = /outlet_id|head_office_id/.test(whereText);
-  const assertAfter = /assertOwned|isOwned|assertOutlet|assertUserInTenant|assertOutletInTenant|assertOutletInChain|inScope|belongs to a different|different outlet|tenantScope|scopeFilter|\.outlet_id !==|\.head_office_id !==/.test(followingText)
+  const assertAfter = /assertOwned|isOwned|assertOutlet|assertOrderAccess|assertUserInTenant|assertOutletInTenant|assertOutletInChain|inScope|belongs to a different|different outlet|tenantScope|scopeFilter|\.outlet_id !==|\.head_office_id !==/.test(followingText)
     || /tenantScopeFilter/.test(callText);
   const naturalKey = /phone|email|token|code|slug|external_id|transaction_id|idempotency_key|gateway|razorpay|setting_key|key\s*:/.test(whereText) && !isIdFetch;
 
