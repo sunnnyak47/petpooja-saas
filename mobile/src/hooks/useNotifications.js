@@ -64,7 +64,7 @@ const DEEP_LINK_ROUTES = {
   // Short keys used in owner push payloads
   alert:              '/(owner)/alerts',
   approval:           '/(owner)/approvals',
-  order:              '/(owner)/home',
+  order:              '/(tabs)/orders',
   stock:              '/(owner)/inventory',
   eod:                '/(tabs)/eod',
   staff:              '/(owner)/staff',

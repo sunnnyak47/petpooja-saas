@@ -9,8 +9,8 @@ export default function NotFound() {
       <Text style={styles.emoji}>🔍</Text>
       <Text style={styles.title}>Page Not Found</Text>
       <Text style={styles.subtitle}>{path}</Text>
-      <TouchableOpacity style={styles.btn} onPress={() => router.replace('/(tabs)/dashboard')}>
-        <Text style={styles.btnText}>Go to Dashboard</Text>
+      <TouchableOpacity style={styles.btn} onPress={() => router.replace('/')}>
+        <Text style={styles.btnText}>Go to Home</Text>
       </TouchableOpacity>
     </View>
   );

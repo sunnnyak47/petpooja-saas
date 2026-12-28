@@ -89,70 +89,155 @@ Object.assign(superadminService, {
   },
 
   /**
-   * List All Restaurant Chains
+   * List restaurant chains with server-side search/filter (Batch 5).
+   * status: active|suspended|trial|paid|dunning|expired; plan; region;
+   * search matches name / contact email / phone / owner name+email.
+   * Errors propagate — an empty list must mean "no chains", never DB-down.
    */
   async listChains(filters = {}) {
-    try {
-      const { status, plan, search, page = 1, limit = 20 } = filters;
-      let where = { is_deleted: false };
-
-      if (status === 'active') where.is_active = true;
-      if (status === 'expired') where.is_active = false;
-      if (status === 'trial') where.plan = 'TRIAL';
-      if (plan) where.plan = plan.toUpperCase();
-      if (search) where.name = { contains: search, mode: 'insensitive' };
-
-      const [chains, total] = await Promise.all([
-        prisma.headOffice.findMany({
-          where,
-          include: {
-            _count: { select: { outlets: true } },
-            users: {
-              where: { is_deleted: false },
-              take: 1,
-              select: { full_name: true, phone: true, email: true }
-            }
-          },
-          orderBy: { created_at: 'desc' },
-          skip: (Number(page) - 1) * Number(limit),
-          take: Number(limit),
-        }),
-        prisma.headOffice.count({ where })
-      ]);
-
-      return { chains, total, page: Number(page), limit: Number(limit) };
-    } catch (error) {
-      logger.error('listChains Error', { error: error.message });
-      return { chains: [], total: 0, page: 1, limit: 20 };
+    const { status, plan, region, search } = filters;
+    const page = Math.max(1, parseInt(filters.page, 10) || 1);
+    const limit = Math.min(500, Math.max(1, parseInt(filters.limit, 10) || 20));
+    const where = { is_deleted: false };
+    if (plan) where.plan = String(plan).toUpperCase();
+    if (region && region !== 'ALL') where.region = String(region).toUpperCase();
+    const now = new Date();
+    if (status === 'active') where.is_active = true;
+    if (status === 'suspended') where.is_active = false;
+    if (status === 'trial') where.plan = 'TRIAL';
+    if (status === 'paid') where.plan = { not: 'TRIAL' };
+    if (status === 'dunning') {
+      where.subscriptions = { some: { is_deleted: false, status: { in: ['past_due', 'grace', 'suspended'] } } };
     }
+    if (status === 'expired') {
+      where.subscriptions = { some: { is_deleted: false, expires_at: { lt: now } } };
+    }
+    if (search) {
+      const q = String(search).trim();
+      where.OR = [
+        { name: { contains: q, mode: 'insensitive' } },
+        { contact_email: { contains: q, mode: 'insensitive' } },
+        { contact_phone: { contains: q } },
+        { users: { some: { is_deleted: false, OR: [
+          { full_name: { contains: q, mode: 'insensitive' } },
+          { email: { contains: q, mode: 'insensitive' } },
+        ] } } },
+      ];
+    }
+    const [chains, total] = await Promise.all([
+      prisma.headOffice.findMany({
+        where,
+        include: {
+          _count: { select: { outlets: true, users: true } },
+          users: {
+            where: { is_deleted: false },
+            take: 1,
+            select: { id: true, full_name: true, phone: true, email: true, is_active: true },
+          },
+          subscriptions: {
+            where: { is_deleted: false },
+            orderBy: { created_at: 'desc' },
+            take: 1,
+            select: { id: true, plan_name: true, status: true, amount: true, currency: true,
+              billing_cycle: true, starts_at: true, expires_at: true, trial_ends_at: true,
+              grace_until: true, next_billing_at: true, last_payment_at: true },
+          },
+        },
+        orderBy: { created_at: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      prisma.headOffice.count({ where }),
+    ]);
+    const enriched = chains.map((c) => {
+      const sub = c.subscriptions?.[0] || null;
+      let billing_state = 'paid';
+      if (!c.is_active) billing_state = 'suspended';
+      else if (sub && ['past_due', 'grace', 'suspended'].includes(sub.status)) billing_state = 'dunning';
+      else if (c.plan === 'TRIAL' || sub?.status === 'trial' || (sub?.trial_ends_at && sub.trial_ends_at > now)) billing_state = 'trial';
+      else if (sub && sub.expires_at && sub.expires_at < now) billing_state = 'expired';
+      return { ...c, subscription: sub, billing_state,
+        outlets_count: c._count?.outlets ?? 0, users_count: c._count?.users ?? 0 };
+    });
+    return { chains: enriched, total, page, limit };
   },
 
   /**
-   * Get single chain detail with usage stats
+   * Chain detail (Batch 5): outlets + users (roles, no password hashes) +
+   * latest subscription + real subscription invoices/payments + usage +
+   * feature flags + recent platform audit rows for this chain. One call
+   * powers the tenant-detail interconnection in the console.
    */
   async getChainDetail(id) {
     const chain = await prisma.headOffice.findUnique({
       where: { id },
       include: {
         outlets: { where: { is_deleted: false }, include: { _count: { select: { tables: true, menu_items: true } } } },
-        users: { where: { is_deleted: false }, select: { full_name: true, phone: true, email: true } }
-      }
+        users: {
+          where: { is_deleted: false },
+          select: { id: true, full_name: true, phone: true, email: true, is_active: true,
+            last_login_at: true, created_at: true,
+            user_roles: { where: { is_deleted: false },
+              select: { outlet_id: true, is_primary: true, role: { select: { name: true, display_name: true } } } } },
+        },
+        subscriptions: { where: { is_deleted: false }, orderBy: { created_at: 'desc' }, take: 5 },
+      },
     });
-    if (!chain) throw new NotFoundError('Restaurant not found');
-
-    // Usage stats
-    const [orderCount, staffCount] = await Promise.all([
-      prisma.order.count({ where: { outlet: { head_office_id: id }, created_at: { gte: new Date(new Date().setDate(1)) } } }).catch(() => 0),
-      prisma.user.count({ where: { head_office_id: id, is_deleted: false, is_active: true } }).catch(() => 0),
+    if (!chain || chain.is_deleted) throw new NotFoundError('Restaurant not found');
+    const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
+    const [ordersMonth, orders30d, revenue30d, invoices, audit, usageAgg] = await Promise.all([
+      prisma.order.count({ where: { outlet: { head_office_id: id }, created_at: { gte: monthStart } } }),
+      prisma.order.count({ where: { outlet: { head_office_id: id }, created_at: { gte: new Date(Date.now() - 30 * 864e5) } } }),
+      prisma.order.aggregate({ where: { outlet: { head_office_id: id }, created_at: { gte: new Date(Date.now() - 30 * 864e5) }, status: { not: 'cancelled' } }, _sum: { total_amount: true } }),
+      prisma.subscriptionInvoice.findMany({
+        where: { head_office_id: id, is_deleted: false },
+        orderBy: { created_at: 'desc' }, take: 20,
+        select: { id: true, invoice_number: true, billing_period: true, invoice_kind: true,
+          currency: true, total: true, status: true, issued_at: true, due_at: true,
+          paid_at: true, razorpay_payment_id: true, created_at: true },
+      }).catch(() => []),
+      prisma.auditLog.findMany({
+        where: { entity_id: id },
+        orderBy: { created_at: 'desc' }, take: 20,
+        include: { user: { select: { email: true, full_name: true } } },
+      }).catch(() => []),
+      prisma.billingUsageEvent.aggregate({
+        where: { head_office_id: id, billing_period: monthStart.toISOString().slice(0, 7) },
+        _count: { _all: true }, _sum: { fee_amount: true, gross_amount: true },
+      }).catch(() => null),
     ]);
-
-    return { ...chain, usage: { orders_this_month: orderCount, active_staff: staffCount } };
+    const features = { ...superadminService.getDefaultFeatures(), ...(chain.metadata?.features || {}) };
+    return {
+      ...chain,
+      subscription: chain.subscriptions?.[0] || null,
+      invoices,
+      features,
+      audit_log: audit.map((r) => ({ id: r.id, action: r.action, created_at: r.created_at,
+        actor: r.user?.email || 'system', details: r.new_values || null })),
+      usage: {
+        orders_this_month: ordersMonth,
+        orders_30d: orders30d,
+        revenue_30d: Number(revenue30d._sum?.total_amount || 0),
+        active_staff: chain.users.filter((u) => u.is_active).length,
+        outlets: chain.outlets.length,
+        metered_events_this_month: usageAgg?._count?._all ?? 0,
+        metered_fees_this_month: Number(usageAgg?._sum?.fee_amount || 0),
+      },
+    };
   },
 
   /**
    * Impersonation token with Audit Logging
    */
-  async impersonate(head_office_id, adminId, adminEmail) {
+  async impersonate(head_office_id, adminId, adminEmail, reason) {
+    if (!reason || String(reason).trim().length < 3) {
+      throw new BadRequestError('A reason is required to impersonate a tenant');
+    }
+    // Platform Settings kill-switch must actually gate impersonation.
+    const settings = await superadminService.getPlatformSettings().catch(() => ({}));
+    if (settings && settings.allow_impersonation === false) {
+      throw new BadRequestError('Impersonation is disabled in Platform Settings');
+    }
     // Prefer the ACTIVE owner-role user (mirrors resetOwnerPassword/changeOwnerEmail);
     // the old unordered findFirst could mint an owner token for a non-owner or
     // deactivated account. Fall back to any active user only if no owner grant exists.
@@ -178,7 +263,7 @@ Object.assign(superadminService, {
         action: 'SUPERADMIN_IMPERSONATION',
         entity_type: 'restaurant',
         entity_id: head_office_id,
-        new_values: { impersonated_user: user.email }
+        new_values: { impersonated_user: user.email, reason: String(reason).trim(), expires_in_mins: 15 }
       }
     }).catch(() => null);
 
@@ -191,16 +276,20 @@ Object.assign(superadminService, {
       target_chain_name: user.head_office?.name || null,
       target_user_id: user.id,
       target_user_email: user.email,
+      reason: String(reason).trim(),
     }).catch(() => null);
 
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
     const token = jwt.sign(
-      { id: user.id, email: user.email, role: 'owner', head_office_id: user.head_office_id, impersonated: true },
+      { id: user.id, email: user.email, role: 'owner', head_office_id: user.head_office_id,
+        impersonated: true, impersonated_by: adminEmail || adminId || 'platform',
+        impersonation_reason: String(reason).trim() },
       appConfig.jwt.secret,
       { expiresIn: '15m' }
     );
     // Never leak the owner's password_hash to platform support (T-P1-2).
     const { password_hash: _ph, ...safeUser } = user;
-    return { token, user: safeUser };
+    return { token, user: safeUser, expires_at: expiresAt.toISOString(), expires_in_mins: 15 };
   },
 
   /**
@@ -313,13 +402,19 @@ Object.assign(superadminService, {
    */
   async getPlatformAuditLog(query = {}) {
     const take = Math.min(parseInt(query.limit, 10) || 100, 200);
+    const skip = Math.max(0, parseInt(query.offset, 10) || 0);
+    const where = {
+      OR: [
+        { action: { startsWith: 'SUPERADMIN_' } },
+        { action: { startsWith: 'PLATFORM_' } },
+        { action: { in: ['CHAIN_SUSPENDED', 'CHAIN_ACTIVATED', 'PLAN_ASSIGNED', 'REGION_SWITCHED', 'CHAIN_REGION_SWITCHED', 'FEATURES_UPDATED', 'ANNOUNCEMENT_CREATED', 'ANNOUNCEMENT_UPDATED', 'ANNOUNCEMENT_DELETED'] } },
+      ],
+    };
+    if (query.action) where.action = String(query.action);
+    if (query.chain_id) where.entity_id = String(query.chain_id);
     const rows = await prisma.auditLog.findMany({
-      where: {
-        OR: [
-          { action: { startsWith: 'SUPERADMIN_' } },
-          { action: { in: ['CHAIN_SUSPENDED', 'CHAIN_ACTIVATED', 'PLAN_ASSIGNED', 'REGION_SWITCHED', 'CHAIN_REGION_SWITCHED'] } },
-        ],
-      },
+      where,
+      skip,
       orderBy: { created_at: 'desc' },
       take,
       include: { user: { select: { email: true, full_name: true } } },
@@ -700,7 +795,14 @@ Object.assign(superadminService, {
   },
 
   /** PATCH features for a chain */
-  async updateChainFeatures(headOfficeId, body) {
+  async updateChainFeatures(headOfficeId, body, adminId, adminEmail) {
+    const known = new Set(superadminService.ALL_FEATURES.map((f) => f.key));
+    const incoming = body?.features || {};
+    const unknown = Object.keys(incoming).filter((k) => !known.has(k));
+    if (unknown.length) throw new BadRequestError(`Unknown feature flag(s): ${unknown.join(', ')}`);
+    if (Object.values(incoming).some((v) => typeof v !== 'boolean')) {
+      throw new BadRequestError('Feature flags must be boolean');
+    }
     const ho = await prisma.headOffice.findUnique({
       where: { id: headOfficeId },
       select: { id: true, name: true, metadata: true },
@@ -719,10 +821,19 @@ Object.assign(superadminService, {
       select: { id: true, name: true, metadata: true },
     });
 
+    await prisma.auditLog.create({
+      data: {
+        user_id: (adminId && adminId !== 'sa_root') ? adminId : null,
+        action: 'FEATURES_UPDATED',
+        entity_type: 'restaurant',
+        entity_id: headOfficeId,
+        new_values: { changed: incoming, by: adminEmail || null, name: updated.name },
+      },
+    }).catch(() => null);
     return {
       chain_id: updated.id,
       chain_name: updated.name,
-      features: updated.metadata.features,
+      features: { ...superadminService.getDefaultFeatures(), ...updated.metadata.features },
     };
   },
 
@@ -847,7 +958,7 @@ Object.assign(superadminService, {
   },
 
   /** Assign a plan to a chain */
-  async assignPlan(headOfficeId, planName, adminId) {
+  async assignPlan(headOfficeId, planName, adminId, reason) {
     const plan = planName.toUpperCase();
     if (!superadminService.PLANS.includes(plan)) throw new BadRequestError(`Invalid plan. Use one of: ${superadminService.PLANS.join(', ')}`);
 
@@ -859,6 +970,18 @@ Object.assign(superadminService, {
       where: { id: headOfficeId },
       data: { plan },
     });
+    // Keep the live subscription row in step so billing/dunning/plan-limit
+    // enforcement see the same plan the console shows (was head-office only).
+    const latestSub = await prisma.subscription.findFirst({
+      where: { head_office_id: headOfficeId, is_deleted: false },
+      orderBy: { created_at: 'desc' },
+    }).catch(() => null);
+    if (latestSub) {
+      await prisma.subscription.update({
+        where: { id: latestSub.id },
+        data: { plan_name: plan, ...(plan === 'TRIAL' ? {} : { status: latestSub.status === 'trial' ? 'active' : latestSub.status }) },
+      }).catch(() => null);
+    }
 
     await prisma.auditLog.create({
       data: {
@@ -866,7 +989,7 @@ Object.assign(superadminService, {
         action: 'PLAN_ASSIGNED',
         entity_type: 'restaurant',
         entity_id: headOfficeId,
-        new_values: { plan, previous_plan: before?.plan ?? null, name: updated.name },
+        new_values: { plan, previous_plan: before?.plan ?? null, name: updated.name, reason: reason || null },
       },
     }).catch(() => null);
 
@@ -965,13 +1088,14 @@ Object.assign(superadminService, {
     try { return JSON.parse(cfg.value); } catch { return []; }
   },
 
-  async logImpersonation({ admin_id, admin_email, target_chain_id, target_chain_name, target_user_id, target_user_email }) {
+  async logImpersonation({ admin_id, admin_email, target_chain_id, target_chain_name, target_user_id, target_user_email, reason }) {
     const logs = await superadminService.getImpersonationLog();
     logs.unshift({
       id: `imp_${Date.now()}`,
       admin_id, admin_email,
       target_chain_id, target_chain_name,
       target_user_id, target_user_email,
+      reason: reason || null,
       timestamp: new Date().toISOString(),
       duration_mins: null,
     });

@@ -111,17 +111,16 @@ export default function LoginScreen() {
 
   const handleLogin = async () => {
     if (!email.trim() || !password.trim()) {
-      setError('Email and password are required.');
+      setError('Email or phone and password are required.');
       return;
     }
     setError('');
     setLoading(true);
     try {
       await login(email.trim(), password);
-      // Delegate routing to the index router (app/index.jsx) — it is the single
-      // authority that picks owner vs POS surface from role + saved app_mode,
-      // and handles the onboarding / mode-select flow. Previously this hard-
-      // routed EVERYONE to the POS dashboard, ignoring role and saved mode.
+      // Delegate routing to the index gate (app/index.jsx): it lands each
+      // user on the surface for their server-assigned role. There is no
+      // mode/customer choice — one staff login for everyone.
       router.replace('/');
     } catch (err) {
       setError(err.message || 'Invalid credentials. Please try again.');
@@ -168,15 +167,15 @@ export default function LoginScreen() {
         {/* ── Form card ── */}
         <Animated.View style={[styles.card, formStyle]}>
           <Text style={styles.cardTitle}>Sign in</Text>
-          <Text style={styles.cardSubtitle}>Access your restaurant dashboard</Text>
+          <Text style={styles.cardSubtitle}>Staff sign-in — your role decides what you see</Text>
 
           <View style={styles.fields}>
             <Input
               value={email}
               onChangeText={setEmail}
-              placeholder="Email address"
-              icon="at-outline"
-              keyboardType="email-address"
+              placeholder="Email or phone number"
+              icon="person-outline"
+              keyboardType="default"
             />
 
             <View style={styles.fieldGap} />

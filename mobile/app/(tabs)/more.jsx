@@ -10,10 +10,24 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { PressCard } from '../../src/components/PressCard';
+import { useAuth } from '../../src/context/AuthContext';
+import { filterMoreSections, roleLabel } from '../../src/lib/roles';
 
 // ─── Feature Definitions ────────────────────────────────────────────────────
 
 const SECTIONS = [
+  {
+    title: 'Owner',
+    data: [
+      {
+        icon: 'business',
+        color: '#2563eb',
+        title: 'Owner Dashboard',
+        desc: 'Reports, alerts, approvals',
+        route: '/(owner)/home',
+      },
+    ],
+  },
   {
     title: 'Assistant',
     data: [
@@ -356,6 +370,10 @@ function FeatureCard({ item, comingSoon }) {
 
 export default function MoreScreen() {
   const insets = useSafeAreaInsets();
+  const { user } = useAuth();
+  // Menu follows the server-assigned role: floor roles don't see finance /
+  // back-office entries they cannot use (backend still enforces access).
+  const sections = filterMoreSections(user?.role, SECTIONS);
 
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
@@ -365,7 +383,7 @@ export default function MoreScreen() {
       <View style={styles.header}>
         <View>
           <Text style={styles.headerTitle}>More</Text>
-          <Text style={styles.headerSubtitle}>All features in one place</Text>
+          <Text style={styles.headerSubtitle}>{roleLabel(user?.role)} · features for your role</Text>
         </View>
       </View>
 
@@ -378,7 +396,7 @@ export default function MoreScreen() {
         ]}
         showsVerticalScrollIndicator={false}
       >
-        {SECTIONS.map((section) => (
+        {sections.map((section) => (
           <View key={section.title} style={styles.section}>
             {/* Section header */}
             <View style={styles.sectionHeader}>

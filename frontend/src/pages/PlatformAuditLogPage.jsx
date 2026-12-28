@@ -26,12 +26,17 @@ function fmtWhen(dt) {
 
 export default function PlatformAuditLogPage() {
   const [limit] = useState(100);
+  const [action, setAction] = useState('');
+  const [search, setSearch] = useState('');
   const { data, isLoading, isError, refetch, isFetching } = useQuery({
-    queryKey: ['superadmin-audit-log', limit],
-    queryFn: () => api.get(`/superadmin/audit-log?limit=${limit}`).then(r => r.data || []),
+    queryKey: ['superadmin-audit-log', limit, action],
+    queryFn: () => api.get('/superadmin/audit-log', { params: { limit, ...(action ? { action } : {}) } }).then(r => r.data || []),
     staleTime: 30_000,
   });
-  const rows = Array.isArray(data) ? data : [];
+  const allRows = Array.isArray(data) ? data : [];
+  const rows = search
+    ? allRows.filter(r => JSON.stringify(r).toLowerCase().includes(search.toLowerCase()))
+    : allRows;
 
   return (
     <div className="p-6 max-w-5xl mx-auto space-y-5">
@@ -53,6 +58,23 @@ export default function PlatformAuditLogPage() {
           style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
           <RefreshCw className={`w-4 h-4 ${isFetching ? 'animate-spin' : ''}`} /> Refresh
         </button>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search chain / actor / reason…"
+          className="flex-1 min-w-[200px] px-3 py-2 rounded-lg text-sm border outline-none"
+          style={{ background: 'var(--bg-primary)', borderColor: 'var(--border)', color: 'var(--text-primary)' }} />
+        <select value={action} onChange={e => setAction(e.target.value)} aria-label="Action filter"
+          className="px-3 py-2 rounded-lg text-sm border outline-none"
+          style={{ background: 'var(--bg-primary)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}>
+          <option value="">All actions</option>
+          <option value="SUPERADMIN_IMPERSONATION">Impersonation</option>
+          <option value="CHAIN_SUSPENDED">Suspended</option>
+          <option value="CHAIN_ACTIVATED">Activated</option>
+          <option value="PLAN_ASSIGNED">Plan change</option>
+          <option value="FEATURES_UPDATED">Feature flags</option>
+          <option value="ANNOUNCEMENT_CREATED">Announcements</option>
+        </select>
       </div>
 
       <div className="rounded-2xl overflow-hidden border" style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}>
@@ -77,6 +99,7 @@ export default function PlatformAuditLogPage() {
                 <th className="text-left px-4 py-3 text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>Action</th>
                 <th className="text-left px-4 py-3 text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>Chain</th>
                 <th className="text-left px-4 py-3 text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>By</th>
+                <th className="text-left px-4 py-3 text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>Reason / details</th>
                 <th className="text-left px-4 py-3 text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>When</th>
               </tr>
             </thead>
@@ -93,6 +116,7 @@ export default function PlatformAuditLogPage() {
                     </td>
                     <td className="px-4 py-3" style={{ color: 'var(--text-primary)' }}>{r.chain || '—'}</td>
                     <td className="px-4 py-3" style={{ color: 'var(--text-secondary)' }}>{r.actor || 'super_admin'}</td>
+                    <td className="px-4 py-3" style={{ color: 'var(--text-secondary)' }}>{r.details?.reason || r.details?.plan || r.details?.title || '—'}</td>
                     <td className="px-4 py-3 whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>{fmtWhen(r.created_at)}</td>
                   </tr>
                 );

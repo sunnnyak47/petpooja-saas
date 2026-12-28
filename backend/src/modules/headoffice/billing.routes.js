@@ -124,6 +124,13 @@ router.patch('/admin/plans/:id', authenticate, hasRole('super_admin'), validate(
   } catch (err) { next(err); }
 });
 
+/** DELETE /api/billing/admin/plans/:id — soft-delete (refused while in use). */
+router.delete('/admin/plans/:id', authenticate, hasRole('super_admin'), async (req, res, next) => {
+  try {
+    sendSuccess(res, await apiService.deletePlan(req.params.id), 'Plan deleted');
+  } catch (err) { next(err); }
+});
+
 // ---------------------------------------------------------------------------
 // Restaurant self-serve
 // ---------------------------------------------------------------------------

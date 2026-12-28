@@ -15,7 +15,6 @@ import {
 } from '@expo-google-fonts/inter';
 import { JetBrainsMono_400Regular, JetBrainsMono_500Medium } from '@expo-google-fonts/jetbrains-mono';
 import { AuthProvider, useAuth } from '../src/context/AuthContext';
-import { AppModeProvider } from '../src/context/AppModeContext';
 import { OutletProvider } from '../src/context/OutletContext';
 import { ThemeProvider, useTheme } from '../src/context/ThemeContext';
 import { SyncProvider } from '../src/context/SyncContext';
@@ -46,25 +45,21 @@ function RootContent() {
   if (!themeLoaded) return <SplashFallback />;
 
   return (
-    <AppModeProvider>
-      <OutletProvider>
-        <SyncProvider>
+    <OutletProvider>
+      <SyncProvider>
           <StatusBar style={isDark ? 'light' : 'dark'} backgroundColor={colors.bg} />
           <Stack
             screenOptions={{ headerShown: false, animation: 'slide_from_right' }}
           >
             <Stack.Screen name="index" />
             <Stack.Screen name="login" />
-            <Stack.Screen name="onboarding" options={{ headerShown: false }} />
-            <Stack.Screen name="mode-select" />
             <Stack.Screen name="(tabs)" />
             <Stack.Screen name="(owner)" />
             <Stack.Screen name="+not-found" />
           </Stack>
           {isLocked && <LockScreen />}
-        </SyncProvider>
-      </OutletProvider>
-    </AppModeProvider>
+      </SyncProvider>
+    </OutletProvider>
   );
 }
 

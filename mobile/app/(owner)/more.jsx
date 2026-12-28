@@ -6,6 +6,7 @@ import { useRouter } from 'expo-router';
 import { useTheme } from '../../src/context/ThemeContext';
 
 const tiles = [
+  { label: 'Open POS', icon: 'tablet-landscape', route: '/(tabs)/dashboard' },
   { label: 'Inventory', icon: 'layers', route: '/(owner)/inventory' },
   { label: 'Cash Recon', icon: 'cash', route: '/(owner)/cash-recon' },
   { label: 'Approvals', icon: 'checkmark-circle', route: '/(owner)/approvals' },
