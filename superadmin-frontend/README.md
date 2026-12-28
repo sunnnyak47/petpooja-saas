@@ -1,3 +1,21 @@
+# ⚠️ DEPRECATED — standalone SuperAdmin frontend
+
+**Canonical SuperAdmin = the in-frontend platform pages** in `frontend/`
+(routes `/super-admin`, `/platform-*`, `/revenue-analytics`, `/billing`,
+`/announcements`, etc.). They have the full tenant lifecycle
+(suspend/reactivate, plan changes, billing, transfer, delete, audit log,
+impersonation) that this standalone app lacks.
+
+This `superadmin-frontend/` app is kept only because it is still deployed
+(domain-locked admin deployment) — do not add features here, do not hand it
+out as "the admin panel", and plan to retire it once the deployment is
+pointed at the main frontend. Known gaps: no suspend/billing actions,
+impersonation cannot redirect, System Config depends on a config API that
+may not exist, and several actions are intentionally disabled with
+explanations pointing at the main app.
+
+---
+
 # React + Vite
 
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.

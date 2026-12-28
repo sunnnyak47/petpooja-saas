@@ -1065,8 +1065,8 @@ const ACTIONS = [
       if (p.phone) extras.push(`phone ${p.phone}`);
       if (p.email) extras.push(p.email);
       const tail = extras.length ? ` (${extras.join(', ')})` : '';
-      // Call out the default password so the owner knows how the new hire signs in.
-      return { summary: `Add a new staff member "${p.full_name}" as ${p.role || 'cashier'}${tail}. They can sign in with the default password Staff@123 — change it and set a PIN in Staff Management.` };
+      // No default password exists; owner sets PIN/password in Staff Management.
+      return { summary: `Add a new staff member "${p.full_name}" as ${p.role || 'cashier'}${tail}. Set their PIN/password in Staff Management — there is no default password.` };
     },
     async execute(ctx, p) {
       const created = await staff.createStaffWithUser(ctx.outletId, {
@@ -1077,7 +1077,7 @@ const ACTIONS = [
       });
       const entityId = (created && (created.user_id || (created.user && created.user.id) || created.id)) || null;
       return {
-        message: `Done — added ${p.full_name} as ${p.role || 'cashier'}. Default password is Staff@123 (ask them to change it); set their PIN and any extra details in Staff Management.`,
+        message: `Done — added ${p.full_name} as ${p.role || 'cashier'}. Set their PIN/password and any extra details in Staff Management — there is no default password.`,
         entity_type: 'staff',
         entity_id: entityId,
       };

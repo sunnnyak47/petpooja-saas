@@ -285,7 +285,7 @@ async function login(login, password, auditInfo = {}) {
     });
 
     const refreshToken = jwt.sign(
-      { id: user.id, type: 'refresh', jti: uuidv4(), sid },
+      { id: user.id, type: 'refresh', jti: uuidv4(), sid, head_office_id: headOfficeId },
       appConfig.jwt.refreshSecret,
       { expiresIn: appConfig.jwt.refreshExpiry, issuer: 'msrm-erp' }
     );
@@ -374,9 +374,10 @@ async function refreshTokens(refreshToken, auditInfo = {}) {
           where: { is_deleted: false },
           include: {
             role: { include: { role_permissions: { include: { permission: true } } } },
+            outlet: { select: { head_office_id: true, primary_color: true } },
           },
         },
-        head_office: { select: { id: true, name: true, setup_completed: true } }
+        head_office: { select: { id: true, name: true, setup_completed: true, logo_url: true, primary_color: true } }
       },
     });
 
@@ -401,14 +402,27 @@ async function refreshTokens(refreshToken, auditInfo = {}) {
     const isNewSession = !sid;
     if (isNewSession) sid = uuidv4();
 
+    // head_office_id MUST survive refresh (T-P0-5): without it every guard
+    // that scopes by head office saw a scope-less session after 15 minutes.
+    const headOfficeId = user.head_office_id
+      || primaryRole?.outlet?.head_office_id
+      || user.head_office?.id
+      || null;
+
     const newAccessToken = jwt.sign(
-      { id: user.id, email: user.email, phone: user.phone, role: roleName, outlet_id: outletId, permissions, sid },
+      {
+        id: user.id, email: user.email, phone: user.phone, role: roleName,
+        outlet_id: outletId, head_office_id: headOfficeId,
+        primary_color: primaryRole?.outlet?.primary_color || user.head_office?.primary_color || '#4F46E5',
+        logo_url: user.head_office?.logo_url || null,
+        permissions, sid,
+      },
       appConfig.jwt.secret,
       { expiresIn: appConfig.jwt.accessExpiry, issuer: 'msrm-erp' }
     );
 
     const newRefreshToken = jwt.sign(
-      { id: user.id, type: 'refresh', jti: uuidv4(), sid },
+      { id: user.id, type: 'refresh', jti: uuidv4(), sid, head_office_id: headOfficeId },
       appConfig.jwt.refreshSecret,
       { expiresIn: appConfig.jwt.refreshExpiry, issuer: 'msrm-erp' }
     );

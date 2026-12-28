@@ -76,12 +76,15 @@ export default function OutletSettingsScreen() {
 
   const handleTestPrint = useCallback(async () => {
     try {
-      await printKot({
+      const result = await printKot({
         outletName: outlet.name || 'MS-RM',
         table: 'T1',
         items: [{ name: 'Test Item', qty: 1 }],
         notes: 'Printer test',
       });
+      if (result && result.success === false) {
+        Alert.alert('Print Failed', result.error || 'Could not complete test print. Nothing was printed.');
+      }
     } catch (err) {
       Alert.alert('Print Failed', err.message || 'Could not complete test print.');
     }
@@ -254,7 +257,7 @@ export default function OutletSettingsScreen() {
                       s.typeChipText,
                       printerSettings.type === t && s.typeChipTextActive,
                     ]}>
-                      {t === 'airprint' ? 'AirPrint' : t === 'bluetooth' ? 'Bluetooth' : 'None'}
+                      {t === 'airprint' ? 'AirPrint' : t === 'bluetooth' ? 'Bluetooth (not supported yet)' : 'None'}
                     </Text>
                   </TouchableOpacity>
                 ))}

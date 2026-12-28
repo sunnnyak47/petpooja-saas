@@ -11,6 +11,7 @@ import { useRegion } from '../hooks/useRegion';
 import { useCurrency } from '../hooks/useCurrency';
 import Modal from '../components/Modal';
 import ChannelPricing from '../components/aggregators/ChannelPricing';
+import SimulationBanner from '../components/SimulationBanner';
 import {
   Zap, ZapOff, UploadCloud, RefreshCw, CheckCircle2, XCircle,
   AlertTriangle, Copy, Eye, EyeOff, Settings, Play, Clock,
@@ -140,7 +141,7 @@ export default function AggregatorPage() {
     mutationFn: (platform) =>
       api.post(`/aggregators/simulate/${platform}`, { outlet_id: outletId }),
     onSuccess: (res) => {
-      toast.success(`Test order created: #${res.data?.order_number}`, { duration: 5000 });
+      toast.success(`Simulated test order created: #${res.data?.order_number} (not a real platform order)`, { duration: 5000 });
       setSimulateOpen(null);
       qc.invalidateQueries({ queryKey: ['agg-logs', outletId] });
       qc.invalidateQueries({ queryKey: ['online-orders', outletId] });
@@ -166,6 +167,11 @@ export default function AggregatorPage() {
   /* ══ RENDER ══════════════════════════════════════════ */
   return (
     <div className="space-y-5 animate-fade-in">
+      <SimulationBanner title="Zomato / Swiggy / DoorDash / Menulog / Uber Eats:">
+        Partner onboarding is not complete, so menu pushes and orders here are
+        simulated/test only — no live orders will arrive from these platforms yet.
+        &ldquo;Simulate Test Order&rdquo; creates a test order inside MSRM only.
+      </SimulationBanner>
 
       {/* ── Header ── */}
       <div className="flex items-center justify-between flex-wrap gap-3">
@@ -625,7 +631,7 @@ export default function AggregatorPage() {
         title={`Simulate ${PLATFORM_META[simulateOpen]?.name || ''} Order`} size="sm">
         <div className="space-y-4">
           <div className="bg-surface-800/50 rounded-xl p-4 text-sm text-surface-300 border border-surface-700">
-            <p>This will create a <strong className="text-white">real test order</strong> in your system using a sample menu item, exactly as if {PLATFORM_META[simulateOpen]?.name} sent a webhook.</p>
+            <p>Simulation only — {PLATFORM_META[simulateOpen]?.name} is not live yet. This creates a <strong className="text-white">test order inside MSRM</strong> using a sample menu item, as if a webhook had arrived. It is not a real customer order.</p>
             <p className="mt-2 text-surface-400">The order will appear in Online Orders → New Requests.</p>
           </div>
           <div className="flex gap-2">

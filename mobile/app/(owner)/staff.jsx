@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useMemo } from 'react';
 import {
+  Alert,
   View,
   Text,
   ScrollView,
@@ -325,7 +326,10 @@ export default function StaffScreen() {
                 <PressCard
                   key={staff.id}
                   style={[s.staffCard, { backgroundColor: colors.card, borderColor: colors.border }]}
-                  onPress={() => {}}
+                  onPress={() => Alert.alert(
+                    staff.name,
+                    `Role: ${staff.role || '—'}\nClocked in: ${staff.clockedInAt || '—'}\nOn floor: ${formatHoursOnFloor(staff.clockedInAt)}`
+                  )}
                 >
                   <View style={s.staffRow}>
                     {/* Avatar */}

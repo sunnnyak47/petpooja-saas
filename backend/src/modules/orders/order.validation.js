@@ -78,10 +78,20 @@ const assignStaffSchema = Joi.object({
   staff_id: Joi.string().uuid().allow(null).required(),
 });
 
+const assignCustomerSchema = Joi.object({
+  customer_id: Joi.string().uuid().allow(null).required(),
+  customer_name: Joi.string().max(150).allow('', null),
+  customer_phone: Joi.string().max(15).allow('', null),
+});
+
 const processPaymentSchema = Joi.object({
   method: Joi.string().valid('cash', 'card', 'card_pine_labs', 'eftpos', 'upi', 'upi_razorpay', 'paytm', 'wallet', 'loyalty_points', 'split', 'online_prepaid', 'due').required(),
   amount: Joi.number().precision(2).min(0).required(),
   transaction_id: Joi.string().max(100).allow('', null),
+  // Gateway ids from Razorpay checkout — verified server-side and stored on
+  // the Payment record (previously stripped, making reconciliation impossible).
+  razorpay_payment_id: Joi.string().max(100).allow('', null),
+  razorpay_order_id: Joi.string().max(100).allow('', null),
   customer_phone: phoneOptional,
   loyalty_points_redeem: Joi.number().integer().min(0).default(0),
   splits: Joi.array().items(Joi.object({
@@ -258,6 +268,8 @@ const tenderSchema = Joi.object({
   method: Joi.string().valid('cash', 'card', 'card_pine_labs', 'eftpos', 'upi', 'upi_razorpay', 'paytm', 'wallet', 'loyalty_points', 'split', 'online_prepaid', 'due').required(),
   amount: Joi.number().precision(2).greater(0).required(),
   transaction_id: Joi.string().max(100).allow('', null),
+  razorpay_payment_id: Joi.string().max(100).allow('', null),
+  razorpay_order_id: Joi.string().max(100).allow('', null),
   loyalty_points_redeem: Joi.number().integer().min(0).default(0),
   splits: Joi.array().items(Joi.object({
     method: Joi.string().required(),
@@ -281,6 +293,7 @@ module.exports = {
   updateNotesSchema,
   addTipSchema,
   assignStaffSchema,
+  assignCustomerSchema,
   processPaymentSchema,
   voidOrderSchema,
   refundOrderSchema,

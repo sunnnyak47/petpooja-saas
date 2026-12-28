@@ -33,7 +33,7 @@ export default function DunningBanner({ user }) {
 
       <div className="flex items-center gap-4">
         <Link 
-          to="/settings/billing" 
+          to="/subscription" 
           className="bg-white text-slate-900 px-4 py-1.5 rounded-lg text-xs font-black uppercase hover:bg-slate-100 transition flex items-center gap-2"
         >
           <CreditCard size={14} /> {isExpired ? 'Pay Now' : 'Upgrade Plan'}

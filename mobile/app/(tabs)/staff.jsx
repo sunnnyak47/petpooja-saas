@@ -210,7 +210,7 @@ function StaffCard({ member, onClockToggle, onLongPress }) {
   return (
     <PressCard
       style={styles.staffCard}
-      onPress={() => {}}
+      onPress={() => onLongPress(member)}
       onLongPress={() => onLongPress(member)}
       scaleDown={0.98}
     >

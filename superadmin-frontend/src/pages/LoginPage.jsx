@@ -5,7 +5,7 @@ import toast from 'react-hot-toast';
 
 /**
  * SuperAdmin Login Page
- * Credentials: admin@admin.com / password
+ * Credentials come from SUPERADMIN_* env vars — never commit them.
  */
 export default function LoginPage({ onLogin }) {
   const [email, setEmail] = useState('');
@@ -81,7 +81,7 @@ export default function LoginPage({ onLogin }) {
                   type="email"
                   value={email}
                   onChange={e => setEmail(e.target.value)}
-                  placeholder="admin@admin.com"
+                  placeholder="you@example.com"
                   autoComplete="email"
                   required
                   className="w-full pl-12 pr-4 py-4 bg-slate-800/50 border border-slate-700 rounded-2xl text-white font-bold placeholder-slate-600 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 outline-none transition-all"

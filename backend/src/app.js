@@ -22,7 +22,7 @@ const { generalLimiter } = require('./middleware/rateLimit.middleware');
 const { errorHandler, notFoundHandler } = require('./middleware/error.middleware');
 const { initializeSocket } = require('./socket/index');
 const { disconnectDb } = require('./config/database');
-const { disconnectRedis, getRedisClient } = require('./config/redis');
+const { disconnectRedis, getRedisClient, getRedisMode } = require('./config/redis');
 
 const app = express();
 const server = http.createServer(app);
@@ -169,7 +169,7 @@ app.get('/health/live', (req, res) => {
 
 // Readiness: can we serve traffic right now? Checks the database (a hard
 // dependency). Redis is reported but never gates readiness — the app degrades
-// to a no-op cache. 503 when the DB is unreachable so a load balancer routes
+// to an in-process store. 503 when the DB is unreachable so a load balancer routes
 // away until it recovers.
 app.get('/health/ready', async (req, res) => {
   const checks = { database: 'unknown', redis: 'unknown' };
@@ -184,10 +184,12 @@ app.get('/health/ready', async (req, res) => {
   }
 
   try {
-    const r = getRedisClient();
-    checks.redis = r && r.status && r.status !== 'mock' ? 'up' : 'mock';
+    getRedisClient();
+    // 'in-process' = revocation/lockout/OTP work on this instance only
+    // (REDIS_URL unset or Redis unreachable) — reported, not hidden as 'up'.
+    checks.redis = getRedisMode() === 'in-process' ? 'in-process' : 'up';
   } catch (_) {
-    checks.redis = 'mock';
+    checks.redis = 'in-process';
   }
 
   res.status(ready ? 200 : 503).json({

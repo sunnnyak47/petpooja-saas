@@ -19,8 +19,10 @@ const markOrderReadySchema = Joi.object({});
 
 /** POST /api/integrations/razorpay/create-order */
 const createRazorpayOrderSchema = Joi.object({
-  amount: Joi.number().min(1).required(),
-  order_id: Joi.string().allow(null),
+  // Amount is derived server-side from the DB order; a client amount is only
+  // cross-checked (mismatch rejected), never trusted.
+  amount: Joi.number().min(0),
+  order_id: Joi.string().uuid().required(),
   customer_name: Joi.string().max(150),
   customer_phone: phoneOptional,
 });
@@ -30,6 +32,9 @@ const verifyRazorpayPaymentSchema = Joi.object({
   razorpay_order_id: Joi.string().required(),
   razorpay_payment_id: Joi.string().required(),
   razorpay_signature: Joi.string().required(),
+  // Internal order id (optional for older clients — binding is then read from
+  // the Razorpay payment's notes, stamped at create-order time).
+  order_id: Joi.string().uuid().allow(null),
 });
 
 /** POST /api/integrations/razorpay/refund */

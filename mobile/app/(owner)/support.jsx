@@ -2,7 +2,7 @@
  * Support — Owner App
  * FAQ, contact, system diagnostics
  */
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -32,6 +32,20 @@ const FAQ = [
 export default function SupportScreen() {
   const [expandedIdx, setExpandedIdx] = useState(null);
   const { colors } = useTheme();
+  // Support contacts come from platform config (GET /superadmin/config/public).
+  // Empty = not configured by the platform owner; show that honestly instead
+  // of a hardcoded number that rings a stranger.
+  const [contact, setContact] = useState({ whatsapp: '', email: '' });
+  useEffect(() => {
+    let alive = true;
+    api.get('/superadmin/config/public')
+      .then((res) => {
+        const cfg = res?.data ?? res ?? {};
+        if (alive) setContact({ whatsapp: cfg.support_whatsapp || '', email: cfg.support_email || '' });
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
 
   return (
     <SafeAreaView style={[s.safe, { backgroundColor: colors.bg }]}>
@@ -47,25 +61,29 @@ export default function SupportScreen() {
         {/* Contact Cards */}
         <View style={s.contactGrid}>
           <PressCard
-            style={[s.contactCard, { backgroundColor: colors.card, borderColor: colors.border }]}
-            onPress={() => Linking.openURL('tel:+919876543210')}
+            style={[s.contactCard, { backgroundColor: colors.card, borderColor: colors.border, opacity: contact.whatsapp ? 1 : 0.55 }]}
+            onPress={() => {
+              if (contact.whatsapp) Linking.openURL(`tel:${contact.whatsapp.replace(/[^+0-9]/g, '')}`);
+            }}
           >
             <View style={[s.contactIcon, { backgroundColor: '#dcfce7' }]}>
               <Ionicons name="call" size={22} color="#16a34a" />
             </View>
             <Text style={[s.contactLabel, { color: colors.text }]}>Call Support</Text>
-            <Text style={[s.contactSub, { color: colors.textMuted }]}>24/7 helpline</Text>
+            <Text style={[s.contactSub, { color: colors.textMuted }]}>{contact.whatsapp || 'Not configured yet'}</Text>
           </PressCard>
 
           <PressCard
-            style={[s.contactCard, { backgroundColor: colors.card, borderColor: colors.border }]}
-            onPress={() => Linking.openURL('mailto:support@ms-rm.com')}
+            style={[s.contactCard, { backgroundColor: colors.card, borderColor: colors.border, opacity: contact.email ? 1 : 0.55 }]}
+            onPress={() => {
+              if (contact.email) Linking.openURL(`mailto:${contact.email}`);
+            }}
           >
             <View style={[s.contactIcon, { backgroundColor: '#eff6ff' }]}>
               <Ionicons name="mail" size={22} color="#2563eb" />
             </View>
             <Text style={[s.contactLabel, { color: colors.text }]}>Email Us</Text>
-            <Text style={[s.contactSub, { color: colors.textMuted }]}>support@ms-rm.com</Text>
+            <Text style={[s.contactSub, { color: colors.textMuted }]}>{contact.email || 'Not configured yet'}</Text>
           </PressCard>
         </View>
 

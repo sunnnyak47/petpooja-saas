@@ -62,11 +62,16 @@ export default function SubscriptionPage() {
   const payMutation = useMutation({
     mutationFn: (invoiceId) => api.post(`/billing/me/invoices/${invoiceId}/pay`).then(r => r.data?.data),
     onSuccess: (res) => {
-      if (res?.payment_link_url) {
-        window.open(res.payment_link_url, '_blank', 'noopener');
+      const url = res?.payment_link_url || '';
+      // Backend issues a mock link (rzp.io/i/mock/...) when Razorpay keys are
+      // not configured — never present that as a real payment page.
+      if (res?.mock || /\/mock\//.test(url) || String(res?.razorpay_order_id || '').includes('mock')) {
+        toast.error('Online payment is not configured yet (mock payment link). Please contact support to pay this invoice.', { duration: 6000 });
+      } else if (url) {
+        window.open(url, '_blank', 'noopener');
         toast.success('Payment link opened in a new tab');
       } else {
-        toast.success('Payment link created');
+        toast.error('No payment link was returned. Please contact support to pay this invoice.');
       }
       refetchInvoices();
     },

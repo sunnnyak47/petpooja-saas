@@ -199,29 +199,32 @@ export default function DiscountModal({
     },
   });
 
-  // Validate Coupon
+  // Validate Coupon — backend route is POST /discounts/validate
+  // { code, outlet_id, order_total } -> { valid, discount:{type,value,discountAmount} }
+  // or { valid:false, message }. An invalid code is an error, never a
+  // silent "manual override" discount.
   const validateCouponMutation = useMutation({
     mutationFn: (code) =>
-      api.get('/discounts/validate', { params: { code, outlet_id: outletId } }).then(r => r.data),
+      api.post('/discounts/validate', { code, outlet_id: outletId, order_total: cartSubtotal || 0 }).then(r => r.data),
     onSuccess: (data) => {
-      setCouponResult(data);
+      const result = data?.data ?? data;
+      if (!result?.valid || !result.discount) {
+        setCouponResult(null);
+        setCouponError(result?.message || 'Invalid coupon code');
+        return;
+      }
+      setCouponResult({
+        discountAmount: result.discount.discountAmount ?? 0,
+        discount_type: result.discount.type || 'flat',
+        discount_value: result.discount.value ?? result.discount.discountAmount ?? 0,
+        reason: `Coupon: ${couponCode}${result.discount.name ? ` (${result.discount.name})` : ''}`,
+      });
       setCouponError('');
       toast.success('Coupon validated!');
     },
     onError: (err) => {
-      if (err?.response?.status === 404) {
-        // Treat as manual override
-        setCouponResult({
-          manual: true,
-          discountAmount: 0,
-          reason: `Coupon: ${couponCode}`,
-        });
-        setCouponError('');
-        toast('Coupon not found — will apply as manual override.', { icon: 'ℹ️' });
-      } else {
-        setCouponError(err?.response?.data?.message || 'Validation failed');
-        setCouponResult(null);
-      }
+      setCouponError(err?.response?.data?.message || err?.message || 'Validation failed');
+      setCouponResult(null);
     },
   });
 
@@ -320,14 +323,6 @@ export default function DiscountModal({
       };
     }
     if (activeTab === 'coupon' && couponResult) {
-      if (couponResult.manual) {
-        return {
-          discount_type: 'flat',
-          discount_value: 0,
-          discount_reason: couponResult.reason,
-          coupon_code: couponCode,
-        };
-      }
       return {
         discount_type: couponResult.discount_type || 'flat',
         discount_value: couponResult.discount_value ?? couponResult.discountAmount ?? 0,
@@ -738,7 +733,7 @@ export default function DiscountModal({
             </p>
           )}
 
-          {couponResult && !couponResult.manual && (
+          {couponResult && (
             <div
               className="rounded-xl p-4 mb-3 flex items-center gap-3"
               style={{ background: 'color-mix(in srgb, var(--success) 15%, transparent)', border: '1px solid var(--success, #16a34a)' }}
@@ -755,22 +750,6 @@ export default function DiscountModal({
             </div>
           )}
 
-          {couponResult?.manual && (
-            <div
-              className="rounded-xl p-4 mb-3 flex items-center gap-3"
-              style={{ background: 'color-mix(in srgb, var(--warning) 15%, transparent)', border: '1px solid var(--warning, #ca8a04)' }}
-            >
-              <Ticket className="w-5 h-5 flex-shrink-0" style={{ color: 'var(--warning, #ca8a04)' }} />
-              <div>
-                <p className="text-sm font-bold" style={{ color: 'var(--warning, #ca8a04)' }}>
-                  Manual override
-                </p>
-                <p className="text-xs" style={{ color: 'var(--warning, #ca8a04)' }}>
-                  Code not found in system — will be recorded as "{couponResult.reason}"
-                </p>
-              </div>
-            </div>
-          )}
 
           {couponResult && couponResult.discountAmount > 0 && (
             <PreviewBox

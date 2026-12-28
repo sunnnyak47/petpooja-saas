@@ -368,7 +368,10 @@ export default function ReservationsScreen() {
           <Text style={styles.headerTitle}>Reservations</Text>
           <Text style={styles.headerSub}>{formatDate()}</Text>
         </View>
-        <TouchableOpacity style={styles.headerIcon}>
+        <TouchableOpacity
+          style={styles.headerIcon}
+          onPress={() => Alert.alert('No reservation alerts yet', 'Reservation notifications are not available in the app yet. Pull down to refresh this list for the latest bookings.')}
+        >
           <Ionicons name="notifications-outline" size={22} color={C.text2} />
         </TouchableOpacity>
       </View>

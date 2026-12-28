@@ -151,8 +151,36 @@ async function recordTender(orderId, paymentData, staffId, outletId = null) {
     throw new BadRequestError(`Cannot tender against a ${order.status} order`);
   }
 
-  const method = paymentData.method;
+  // Same manual-tender guard as processPayment (M-P0-3): gateway-labelled
+  // methods need a verified gateway payment; online_prepaid/wallet/due and
+  // bare loyalty_points tenders are rejected; manual upi_razorpay (the POS
+  // UPI-QR button) normalises to 'upi'.
+  const paymentService = require('../integrations/payment.service');
+  const razorpayPaymentId = paymentData.razorpay_payment_id || null;
+  const classified = paymentService.classifyManualPayment({
+    method: paymentData.method,
+    razorpayPaymentId,
+    loyaltyPointsRedeem: paymentData.loyalty_points_redeem,
+  });
+  if (classified.due) {
+    throw new BadRequestError("Method 'due' cannot be recorded as a tender — use the full payment endpoint for a credit sale");
+  }
+  const method = classified.method;
   const amount = round2(Number(paymentData.amount));
+  let gatewayPayment = null;
+  if (classified.gateway) {
+    gatewayPayment = await paymentService.verifyGatewayPaymentForOrder({
+      razorpayPaymentId,
+      razorpayOrderId: paymentData.razorpay_order_id || null,
+      orderId,
+      expectedAmount: amount,
+    });
+    const reused = await prisma.payment.findFirst({
+      where: { transaction_id: razorpayPaymentId, status: 'success', is_deleted: false },
+      select: { id: true },
+    });
+    if (reused) throw new BadRequestError('This Razorpay payment has already been recorded');
+  }
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new BadRequestError('Tender amount must be greater than zero');
   }
@@ -185,7 +213,7 @@ async function recordTender(orderId, paymentData, staffId, outletId = null) {
     // Delegate to the single finalisation path. For a capped cash overpayment we
     // pass the balance as the amount so processPayment's reconciliation matches.
     const orderService = require('./order.service');
-    const finalizeData = { ...paymentData, amount: redeemingPoints ? amount : closingAmount };
+    const finalizeData = { ...paymentData, method, amount: redeemingPoints ? amount : closingAmount };
     const result = await orderService.processPayment(orderId, finalizeData, staffId, outletId);
     return {
       closed: true,
@@ -197,13 +225,34 @@ async function recordTender(orderId, paymentData, staffId, outletId = null) {
     };
   }
 
+  if (Array.isArray(paymentData.splits)) {
+    for (const leg of paymentData.splits) {
+      const c = paymentService.classifyManualPayment({
+        method: leg.method, razorpayPaymentId: null, loyaltyPointsRedeem: 0,
+      });
+      if (c.due) throw new BadRequestError("A split leg cannot use method 'due'");
+      leg.method = c.method;
+    }
+  }
+
   // ── Partial tender — record and keep the order open ──
   const payment = await prisma.$transaction(async (tx) => {
     const p = await tx.payment.create({
       data: {
         outlet_id: order.outlet_id, order_id: orderId,
         method, amount: closingAmount,
-        transaction_id: paymentData.transaction_id || null,
+        transaction_id: razorpayPaymentId || paymentData.transaction_id || null,
+        ...(gatewayPayment ? {
+          gateway_response: {
+            gateway: 'razorpay',
+            razorpay_payment_id: gatewayPayment.id,
+            razorpay_order_id: gatewayPayment.order_id,
+            status: gatewayPayment.status,
+            amount: Number(gatewayPayment.amount) / 100,
+            currency: gatewayPayment.currency,
+            method: gatewayPayment.method,
+          },
+        } : {}),
         status: 'success', processed_by: staffId, processed_at: new Date(),
       },
     });

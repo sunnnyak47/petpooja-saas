@@ -61,7 +61,10 @@ export default function KitchenDisplay() {
       .then(data => {
         if (data.success && data.data) {
           console.log('KDS: Successfully loaded', data.data.length, 'KOTs');
-          setKots(data.data);
+          setKots(data.data.map((kot) => ({
+            ...kot,
+            received_at: kot.created_at ? new Date(kot.created_at).getTime() : Date.now(),
+          })));
         }
       })
       .catch(err => console.error('KDS: Failed to fetch initial KOTs:', err));
@@ -78,7 +81,10 @@ export default function KitchenDisplay() {
     socket.emit('join_station', { outletId: resolvedOutletId, station });
 
     socket.on('new_kot', (kot) => {
-      setKots((prev) => [...prev, { ...kot, received_at: Date.now(), status: 'pending' }]);
+      // Dedupe: reconnect/replay must not duplicate a ticket.
+      setKots((prev) => prev.some((k) => k.id === kot.id)
+        ? prev
+        : [...prev, { ...kot, received_at: kot.created_at ? new Date(kot.created_at).getTime() : Date.now(), status: kot.status || 'pending' }]);
       if (soundEnabled) playAlert();
     });
 
@@ -113,13 +119,16 @@ export default function KitchenDisplay() {
     } catch (e) { /* no audio context */ }
   }, []);
 
+  const [actionError, setActionError] = useState('');
+
   const markReady = async (kotId, itemId) => {
     try {
-      await fetch(`${SOCKET_URL}/api/kitchen/kot/${kotId}/item-ready`, {
+      const res = await fetch(`${SOCKET_URL}/api/kitchen/kot/${kotId}/item-ready`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('accessToken')}` },
         body: JSON.stringify({ kot_item_id: itemId }),
       });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setKots((prev) => prev.map((k) => {
         if (k.id !== kotId) return k;
         const items = (k.items || k.kot_items || []).map((it) =>
@@ -127,17 +136,34 @@ export default function KitchenDisplay() {
         );
         return { ...k, items, kot_items: items };
       }));
-    } catch (e) { console.error('Failed to mark ready:', e); }
+      setActionError('');
+    } catch (e) {
+      console.error('Failed to mark ready:', e);
+      setActionError('Could not mark item ready — check connection/login and tap again. The item was NOT updated.');
+    }
   };
 
-  const completeKot = async (kotId) => {
+  const completeKot = async (kot) => {
+    const items = kot.items || kot.kot_items || [];
+    const notReady = items.filter((it) => it.status !== 'ready').length;
+    // Completing force-serves every item on the backend. If anything is not
+    // marked ready, make the cook confirm explicitly — one stray tap must
+    // not clear a ticket that has not been cooked.
+    if (notReady > 0 && !window.confirm(
+      `${notReady} item(s) on KOT #${kot.order_number || kot.kot_number || ''} are NOT marked ready.\n\nComplete anyway? This marks the whole ticket served.`
+    )) return;
     try {
-      await fetch(`${SOCKET_URL}/api/kitchen/kot/${kotId}/complete`, {
+      const res = await fetch(`${SOCKET_URL}/api/kitchen/kot/${kot.id}/complete`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('accessToken')}` },
       });
-      setKots((prev) => prev.filter((k) => k.id !== kotId));
-    } catch (e) { console.error('Failed to complete KOT:', e); }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setKots((prev) => prev.filter((k) => k.id !== kot.id));
+      setActionError('');
+    } catch (e) {
+      console.error('Failed to complete KOT:', e);
+      setActionError('Could not complete KOT — check connection/login and try again. The ticket was NOT completed.');
+    }
   };
 
   const getElapsed = (receivedAt) => {
@@ -150,6 +176,11 @@ export default function KitchenDisplay() {
   const isUrgent = (receivedAt) => (now - (receivedAt || now)) > 600000;
 
   const stations = ['', 'KITCHEN', 'BAR', 'COLD', 'DESSERT', 'GRILL'];
+  // Station tabs filter the board client-side (tickets without a station
+  // only show under ALL, since their station is unknown).
+  const visibleKots = station
+    ? kots.filter((k) => (k.station || '').toUpperCase() === station)
+    : kots;
 
   return (
     <div className="min-h-screen bg-zinc-950 text-white p-4">
@@ -165,7 +196,7 @@ export default function KitchenDisplay() {
               <span className={`w-2 h-2 rounded-full ${connected ? 'bg-green-400' : 'bg-red-400'} ${connected ? 'animate-pulse' : ''}`} />
               <span className="text-zinc-500">{connected ? 'Connected' : 'Disconnected'}</span>
               <span className="text-zinc-700">|</span>
-              <span className="text-zinc-500">{kots.length} active KOTs</span>
+              <span className="text-zinc-500">{visibleKots.length} active KOTs{station ? ` (${station})` : ''}</span>
             </div>
           </div>
         </div>
@@ -197,15 +228,21 @@ export default function KitchenDisplay() {
       </header>
 
       {/* KOT Grid */}
-      {kots.length === 0 ? (
+      {actionError && (
+        <div className="mb-4 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm font-medium text-red-300">
+          {actionError}
+        </div>
+      )}
+
+      {visibleKots.length === 0 ? (
         <div className="flex flex-col items-center justify-center h-[70vh] text-zinc-700">
           <ChefHat className="w-24 h-24 mb-4 opacity-20" />
-          <p className="text-2xl font-bold">No Active Orders</p>
+          <p className="text-2xl font-bold">{station && kots.length > 0 ? `No ${station} Orders` : 'No Active Orders'}</p>
           <p className="text-sm mt-1">New KOTs will appear here in real-time</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-          {kots.map((kot) => {
+          {visibleKots.map((kot) => {
             const items = kot.items || kot.kot_items || [];
             const urgent = isUrgent(kot.received_at);
             const style = STATUS_STYLES[kot.status] || STATUS_STYLES.pending;
@@ -261,10 +298,10 @@ export default function KitchenDisplay() {
 
                 {/* Complete Button */}
                 <div className="px-3 pb-3">
-                  <button onClick={() => completeKot(kot.id)}
+                  <button onClick={() => completeKot(kot)}
                     className={`w-full py-2.5 rounded-xl font-semibold text-sm transition-all ${allReady ? 'bg-green-500 hover:bg-green-600 text-white animate-bounce' : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-400'}`}>
                     <Check className="w-4 h-4 inline mr-1" />
-                    {allReady ? 'COMPLETE ORDER' : 'Mark All Ready'}
+                    {allReady ? 'COMPLETE ORDER' : 'Complete Anyway (items not ready)'}
                   </button>
                 </div>
               </div>

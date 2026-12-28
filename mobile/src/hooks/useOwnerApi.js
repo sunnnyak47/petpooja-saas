@@ -167,65 +167,6 @@ function transformLowStockAlerts(raw) {
   });
 }
 
-// ─── Fallback mock data (shown when API returns nothing) ────────────────────
-const MOCK_ALERTS = [
-  {
-    id: 'mock_v1',
-    type: 'void',
-    title: 'Excessive Voids — Ravi Kumar',
-    description: '4 orders voided in the last 2 hours totalling ₹1,240.',
-    severity: 'high',
-    time: '14 min ago',
-    read: false,
-    staff: 'Ravi Kumar',
-    amount: 1240,
-  },
-  {
-    id: 'mock_d1',
-    type: 'discount',
-    title: 'Discount Abuse Detected',
-    description: 'Staff-level discounts applied to 7 orders without manager approval.',
-    severity: 'medium',
-    time: '45 min ago',
-    read: false,
-    staff: 'Priya Singh',
-    amount: 620,
-  },
-  {
-    id: 'mock_s1',
-    type: 'low_stock',
-    title: 'Low Stock: Basmati Rice',
-    description: 'Only 0.8 kg remaining (minimum: 5 kg).',
-    severity: 'high',
-    time: '1h ago',
-    read: true,
-    staff: null,
-    amount: null,
-  },
-  {
-    id: 'mock_r1',
-    type: 'refund',
-    title: 'Multiple Refunds — Same Cashier',
-    description: '3 refunds processed by the same cashier today.',
-    severity: 'medium',
-    time: '2h ago',
-    read: true,
-    staff: 'Amit Shah',
-    amount: 890,
-  },
-  {
-    id: 'mock_l1',
-    type: 'late_clock',
-    title: 'Late Clock-in',
-    description: 'Suresh Nair clocked in 42 minutes past shift start.',
-    severity: 'low',
-    time: '3h ago',
-    read: true,
-    staff: 'Suresh Nair',
-    amount: null,
-  },
-];
-
 /**
  * Format a date/timestamp into a relative time string like "12 min ago", "2h ago"
  */

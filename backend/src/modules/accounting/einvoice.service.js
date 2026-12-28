@@ -278,15 +278,24 @@ function buildIrpPayload(invoice, outlet) {
 async function submitToIrp(payload, invoice) {
   if (!isGspConfigured()) {
     // ---- MOCK MODE -------------------------------------------------------
-    // No GSP credentials present: return a clearly-flagged stub so the whole
-    // generate → persist → status flow is testable without going live.
-    logger.warn('[einvoice] GSP not configured — returning MOCK IRN', {
+    // No GSP credentials: never mint a fake IRN in production (it would be
+    // persisted as 'generated' and could be filed/printed as if real).
+    if (process.env.NODE_ENV === 'production'
+        && process.env.ALLOW_SIMULATION_ENDPOINTS !== 'true') {
+      throw new AppError(
+        'E-invoicing is not configured (no GSP credentials) — cannot generate an IRN',
+        503
+      );
+    }
+    logger.warn('[einvoice] GSP not configured — returning MOCK IRN (simulation)', {
       invoice_id: invoice.id,
       invoice_number: invoice.invoice_number,
     });
     const seed = `${invoice.invoice_number || invoice.id}|${invoice.buyer_gstin || ''}`;
     return {
       mock: true,
+      simulation: true,
+      not_live: true,
       irn: 'MOCK-' + mockHash(seed),
       ack_no: 'MOCKACK' + Date.now(),
       ack_date: new Date(),
@@ -408,6 +417,7 @@ async function generateIrn(outletId, invoiceId) {
     ack_date: result.ack_date,
     qr: result.qr,
     mock: result.mock,
+    ...(result.mock ? { simulation: true, not_live: true } : {}),
   };
 }
 
@@ -494,7 +504,15 @@ async function cancelIrn(outletId, invoiceId, reason) {
         : new AppError(`e-invoice cancellation failed: ${err.message}`, 502);
     }
   } else {
-    logger.warn('[einvoice] GSP not configured — cancelling locally (MOCK)', {
+    if (process.env.NODE_ENV === 'production'
+        && process.env.ALLOW_SIMULATION_ENDPOINTS !== 'true'
+        && !String(invoice.einvoice_irn).startsWith('MOCK-')) {
+      throw new AppError(
+        'E-invoicing is not configured (no GSP credentials) — cannot cancel an IRN at the IRP',
+        503
+      );
+    }
+    logger.warn('[einvoice] GSP not configured — cancelling locally (MOCK/simulation)', {
       invoice_id: invoice.id,
     });
   }
@@ -504,7 +522,7 @@ async function cancelIrn(outletId, invoiceId, reason) {
     data: { einvoice_status: 'cancelled' },
   });
 
-  return { invoice_id: invoice.id, status: 'cancelled', mock };
+  return { invoice_id: invoice.id, status: 'cancelled', mock, ...(mock ? { simulation: true, not_live: true } : {}) };
 }
 
 module.exports = {

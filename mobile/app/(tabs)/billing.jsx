@@ -23,6 +23,8 @@ import { useOpenOrders, useSettleOrder } from '../../src/hooks/useBilling';
 import { useOutlet } from '../../src/context/OutletContext';
 import { printReceipt } from '../../src/lib/printer';
 import { useCurrency } from '../../src/hooks/useCurrency';
+import api from '../../src/lib/api';
+import QRCode from 'react-native-qrcode-svg';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -187,8 +189,23 @@ function SettledBillRow({ bill }) {
 function BillModal({ order, visible, onClose, onSettle, isSettling }) {
   const insets = useSafeAreaInsets();
   const { symbol, locale, isAU } = useCurrency();
+  const { outletId, currentOutlet } = useOutlet();
   const [paymentMode, setPaymentMode] = useState('cash');
   const [amountTendered, setAmountTendered] = useState('');
+  // Outlet UPI VPA from settings (same upi_vpa the web Settings page saves).
+  // null = not loaded / not configured / no permission -> honest manual note.
+  const [upiVpa, setUpiVpa] = useState(null);
+  useEffect(() => {
+    if (paymentMode !== 'upi' || !outletId) return;
+    let alive = true;
+    api.get(`/ho/settings?outlet_id=${outletId}`)
+      .then((res) => {
+        const settings = res?.data ?? res ?? {};
+        if (alive) setUpiVpa(settings.upi_vpa || null);
+      })
+      .catch(() => { if (alive) setUpiVpa(null); });
+    return () => { alive = false; };
+  }, [paymentMode, outletId]);
 
   useEffect(() => {
     if (order) {
@@ -236,8 +253,12 @@ function BillModal({ order, visible, onClose, onSettle, isSettling }) {
       locale,
       taxIdLabel: isAU ? 'ABN' : 'GSTIN',
       taxLabel: isAU ? 'GST' : 'Tax (GST)',
+    }).then((result) => {
+      if (result && result.success === false) {
+        Alert.alert('Receipt did not print', result.error || 'Nothing was printed.');
+      }
     }).catch((err) => {
-      console.warn('[Printer] Receipt print failed:', err?.message);
+      Alert.alert('Receipt did not print', err?.message || 'Nothing was printed.');
     });
   };
 
@@ -402,12 +423,25 @@ function BillModal({ order, visible, onClose, onSettle, isSettling }) {
               </View>
             )}
 
-            {/* UPI QR placeholder */}
+            {/* UPI QR — real upi:// intent QR when the outlet VPA is configured */}
             {paymentMode === 'upi' && (
               <View style={styles.qrBox}>
-                <Ionicons name="qr-code" size={48} color="#cbd5e1" />
-                <Text style={styles.qrBoxText}>Show QR to customer</Text>
-                <Text style={styles.qrBoxSub}>Scan &amp; Pay {symbol}{grandTotal.toFixed(2)}</Text>
+                {upiVpa ? (
+                  <>
+                    <QRCode
+                      value={`upi://pay?pa=${encodeURIComponent(upiVpa)}&pn=${encodeURIComponent(currentOutlet?.name || RESTAURANT_NAME)}&am=${grandTotal.toFixed(2)}&cu=INR`}
+                      size={180}
+                    />
+                    <Text style={styles.qrBoxText}>{upiVpa}</Text>
+                    <Text style={styles.qrBoxSub}>Customer scans &amp; pays {symbol}{grandTotal.toFixed(2)} — confirm receipt in your UPI app before settling</Text>
+                  </>
+                ) : (
+                  <>
+                    <Ionicons name="qr-code-outline" size={48} color="#cbd5e1" />
+                    <Text style={styles.qrBoxText}>No UPI ID configured</Text>
+                    <Text style={styles.qrBoxSub}>Set the outlet UPI VPA in web Settings to show a scannable QR here. Until then, collect {symbol}{grandTotal.toFixed(2)} on your own UPI QR/app and settle manually.</Text>
+                  </>
+                )}
               </View>
             )}
 

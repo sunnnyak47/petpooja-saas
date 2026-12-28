@@ -5,11 +5,30 @@
  */
 
 const rateLimit = require('express-rate-limit');
+const jwt = require('jsonwebtoken');
 const appConfig = require('../config/app');
 const { sendError } = require('../utils/response');
 
 /**
- * General API rate limiter: 100 requests per minute per IP.
+ * Rate-limit bucket key: user + IP. The general limiter runs BEFORE auth, so
+ * req.user is unset — decode (not verify) the bearer token purely to bucket
+ * by user id. A forged id only changes the bucket, never grants access, and
+ * the IP half of the key still bounds abuse from one address. Without this,
+ * every terminal in a busy outlet behind one NAT IP shared a single bucket.
+ */
+function userIpKey(req) {
+  let userId = req.user?.id || null;
+  if (!userId && req.headers?.authorization?.startsWith('Bearer ')) {
+    try {
+      userId = jwt.decode(req.headers.authorization.split(' ')[1])?.id || null;
+    } catch (_) { userId = null; }
+  }
+  return userId ? `${userId}:${req.ip}` : req.ip;
+}
+
+/**
+ * General API rate limiter: per user+IP (default 600/min, env-tunable).
+ * Auth endpoints keep their own strict IP limiter below.
  */
 const generalLimiter = rateLimit({
   windowMs: appConfig.rateLimit.windowMs,
@@ -17,9 +36,7 @@ const generalLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, data: null, message: 'Too many requests, please try again later' },
-  keyGenerator: (req) => {
-    return req.user ? req.user.id : req.ip;
-  },
+  keyGenerator: userIpKey,
   handler: (req, res) => {
     sendError(res, 429, 'Too many requests, please try again later');
   },
@@ -62,12 +79,10 @@ const uploadLimiter = rateLimit({
   max: 10,
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req) => {
-    return req.user ? req.user.id : req.ip;
-  },
+  keyGenerator: userIpKey,
   handler: (req, res) => {
     sendError(res, 429, 'Too many file uploads, please try again later');
   },
 });
 
-module.exports = { generalLimiter, authLimiter, webhookLimiter, uploadLimiter };
+module.exports = { generalLimiter, authLimiter, webhookLimiter, uploadLimiter, userIpKey };

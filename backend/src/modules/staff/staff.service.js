@@ -30,15 +30,13 @@ async function assertOutletInTenant(outletId, user) {
     select: { head_office_id: true },
   });
   if (!outlet) throw new NotFoundError('Staff record not found');
-  // Owners manage every outlet inside their own head office and already bypass
-  // enforceOutletScope / hasPermission everywhere else. A multi-outlet owner's JWT
-  // can carry head_office_id=null (their primary role has no outlet to derive it
-  // from), or a legacy outlet may have a null head_office_id — in either case the
-  // strict equality below wrongly reported "Staff record not found" and blocked a
-  // valid create. For owners, only reject genuine cross-tenant access (both ids
-  // known AND different); otherwise let them through.
+  // Owners manage every outlet inside their own head office.
   if (user && user.role === 'owner') {
-    if (user.head_office_id && outlet.head_office_id && outlet.head_office_id !== user.head_office_id) {
+    // Fail closed (T-P0-5): an owner whose head office cannot be verified
+    // may only touch their own outlet, never any outlet on the platform.
+    if (outletId === user.outlet_id) return;
+    if (!user.head_office_id || !outlet.head_office_id
+        || outlet.head_office_id !== user.head_office_id) {
       throw new NotFoundError('Staff record not found');
     }
     return;
@@ -348,7 +346,10 @@ const STAFF_ROLE_MAP = {
 async function createStaffWithUser(outletId, data) {
   const prisma = getDbClient();
   const bcrypt = require('bcryptjs');
-  const passwordHash = await bcrypt.hash(data.password || 'Staff@123', 12);
+  // No known/default staff password: if the caller does not supply one,
+  // generate a strong random password (staff use PIN login / owner reset).
+  const rawPassword = data.password || `Aa1@${require('crypto').randomBytes(12).toString('hex')}`;
+  const passwordHash = await bcrypt.hash(rawPassword, 12);
 
   // Stamp the outlet's head office so the new staff member shows up in tenant-scoped reads.
   const outlet = await prisma.outlet.findUnique({

@@ -550,16 +550,17 @@ function printBill(order, outlet, options = {}) {
   // Electron: delegate to IPC if available
   if (typeof window !== 'undefined' && window.electron?.print) {
     window.electron.print(html);
-    return;
+    return Promise.resolve();
   }
 
-  // Web USB ESC/POS: attempt thermal print, fall back on error
-  detectUSBPrinter().then((device) => {
+  // Web USB ESC/POS: attempt thermal print, fall back to browser print.
+  // Always returns a Promise so callers can .catch() print failures.
+  return detectUSBPrinter().then((device) => {
     if (device) {
       const bytes = encodeBillESCPOS(order, outlet, options.paperWidth ?? 58);
       return printESCPOS(bytes).catch(() => _browserPrint(html));
     }
-    _browserPrint(html);
+    return _browserPrint(html);
   }).catch(() => _browserPrint(html));
 }
 
@@ -578,31 +579,57 @@ function printKOT(order, kotItems, kitchenStation, outlet) {
 
   if (typeof window !== 'undefined' && window.electron?.print) {
     window.electron.print(html);
-    return;
+    return Promise.resolve();
   }
 
-  _browserPrint(html);
+  return _browserPrint(html);
 }
 
 /**
- * _browserPrint — internal helper: open a popup, write HTML, trigger print, close.
+ * _browserPrint — print HTML via a hidden iframe (no popup, so popup
+ * blockers and post-await user-gesture loss cannot silently eat the print).
+ * Resolves once the print dialog has been invoked; rejects if printing
+ * is impossible so callers can warn the cashier instead of fake-succeeding.
  * @param {string} html
+ * @returns {Promise<void>}
  */
 function _browserPrint(html) {
-  if (typeof window === 'undefined') return; // SSR guard
-  const popup = window.open('', '_blank', 'width=400,height=600');
-  if (!popup) {
-    console.error('[PrintService] window.open() was blocked. Allow popups for this site.');
-    return;
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.reject(new Error('Printing is not available in this environment'));
   }
-  popup.document.open();
-  popup.document.write(html);
-  popup.document.close();
-  // Small delay lets the browser finish rendering before print dialog opens
-  setTimeout(() => {
-    popup.print();
-    popup.close();
-  }, 500);
+  return new Promise((resolve, reject) => {
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.setAttribute('aria-hidden', 'true');
+    let settled = false;
+    const cleanup = () => { setTimeout(() => iframe.remove(), 1000); };
+    iframe.onload = () => {
+      try {
+        const win = iframe.contentWindow;
+        if (!win) throw new Error('Print frame unavailable');
+        win.focus();
+        win.print();
+        settled = true;
+        cleanup();
+        resolve();
+      } catch (err) {
+        cleanup();
+        if (!settled) reject(err);
+      }
+    };
+    iframe.onerror = () => { cleanup(); if (!settled) reject(new Error('Print frame failed to load')); };
+    document.body.appendChild(iframe);
+    const doc = iframe.contentWindow?.document;
+    if (!doc) { cleanup(); reject(new Error('Print frame unavailable')); return; }
+    doc.open();
+    doc.write(html);
+    doc.close();
+  });
 }
 
 // ---------------------------------------------------------------------------

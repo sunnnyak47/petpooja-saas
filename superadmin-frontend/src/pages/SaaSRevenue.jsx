@@ -14,7 +14,7 @@ const fetchRevenue = async () => {
 };
 
 export default function SaaSRevenue() {
-    const { data: response, isLoading } = useQuery({
+    const { data: response, isLoading, isError } = useQuery({
         queryKey: ['saas-revenue'],
         queryFn: fetchRevenue
     });
@@ -24,6 +24,19 @@ export default function SaaSRevenue() {
     const raw = response?.data || {};
     const summary = raw.summary || { total_paying: 0, recent_payments: [] };
     const trend = raw.monthly_trend || [];
+    const trendTotal = trend.reduce((a, b) => a + (b.revenue || 0), 0);
+    const avgPerPaying = summary.total_paying > 0 ? Math.round(trendTotal / summary.total_paying) : null;
+
+    const exportLedger = () => {
+        const rows = [['month', 'revenue'], ...trend.map(t => [t.month, t.revenue]),
+          [], ['restaurant', 'plan', 'amount', 'date'],
+          ...(summary.recent_payments || []).map(p => [p.restaurant, p.plan, p.amount, p.date])];
+        const csv = rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+        const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+        const a = document.createElement('a');
+        a.href = url; a.download = 'saas-revenue-ledger.csv'; a.click();
+        URL.revokeObjectURL(url);
+    };
 
     return (
         <div className="space-y-8 pb-20">
@@ -34,10 +47,16 @@ export default function SaaSRevenue() {
                     <p className="text-slate-500 font-bold uppercase tracking-widest text-[10px] mt-1">Financial Intelligence & Growth Tracking</p>
                 </div>
                 <div className="flex gap-4">
-                    <button className="px-6 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-[10px] font-black text-slate-400 uppercase tracking-widest hover:bg-slate-800 transition-colors">Export Ledger</button>
-                    <button className="px-6 py-2.5 bg-indigo-600 rounded-xl text-[10px] font-black text-white uppercase tracking-widest shadow-xl shadow-indigo-500/20">Audit Records</button>
+                    <button onClick={exportLedger} className="px-6 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-[10px] font-black text-slate-400 uppercase tracking-widest hover:bg-slate-800 transition-colors">Export Ledger (CSV)</button>
+                    <button disabled title="Audit records live in the main app's Platform Audit Log — not available in this standalone panel" className="px-6 py-2.5 bg-slate-800 rounded-xl text-[10px] font-black text-slate-500 uppercase tracking-widest cursor-not-allowed">Audit Records</button>
                 </div>
             </div>
+
+            {isError && (
+                <div className="rounded-3xl border border-rose-500/30 bg-rose-500/10 p-6 text-rose-300 font-bold">
+                    Couldn&apos;t load revenue data — figures below are unavailable, not zero.
+                </div>
+            )}
 
             {/* Top Cards */}
             <div className="grid grid-cols-3 gap-8">
@@ -46,10 +65,9 @@ export default function SaaSRevenue() {
                       <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 flex items-center justify-center text-indigo-400">
                          <Wallet size={24} />
                       </div>
-                      <span className="px-3 py-1 bg-emerald-500/10 rounded-full text-[10px] font-black text-emerald-400 uppercase tracking-widest">+12.5%</span>
                    </div>
-                   <h3 className="text-sm font-black text-slate-500 uppercase tracking-widest">Total ARR</h3>
-                   <p className="text-4xl font-black text-white mt-1 italic">₹{(trend.reduce((a,b)=>a+b.revenue, 0) * 2).toLocaleString('en-IN')}</p>
+                   <h3 className="text-sm font-black text-slate-500 uppercase tracking-widest">Revenue (trend period)</h3>
+                   <p className="text-4xl font-black text-white mt-1 italic">₹{trendTotal.toLocaleString('en-IN')}</p>
                 </div>
 
                 <div className="bg-slate-900 border border-slate-800 rounded-3xl p-8">
@@ -57,7 +75,6 @@ export default function SaaSRevenue() {
                       <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 flex items-center justify-center text-emerald-400">
                          <TrendingUp size={24} />
                       </div>
-                      <span className="px-3 py-1 bg-emerald-500/10 rounded-full text-[10px] font-black text-emerald-400 uppercase tracking-widest">Growth Peak</span>
                    </div>
                    <h3 className="text-sm font-black text-slate-500 uppercase tracking-widest">Paying Chains</h3>
                    <p className="text-4xl font-black text-white mt-1 italic">{summary.total_paying}</p>
@@ -69,8 +86,8 @@ export default function SaaSRevenue() {
                          <Users size={24} />
                       </div>
                    </div>
-                   <h3 className="text-sm font-black text-slate-500 uppercase tracking-widest">Average Contract Value</h3>
-                   <p className="text-4xl font-black text-white mt-1 italic">₹9,999</p>
+                   <h3 className="text-sm font-black text-slate-500 uppercase tracking-widest">Avg Revenue / Paying Chain (trend period)</h3>
+                   <p className="text-4xl font-black text-white mt-1 italic">{avgPerPaying != null ? `₹${avgPerPaying.toLocaleString('en-IN')}` : '—'}</p>
                 </div>
             </div>
 

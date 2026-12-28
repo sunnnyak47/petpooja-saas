@@ -72,14 +72,24 @@ async function main() {
   console.log('✅ Platform RBAC seeded (roles: super_admin, platform_admin, platform_support, platform_billing, platform_readonly).');
 
   // 2. Master SuperAdmin owner account.
-  //    Credentials are sourced from the environment so NO real password is ever
-  //    committed to source control. The defaults below are LOCAL-ONLY fallbacks.
-  //    In production set: SUPERADMIN_EMAIL, SUPERADMIN_PASSWORD (and optionally
-  //    SUPERADMIN_PHONE). The existing owner account is updated IN PLACE so the
-  //    login simply changes — no duplicate accounts, no phone collisions.
-  const SUPERADMIN_EMAIL = (process.env.SUPERADMIN_EMAIL || 'admin@petpooja.com').toLowerCase().trim();
-  const SUPERADMIN_PASSWORD = process.env.SUPERADMIN_PASSWORD || 'Petpooja@2026';
-  const SUPERADMIN_PHONE = (process.env.SUPERADMIN_PHONE || '9999999999').trim();
+  //    Credentials come ONLY from the environment. There are deliberately NO
+  //    hardcoded fallbacks: a known-password platform-owner account must never
+  //    be created. Set SUPERADMIN_EMAIL, SUPERADMIN_PASSWORD and
+  //    SUPERADMIN_PHONE before running the seed (see SECURITY_P0.md).
+  const SUPERADMIN_EMAIL = (process.env.SUPERADMIN_EMAIL || '').toLowerCase().trim();
+  const SUPERADMIN_PASSWORD = process.env.SUPERADMIN_PASSWORD || '';
+  const SUPERADMIN_PHONE = (process.env.SUPERADMIN_PHONE || '').trim();
+  const missingSuperadminEnv = [
+    ['SUPERADMIN_EMAIL', SUPERADMIN_EMAIL],
+    ['SUPERADMIN_PASSWORD', SUPERADMIN_PASSWORD],
+    ['SUPERADMIN_PHONE', SUPERADMIN_PHONE],
+  ].filter(([, v]) => !v).map(([k]) => k);
+  if (missingSuperadminEnv.length) {
+    throw new Error(
+      `Refusing to seed SuperAdmin: missing required env var(s): ${missingSuperadminEnv.join(', ')}. ` +
+      'Set them in the environment/secret manager; no default credentials exist.'
+    );
+  }
   const passwordHash = await bcrypt.hash(SUPERADMIN_PASSWORD, 12);
 
   const saRole = await prisma.role.findUnique({ where: { name: 'super_admin' } });
@@ -124,7 +134,7 @@ async function main() {
   } else {
     await prisma.userRole.create({ data: { user_id: admin.id, role_id: saRole.id, is_primary: true, outlet_id: null } });
   }
-  // 3) Demote every OTHER platform super_admin (e.g. legacy admin@petpooja.com) so
+  // 3) Demote every OTHER platform super_admin (e.g. legacy the legacy default account) so
   //    there is exactly one platform owner = SUPERADMIN_EMAIL.
   const demoted = await prisma.userRole.updateMany({
     where: { role_id: saRole.id, outlet_id: null, is_deleted: false, user_id: { not: admin.id } },

@@ -4,7 +4,7 @@ import { CASE_STUDIES } from '../../data/site';
 const stats = [
   { v: '12+', l: 'Integrated modules' },
   { v: '<1s', l: 'POS load time' },
-  { v: '99.9%', l: 'Uptime' },
+  { v: 'Offline-first', l: 'Keeps selling without internet' },
   { v: '🇦🇺', l: 'Made for Australia' },
 ];
 // Flatten a couple of standout metrics across case studies for a proof strip.
@@ -27,4 +27,5 @@ const proof = CASE_STUDIES.flatMap((c) => c.metrics).slice(0, 4);
       </div>
     ))}
   </div>
+  <p class="text-center text-xs text-ink-mute mt-3">Outcome figures above are illustrative examples, not verified customer results.</p>
 </section>

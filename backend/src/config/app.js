@@ -68,7 +68,9 @@ const appConfig = {
 
   /** Rate limiting configuration */
   rateLimit: {
-    general: parseInt(process.env.RATE_LIMIT_GENERAL, 10) || 100,
+    // Per user+IP (see rateLimit.middleware) — a busy outlet behind one NAT
+    // IP must not share a single 100/min bucket across every terminal.
+    general: parseInt(process.env.RATE_LIMIT_GENERAL, 10) || 600,
     auth: parseInt(process.env.RATE_LIMIT_AUTH, 10) || 30,
     windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS, 10) || 60000,
   },

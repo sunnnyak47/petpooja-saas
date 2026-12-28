@@ -141,6 +141,9 @@ function HeroMockUI({ currencySymbol = '$' }) {
         <span style={{ fontSize: 11, color: 'rgba(255,255,255,0.4)', marginLeft: 8, fontWeight: 600, letterSpacing: '0.04em' }}>
           MS-RM System — Restaurant Dashboard
         </span>
+        <span style={{ fontSize: 9, fontWeight: 800, background: '#fef3c7', color: '#92400e', padding: '2px 7px', borderRadius: 99, marginLeft: 'auto', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+          Sample data
+        </span>
       </div>
 
       {/* inner layout */}

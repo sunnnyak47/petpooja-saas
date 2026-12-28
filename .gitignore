@@ -27,3 +27,7 @@ backend/backups/
 
 # Claude Code agent worktrees (embedded git repos — never commit)
 .claude/worktrees/
+
+# Generated test coverage (contains source copies — never commit)
+coverage/
+backend/coverage/

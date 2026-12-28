@@ -4,8 +4,9 @@ import { CASE_STUDIES } from '../../data/site';
 ---
 <section class="container-x py-16 lg:py-24">
   <div class="text-center max-w-2xl mx-auto mb-8" data-reveal>
-    <span class="eyebrow">What owners say</span>
+    <span class="eyebrow">Illustrative scenarios</span>
     <h2 class="h2 mt-2">Built for real Australian venues.</h2>
+    <p class="text-sm text-ink-mute mt-2">Sample quotes below illustrate typical use — they are not from real customers yet.</p>
   </div>
   <div class="grid gap-5 md:grid-cols-3" data-reveal>
     {CASE_STUDIES.map((c, i) => (
@@ -13,7 +14,7 @@ import { CASE_STUDIES } from '../../data/site';
         <div class="text-4xl leading-none text-brand-300 font-serif" aria-hidden="true">“</div>
         <blockquote class="-mt-2 text-[15px] text-ink-soft leading-relaxed flex-1">{c.quote}</blockquote>
         <figcaption class="mt-4 pt-4 border-t border-line text-sm">
-          <span class="font-semibold">{c.name}</span><span class="text-ink-mute"> · {c.type}</span>
+          <span class="font-semibold">{c.name}</span><span class="text-ink-mute"> · {c.type} · illustrative example</span>
         </figcaption>
       </figure>
     ))}

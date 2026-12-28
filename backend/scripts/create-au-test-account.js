@@ -15,34 +15,31 @@
  *   or locally with a prod connection string:
  *     DATABASE_URL="postgres://…" node backend/scripts/create-au-test-account.js
  *
- * Credentials come from env (nothing secret is committed). Any not provided are
- * defaulted / randomly generated and PRINTED once at the end:
+ * Credentials come from env (nothing secret is committed). The password is
+ * REQUIRED from env and is never generated, defaulted, or printed:
  *   AU_OWNER_EMAIL     (default au.owner@msrm.com.au)
  *   AU_OWNER_PHONE     (default +61400000001)
  *   AU_OWNER_NAME      (default "AU Demo Owner")
- *   AU_OWNER_PASSWORD  (default: a strong random password, printed below)
+ *   TEST_ACCOUNT_PASSWORD (or AU_OWNER_PASSWORD) — REQUIRED, no default.
+ *                          The script fails if neither is set.
  *   AU_RESTAURANT_NAME (default "MS-RM Demo AU")
  *
  * Re-running is safe: if the owner email already exists, the script just resets
  * that account's password (and unlocks it) and prints the new credentials.
  */
 
-const crypto = require('crypto');
 const { PrismaClient } = require('@prisma/client');
 const bcrypt = require('bcrypt');
 
 const prisma = new PrismaClient();
 
-/** Strong random password that satisfies the app's complexity rule
- *  (>=1 lower, upper, digit, special; 8–50 chars). */
-function genPassword() {
-  return `Aa1@${crypto.randomBytes(6).toString('hex')}`; // e.g. Aa1@9f3c0b7a2e11
-}
-
 const EMAIL = (process.env.AU_OWNER_EMAIL || 'au.owner@msrm.com.au').toLowerCase().trim();
 const PHONE = (process.env.AU_OWNER_PHONE || '+61400000001').trim();
 const OWNER_NAME = process.env.AU_OWNER_NAME || 'AU Demo Owner';
-const PASSWORD = process.env.AU_OWNER_PASSWORD || genPassword();
+const PASSWORD = process.env.TEST_ACCOUNT_PASSWORD || process.env.AU_OWNER_PASSWORD || '';
+if (!PASSWORD) {
+  throw new Error('Refusing to create test account: set TEST_ACCOUNT_PASSWORD (or AU_OWNER_PASSWORD) in the environment. No default password exists.');
+}
 const RESTAURANT = process.env.AU_RESTAURANT_NAME || 'MS-RM Demo AU';
 const CITY = 'Sydney';
 
@@ -144,7 +141,6 @@ async function main() {
     console.log('\n⚠  An account already existed for that email/phone — reset its password instead.');
     console.log('\n  LOGIN (existing account, password reset):');
     console.log('    Email    :', existing.email);
-    console.log('    Password :', PASSWORD);
     console.log('\n  (If this is not the account you wanted, re-run with a different AU_OWNER_EMAIL.)\n');
     return;
   }
@@ -230,7 +226,6 @@ async function main() {
   console.log('  Seeded     :', `${result.seeded.itemCount} menu items, ${result.seeded.tableCount} tables`);
   console.log('\n  ── LOGIN DETAILS ─────────────────────────────');
   console.log('    Email    :', result.user.email);
-  console.log('    Password :', PASSWORD);
   console.log('    Role     : owner');
   console.log('  ──────────────────────────────────────────────');
   console.log('\n  Log in ONLINE the first time so the desktop app caches this');

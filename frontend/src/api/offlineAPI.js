@@ -482,8 +482,10 @@ export const hybridAPI = {
    */
   async splitOrder(orderId, payload) {
     if (IS_ELECTRON) return invoke('db-split-order', orderId, payload)
-    const res = await api.post(`/orders/${orderId}/split`, payload)
-    return res.data?.data ?? res.data
+    // No execute-split endpoint exists on the backend (only
+    // POST /orders/:id/split-preview and split tender at payment time).
+    // Fail loudly instead of calling a route that 404s.
+    throw new Error('Splitting an order into a new order is not available in the web app yet — use split payment at billing, or the desktop app.')
   },
 
   /**
@@ -537,35 +539,41 @@ export const hybridAPI = {
   /** Updates an order's notes. @param {string} orderId @param {string} notes */
   async updateNotes(orderId, notes) {
     if (IS_ELECTRON) return invoke('db-update-notes', orderId, notes)
-    const res = await api.patch(`/orders/${orderId}`, { notes })
+    const res = await api.patch(`/orders/${orderId}/notes`, { notes })
     return res.data?.data ?? res.data
   },
 
   /** Updates an order's covers (pax). @param {string} orderId @param {number} n */
   async updateCovers(orderId, n) {
     if (IS_ELECTRON) return invoke('db-update-covers', orderId, n)
-    const res = await api.patch(`/orders/${orderId}`, { covers: n })
-    return res.data?.data ?? res.data
+    // Backend has no covers-update endpoint (covers is set at order creation).
+    throw new Error('Changing covers after the order is placed is not supported by the server yet.')
   },
 
   /** Adds gratuity to an order. @param {string} orderId @param {number} amount */
   async addGratuity(orderId, amount) {
     if (IS_ELECTRON) return invoke('db-add-gratuity', orderId, amount)
-    const res = await api.patch(`/orders/${orderId}`, { gratuity_amount: amount })
+    const res = await api.post(`/orders/${orderId}/tip`, { amount })
     return res.data?.data ?? res.data
   },
 
   /** Updates a KOT's status (offline KDS). @param {string} kotId @param {string} status */
   async updateKotStatus(kotId, status) {
     if (IS_ELECTRON) return invoke('db-update-kot-status', kotId, status)
-    const res = await api.patch(`/kitchen/kots/${kotId}/status`, { status })
+    const res = await api.put(`/kitchen/kots/${kotId}/status`, { status })
     return res.data?.data ?? res.data
   },
 
   /** Updates a KOT item's status (offline KDS). @param {string} kotId @param {string} itemId @param {string} status */
   async updateKotItemStatus(kotId, itemId, status) {
     if (IS_ELECTRON) return invoke('db-update-kot-item-status', kotId, itemId, status)
-    const res = await api.patch(`/kitchen/kots/${kotId}/items/${itemId}/status`, { status })
+    // Backend item routes are action-specific, not a generic status PATCH:
+    // PUT /kitchen/kots/:kotId/items/:itemId/ready | /serve
+    if (status !== 'ready' && status !== 'served') {
+      throw new Error(`KOT item status "${status}" cannot be set from the web app (only ready/served).`)
+    }
+    const action = status === 'ready' ? 'ready' : 'serve'
+    const res = await api.put(`/kitchen/kots/${kotId}/items/${itemId}/${action}`, {})
     return res.data?.data ?? res.data
   },
 

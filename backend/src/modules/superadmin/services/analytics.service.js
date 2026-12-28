@@ -189,10 +189,12 @@ Object.assign(superadminService, {
     });
 
     // Default values if not set
+    // Honest defaults: no invented support contacts. Empty means "not
+    // configured" and clients must hide the contact action.
     const result = {
-      platform_name: 'MS-RM System',
-      support_whatsapp: '+91 9999999999',
-      support_email: 'support@madsundigital.com',
+      platform_name: 'MSRM',
+      support_whatsapp: '',
+      support_email: '',
       restaurant_app_url: 'petpooja-saas.vercel.app'
     };
 

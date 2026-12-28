@@ -9,7 +9,7 @@ const orderController = require('./order.controller');
 const { authenticate } = require('../../middleware/auth.middleware');
 const { hasPermission, enforceOutletScope, checkLicense } = require('../../middleware/rbac.middleware');
 const { validate } = require('../../middleware/validate.middleware');
-const { createOrderSchema, addItemsSchema, processPaymentSchema, voidOrderSchema, cancelOrderSchema, refundOrderSchema, generateKOTSchema, updateOrderStatusSchema, generateBillSchema, transferTableSchema, mergeOrderSchema, syncOfflineOrdersSchema, applyDiscountSchema, updateNotesSchema, assignStaffSchema, voidItemSchema, addTipSchema, tenderSchema, splitPreviewSchema } = require('./order.validation');
+const { createOrderSchema, addItemsSchema, processPaymentSchema, voidOrderSchema, cancelOrderSchema, refundOrderSchema, generateKOTSchema, updateOrderStatusSchema, generateBillSchema, transferTableSchema, mergeOrderSchema, syncOfflineOrdersSchema, applyDiscountSchema, updateNotesSchema, assignStaffSchema, assignCustomerSchema, voidItemSchema, addTipSchema, tenderSchema, splitPreviewSchema } = require('./order.validation');
 const { auditLog } = require('../../middleware/audit.middleware');
 const { sendSuccess, sendError } = require('../../utils/response');
 const taxService = require('./tax.service');
@@ -20,8 +20,13 @@ const taxService = require('./tax.service');
  */
 async function assertOrderOwnership(req, res, next) {
   try {
+    if (req.user?.role === 'super_admin') return next();
     const outletId = req.user?.outlet_id;
-    if (!outletId) return next(); // super_admin or roles without outlet scope — bypass
+    const headOfficeId = req.user?.head_office_id;
+    // Fail closed (T-P0-5): a scope-less tenant session gets no bypass.
+    if (!outletId && !headOfficeId) {
+      return res.status(403).json({ success: false, message: 'Access denied: session has no outlet scope' });
+    }
 
     const orderId = req.params.id || req.params.orderId || req.body?.order_id;
     if (!orderId) return next();
@@ -30,10 +35,14 @@ async function assertOrderOwnership(req, res, next) {
     const prisma = getDbClient();
     const order = await prisma.order.findFirst({
       where: { id: orderId, is_deleted: false },
-      select: { outlet_id: true },
+      select: { outlet_id: true, outlet: { select: { head_office_id: true } } },
     });
     if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
-    if (order.outlet_id !== outletId) {
+    const inScope = req.user.role === 'owner'
+      ? order.outlet_id === outletId
+        || (Boolean(headOfficeId) && order.outlet?.head_office_id === headOfficeId)
+      : order.outlet_id === outletId;
+    if (!inScope) {
       return res.status(403).json({ success: false, message: 'Access denied: order belongs to a different outlet' });
     }
     next();
@@ -112,6 +121,7 @@ router.post('/:id/apply-discount', authenticate, checkLicense, hasPermission('MA
 router.post('/:id/tip', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(addTipSchema), auditLog('order'), orderController.addTip);
 router.patch('/:id/notes', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(updateNotesSchema), orderController.updateNotes);
 router.patch('/:id/assign-staff', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(assignStaffSchema), auditLog('order'), orderController.assignStaff);
+router.patch('/:id/assign-customer', authenticate, checkLicense, hasPermission('MANAGE_ORDERS'), assertOrderOwnership, validate(assignCustomerSchema), auditLog('order'), orderController.assignCustomer);
 router.post('/:id/void-item', authenticate, checkLicense, hasPermission('VOID_ORDER'), assertOrderOwnership, validate(voidItemSchema), auditLog('order'), orderController.voidItem);
 
 module.exports = router;

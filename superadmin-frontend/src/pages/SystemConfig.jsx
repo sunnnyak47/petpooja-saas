@@ -6,17 +6,34 @@ import {
 } from 'lucide-react';
 import ThemeSelector from '../themes/ThemeSelector';
 
+// Backend route is GET/PUT /superadmin/platform-settings (api base already
+// includes /api/superadmin). Only keys in savePlatformSettingsSchema are
+// shown here — anything else would be silently stripped server-side and
+// the save would be fake.
+const SUPPORTED_KEYS = [
+    'maintenance_mode', 'registration_open', 'platform_name', 'support_email',
+    'default_trial_days', 'allow_impersonation', 'onboarding_required',
+];
+
 const fetchConfig = async () => {
-    return await api.get('/config');
+    return await api.get('/platform-settings');
 };
 
 const updateConfig = async (settings) => {
-    return await api.put('/config', settings);
+    const payload = {};
+    for (const key of SUPPORTED_KEYS) {
+        if (settings[key] !== undefined) payload[key] = settings[key];
+    }
+    // Numeric fields arrive from inputs as strings; the schema wants numbers.
+    if (payload.default_trial_days !== undefined) {
+        payload.default_trial_days = Number(payload.default_trial_days) || 0;
+    }
+    return await api.put('/platform-settings', payload);
 };
 
 export default function SystemConfig() {
     const queryClient = useQueryClient();
-    const { data: response, isLoading } = useQuery({
+    const { data: response, isLoading, isError } = useQuery({
         queryKey: ['system-config'],
         queryFn: fetchConfig
     });
@@ -40,83 +57,35 @@ export default function SystemConfig() {
 
     if (isLoading) return <div className="p-8 text-slate-500 font-black animate-pulse">LOADING CORE CONFIG...</div>;
 
+    if (isError) return (
+        <div className="p-8">
+            <div className="bg-red-500/10 border border-red-500/20 rounded-2xl p-6 flex items-center gap-3 text-red-400 max-w-xl">
+                <AlertCircle size={20} />
+                <span className="text-xs font-black uppercase tracking-widest">Could not load platform settings from the server. Nothing shown here is editable until it loads.</span>
+            </div>
+        </div>
+    );
+
     const sections = [
         { 
             id: 'branding', 
             title: 'Platform Branding', 
             icon: Globe,
             fields: [
-                { key: 'platform_name', label: 'Platform Name', type: 'text', placeholder: 'Petpooja ERP' },
-                { key: 'support_whatsapp', label: 'Support WhatsApp', type: 'text', placeholder: '+91 9999999999' },
-                { key: 'support_email', label: 'Support Email', type: 'email', placeholder: 'support@petpooja.com' },
-                { key: 'restaurant_app_url', label: 'Restaurant App URL', type: 'text', placeholder: 'petpooja-saas.vercel.app' }
+                { key: 'platform_name', label: 'Platform Name', type: 'text', placeholder: 'MSRM' },
+                { key: 'support_email', label: 'Support Email', type: 'email', placeholder: 'support@example.com' }
             ]
         },
-        { 
-            id: 'plans', 
-            title: 'Subscription Plans', 
-            icon: CreditCard,
-            isSpecial: true,
-            render: () => {
-                const plans = localSettings.plan_settings ? JSON.parse(localSettings.plan_settings) : [
-                    { plan: 'trial', name: 'Free Trial', price: 0, duration_days: 14 },
-                    { plan: 'monthly', name: 'Monthly', price: 999, duration_days: 30 },
-                    { plan: 'annual', name: 'Annual', price: 9999, duration_days: 365 },
-                    { plan: '2year', name: '2 Year', price: 17999, duration_days: 730 }
-                ];
-                return (
-                    <div className="space-y-4">
-                        {plans.map((plan, idx) => (
-                            <div key={plan.plan} className="grid grid-cols-2 gap-3 p-4 bg-slate-950 rounded-2xl border border-slate-800">
-                                <div className="col-span-2 text-[10px] font-black text-indigo-400 uppercase tracking-[0.2em]">{plan.name}</div>
-                                <div>
-                                    <label className="text-[8px] font-black text-slate-600 uppercase mb-1 block">Price (₹)</label>
-                                    <input 
-                                        type="number"
-                                        value={plan.price}
-                                        onChange={(e) => {
-                                            const newPlans = [...plans];
-                                            newPlans[idx].price = Number(e.target.value);
-                                            setLocalSettings({...localSettings, plan_settings: JSON.stringify(newPlans)});
-                                        }}
-                                        className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-[10px] font-bold text-white focus:outline-none"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="text-[8px] font-black text-slate-600 uppercase mb-1 block">Days</label>
-                                    <input 
-                                        type="number"
-                                        value={plan.duration_days}
-                                        onChange={(e) => {
-                                            const newPlans = [...plans];
-                                            newPlans[idx].duration_days = Number(e.target.value);
-                                            setLocalSettings({...localSettings, plan_settings: JSON.stringify(newPlans)});
-                                        }}
-                                        className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-[10px] font-bold text-white focus:outline-none"
-                                    />
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-                );
-            }
-        },
-        { 
-            id: 'payment', 
-            title: 'Payment Gateway', 
+        {
+            id: 'access',
+            title: 'Access & Trial',
             icon: CreditCard,
             fields: [
-                { key: 'razorpay_key_id', label: 'Razorpay Key ID', type: 'text', placeholder: 'rzp_live_...' },
-                { key: 'razorpay_active', label: 'Razorpay Active', type: 'toggle' }
-            ]
-        },
-        { 
-            id: 'notifications', 
-            title: 'Notifications', 
-            icon: AlertCircle,
-            fields: [
-                { key: 'expiry_alert_days', label: 'Expiry Alert Days', type: 'number', placeholder: '30' },
-                { key: 'whatsapp_alerts', label: 'WhatsApp Alerts', type: 'toggle' }
+                { key: 'default_trial_days', label: 'Default Trial Days', type: 'number', placeholder: '14' },
+                { key: 'registration_open', label: 'Registration Open', type: 'toggle' },
+                { key: 'maintenance_mode', label: 'Maintenance Mode', type: 'toggle' },
+                { key: 'allow_impersonation', label: 'Allow Impersonation', type: 'toggle' },
+                { key: 'onboarding_required', label: 'Onboarding Required', type: 'toggle' }
             ]
         },
         {
@@ -141,6 +110,18 @@ export default function SystemConfig() {
                 </div>
             </div>
 
+            {isError && (
+                <div className="bg-rose-500/10 border border-rose-500/30 rounded-2xl p-4 flex items-center gap-3 text-rose-300">
+                    <AlertCircle size={18} />
+                    <span className="text-xs font-bold">Couldn&apos;t load system config from the API — values below are blank/defaults, not saved settings. Saving is disabled until config loads. Use the main app&apos;s Platform Settings instead.</span>
+                </div>
+            )}
+            {mutation.isError && (
+                <div className="bg-rose-500/10 border border-rose-500/30 rounded-2xl p-4 flex items-center gap-3 text-rose-300 max-w-md">
+                    <AlertCircle size={18} />
+                    <span className="text-[10px] font-black uppercase tracking-widest">Save failed — settings were NOT saved</span>
+                </div>
+            )}
             {mutation.isSuccess && (
                 <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-2xl p-4 flex items-center gap-3 text-emerald-400 max-w-md">
                     <CheckCircle2 size={18} />
@@ -168,10 +149,10 @@ export default function SystemConfig() {
                                             <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 ml-1">{field.label}</label>
                                             {field.type === 'toggle' ? (
                                                 <button 
-                                                    onClick={() => setLocalSettings({...localSettings, [field.key]: localSettings[field.key] === 'true' ? 'false' : 'true'})}
-                                                    className={`w-14 h-7 rounded-full p-1 transition-all ${localSettings[field.key] === 'true' ? 'bg-indigo-600' : 'bg-slate-800'}`}
+                                                    onClick={() => setLocalSettings({...localSettings, [field.key]: !localSettings[field.key]})}
+                                                    className={`w-14 h-7 rounded-full p-1 transition-all ${localSettings[field.key] ? 'bg-indigo-600' : 'bg-slate-800'}`}
                                                 >
-                                                    <div className={`w-5 h-5 bg-white rounded-full transition-all ${localSettings[field.key] === 'true' ? 'translate-x-7' : 'translate-x-0'}`} />
+                                                    <div className={`w-5 h-5 bg-white rounded-full transition-all ${localSettings[field.key] ? 'translate-x-7' : 'translate-x-0'}`} />
                                                 </button>
                                             ) : (
                                                 <input 
@@ -188,9 +169,10 @@ export default function SystemConfig() {
                             )}
                         </div>
 
-                        <button 
+                        <button
                             onClick={handleSave}
-                            disabled={mutation.isPending}
+                            disabled={mutation.isPending || isError}
+                            title={isError ? 'Config failed to load — saving disabled' : undefined}
                             className="mt-8 flex items-center justify-center gap-3 w-full py-4 bg-slate-800 hover:bg-indigo-600 rounded-2xl text-[10px] font-black text-white uppercase tracking-widest transition-all disabled:opacity-50"
                         >
                             {mutation.isPending ? <RefreshCw className="animate-spin text-white" size={16} /> : <Save size={16} />}

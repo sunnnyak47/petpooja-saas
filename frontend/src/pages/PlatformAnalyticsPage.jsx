@@ -27,7 +27,7 @@ const ACTIVITY = {
 };
 
 export default function PlatformAnalyticsPage() {
-  const { data: dash, isLoading, isFetching, refetch } = useQuery({
+  const { data: dash, isLoading, isFetching, isError, refetch } = useQuery({
     queryKey: ['sa-dashboard'],
     queryFn: () => api.get('/superadmin/dashboard').then((r) => r.data),
     refetchInterval: 60000,
@@ -80,6 +80,13 @@ export default function PlatformAnalyticsPage() {
         </button>
       </div>
 
+      {isError && (
+        <div className="rounded-xl p-4 text-sm" style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.3)', color: '#f87171' }}>
+          Couldn&apos;t load platform stats — the figures below are unavailable, not zero.
+          <button onClick={() => refetch()} className="ml-2 underline font-semibold">Retry</button>
+        </div>
+      )}
+
       {/* KPI grid */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
         <Kpi Icon={Building2}   accent="var(--accent)"  label="Total Restaurants" value={total}                     sub={`+${stats.new_this_week || 0} this week`} />
@@ -116,10 +123,10 @@ export default function PlatformAnalyticsPage() {
         <div className="card">
           <p className="text-xs font-semibold uppercase tracking-wider mb-4" style={{ color: 'var(--text-secondary)' }}>Platform Health</p>
           <div className="space-y-2.5">
-            <HealthRow Icon={Server}   label="API"       status={health.api || 'online'} />
-            <HealthRow Icon={Database} label="Database"  status={health.database || 'connected'} />
-            <HealthRow Icon={Globe}    label="Socket.io" status={health.socket || 'active'} />
-            <HealthRow Icon={Activity} label="Redis"     status={health.redis || 'disconnected'} />
+            <HealthRow Icon={Server}   label="API"       status={health.api || 'unknown'} />
+            <HealthRow Icon={Database} label="Database"  status={health.database || 'unknown'} />
+            <HealthRow Icon={Globe}    label="Socket.io" status={health.socket || 'unknown'} />
+            <HealthRow Icon={Activity} label="Redis"     status={health.redis || 'unknown'} />
           </div>
           {health.last_checked && (
             <p className="text-[10px] mt-4 pt-3 border-t" style={{ color: 'var(--text-secondary)', borderColor: 'var(--border)' }}>

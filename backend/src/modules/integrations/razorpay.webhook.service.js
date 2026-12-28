@@ -94,12 +94,20 @@ async function findPaymentForOrder(orderId, razorpayPaymentId) {
 }
 
 /**
- * Handles `payment.captured` / `payment.authorized`.
+ * Handles `payment.captured` (authorized events never settle — see guard).
  * @param {object} entity - Razorpay payment entity.
  * @param {string} eventType - The webhook event name.
  * @returns {Promise<object>} Result object.
  */
 async function handlePaymentSuccess(entity, eventType) {
+  // Only a CAPTURED payment is money in hand. 'authorized' (and any other
+  // status) must never mark a payment/order paid.
+  if (eventType !== 'payment.captured' || entity?.status !== 'captured') {
+    logger.info('Razorpay webhook: non-captured payment event ignored for settlement', {
+      event: eventType, status: entity?.status, razorpayPaymentId: entity?.id,
+    });
+    return { handled: false, event: eventType, reason: 'not_captured' };
+  }
   const ourOrderId = entity && entity.notes ? entity.notes.order_id : undefined;
   if (!ourOrderId) {
     logger.warn('Razorpay webhook: payment success without notes.order_id', {
@@ -119,6 +127,22 @@ async function handlePaymentSuccess(entity, eventType) {
       razorpayPaymentId: entity.id,
     });
     return { handled: false, event: eventType, reason: 'no_payment_row', orderId: ourOrderId };
+  }
+
+  // Amount/currency must match the Payment row we are about to settle —
+  // a ₹1 capture must not settle a ₹1,000 bill via webhook either.
+  if (String(entity.currency || '').toUpperCase() !== 'INR') {
+    logger.warn('Razorpay webhook: currency mismatch, not settling', {
+      event: eventType, currency: entity.currency, orderId: ourOrderId,
+    });
+    return { handled: false, event: eventType, reason: 'currency_mismatch', orderId: ourOrderId };
+  }
+  if (Math.abs(toRupees(entity.amount) - Number(payment.amount)) > 1) {
+    logger.warn('Razorpay webhook: amount mismatch, not settling', {
+      event: eventType, captured: toRupees(entity.amount),
+      expected: Number(payment.amount), orderId: ourOrderId,
+    });
+    return { handled: false, event: eventType, reason: 'amount_mismatch', orderId: ourOrderId };
   }
 
   if (payment.status === 'success') {

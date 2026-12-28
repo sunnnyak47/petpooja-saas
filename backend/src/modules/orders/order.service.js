@@ -369,6 +369,8 @@ async function createOrder(data, staffId) {
           status: data.status || 'created',
           table_id: data.table_id || null,
           customer_id: data.customer_id || null,
+          customer_name: data.customer_name ? String(data.customer_name).slice(0, 150) : null,
+          customer_phone: data.customer_phone ? String(data.customer_phone).slice(0, 15) : null,
           staff_id: staffId,
           subtotal,
           taxable_amount: round2(Math.max(subtotal - discountAmount, 0)),
@@ -1064,6 +1066,93 @@ async function processPayment(orderId, paymentData, staffId, outletId = null) {
       );
     }
 
+    // --- Manual-tender method guard (M-P0-3) --------------------------------
+    // Gateway-labelled methods must not settle an order on staff say-so:
+    // online_prepaid/wallet are rejected outright, loyalty_points requires a
+    // real redemption, upi_razorpay without a gateway id is normalised to
+    // the manual 'upi' it actually is (POS maps its UPI-QR button to
+    // upi_razorpay), and any tender carrying a razorpay_payment_id is
+    // verified server-to-server (captured, INR, bound to THIS order, amount
+    // matches) before it can settle. See payment.service.classifyManualPayment.
+    const paymentService = require('../integrations/payment.service');
+    const razorpayPaymentId = paymentData.razorpay_payment_id || null;
+    const classified = paymentService.classifyManualPayment({
+      method: paymentData.method,
+      razorpayPaymentId,
+      loyaltyPointsRedeem: pointsToRedeem,
+    });
+    let gatewayPayment = null;
+    if (classified.gateway) {
+      gatewayPayment = await paymentService.verifyGatewayPaymentForOrder({
+        razorpayPaymentId,
+        razorpayOrderId: paymentData.razorpay_order_id || null,
+        orderId,
+        expectedAmount: Number(paymentData.amount),
+      });
+      // A captured gateway payment may settle exactly one order, once.
+      const reused = await prisma.payment.findFirst({
+        where: { transaction_id: razorpayPaymentId, status: 'success', is_deleted: false },
+        select: { id: true, order_id: true },
+      });
+      if (reused) {
+        throw new BadRequestError('This Razorpay payment has already been recorded');
+      }
+    }
+    // Split legs get the same guard (no gateway verification per leg, so
+    // gateway/credit/loyalty legs are rejected; upi_razorpay legs normalise
+    // to manual upi).
+    if (paymentData.method === 'split' && Array.isArray(paymentData.splits)) {
+      for (const split of paymentData.splits) {
+        const leg = paymentService.classifyManualPayment({
+          method: split.method, razorpayPaymentId: null, loyaltyPointsRedeem: 0,
+        });
+        if (leg.due) {
+          throw new BadRequestError("A split leg cannot use method 'due'");
+        }
+        split.method = leg.method;
+      }
+    }
+
+    // --- Due / credit sale ---------------------------------------------------
+    // 'due' is NOT money collected: record a pending receivable and free the
+    // table, but the order stays unpaid so Collect Payments can settle it
+    // later with a real tender. (Previously 'due' marked the order paid.)
+    if (classified.due && pointsToRedeem > 0) {
+      throw new BadRequestError('Loyalty points cannot be redeemed on a due/credit sale');
+    }
+    if (classified.due) {
+      const dueResult = await prisma.$transaction(async (tx) => {
+        const payment = await tx.payment.create({
+          data: {
+            outlet_id: order.outlet_id, order_id: orderId,
+            method: 'due', amount: paymentData.amount,
+            transaction_id: paymentData.transaction_id || null,
+            status: 'pending', processed_by: staffId, processed_at: new Date(),
+            gateway_response: { due_credit: true },
+          },
+        });
+        if (order.table_id) {
+          await tx.table.update({
+            where: { id: order.table_id },
+            data: { status: 'dirty', current_order_id: null, cleaning_started_at: new Date(), auto_free_at: null, reminder_count: 0 },
+          });
+        }
+        const { alerts: deductionAlerts } = await _deductInventoryForOrder(tx, orderId, order.outlet_id);
+        return { payment, deductionAlerts };
+      });
+      logger.info('Due/credit recorded (order remains unpaid)', { orderId, amount: paymentData.amount });
+      return {
+        payment: dueResult.payment,
+        due: true,
+        order: {
+          id: orderId, order_number: order.order_number, status: order.status,
+          is_paid: false, grand_total: order.grand_total,
+          invoice_number: order.invoice_number, outlet_id: order.outlet_id,
+          table_id: order.table_id,
+        },
+      };
+    }
+
     // --- Split payment reconciliation (M4) -----------------------------------
     // The split amounts must sum to the tendered payment amount, and the payment
     // amount must match the amount owed (grand_total less any loyalty discount).
@@ -1085,8 +1174,22 @@ async function processPayment(orderId, paymentData, staffId, outletId = null) {
       const payment = await tx.payment.create({
         data: {
           outlet_id: order.outlet_id, order_id: orderId,
-          method: paymentData.method, amount: paymentData.amount,
-          transaction_id: paymentData.transaction_id || null,
+          method: classified.method, amount: paymentData.amount,
+          // Gateway payments store the Razorpay payment id as transaction_id
+          // (existing column — no schema change) plus the binding details in
+          // gateway_response for reconciliation/refund matching.
+          transaction_id: razorpayPaymentId || paymentData.transaction_id || null,
+          ...(gatewayPayment ? {
+            gateway_response: {
+              gateway: 'razorpay',
+              razorpay_payment_id: gatewayPayment.id,
+              razorpay_order_id: gatewayPayment.order_id,
+              status: gatewayPayment.status,
+              amount: Number(gatewayPayment.amount) / 100,
+              currency: gatewayPayment.currency,
+              method: gatewayPayment.method,
+            },
+          } : {}),
           status: 'success', processed_by: staffId, processed_at: new Date(),
         },
       });
@@ -1784,6 +1887,107 @@ async function mergeOrder(sourceOrderId, targetOrderId, userId, outletId = null)
 }
 
 /**
+ * Validates one offline-sync order's money snapshot (M-P0-2). The desktop's
+ * price-at-sale numbers are honoured only when they are internally
+ * consistent and within sane bounds — a cashier must not be able to sync a
+ * paid ₹0 order, a discount larger than the bill, or totals that do not add
+ * up. Returns an error string, or null when acceptable.
+ * @param {object} o - Offline order payload
+ * @param {{isNew: boolean}} opts - Date-window checks apply only to new orders
+ *   (idempotent replays of already-synced orders must still dedupe).
+ * @returns {string|null}
+ */
+function validateOfflineOrderMoney(o, { isNew }) {
+  const num = (v) => Number(v) || 0;
+  const subtotal = round2(num(o.subtotal));
+  const tax = round2(num(o.tax_amount));
+  const discount = round2(num(o.discount_amount));
+  const serviceCharge = round2(num(o.service_charge));
+  const roundOff = round2(num(o.round_off));
+  const total = round2(num(o.total_amount));
+  const items = Array.isArray(o.items) ? o.items : [];
+  const status = o.status || 'confirmed';
+
+  for (const [field, value] of [['subtotal', subtotal], ['tax_amount', tax],
+    ['discount_amount', discount], ['total_amount', total], ['service_charge', serviceCharge]]) {
+    if (!Number.isFinite(value) || value < 0) return `Invalid ${field}`;
+  }
+  if (discount > subtotal + 0.01) return 'discount_amount exceeds subtotal';
+  if (round2(num(o.cgst_amount) + num(o.sgst_amount)) > tax + 0.01) {
+    return 'cgst_amount + sgst_amount exceeds tax_amount';
+  }
+
+  // Per-item arithmetic + items must sum to the subtotal.
+  let itemsSum = 0;
+  for (const item of items) {
+    const qty = Number(item.quantity);
+    const unitPrice = num(item.unit_price);
+    const addonTotal = num(item.addon_total);
+    const totalPrice = num(item.total_price);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 999) return 'Invalid item quantity';
+    if (unitPrice < 0 || totalPrice < 0 || addonTotal < 0) return 'Invalid item price';
+    const expectedItem = round2(qty * unitPrice + addonTotal);
+    if (Math.abs(totalPrice - expectedItem) > Math.max(1.01, expectedItem * 0.02)) {
+      return 'Item total_price does not match quantity x unit_price';
+    }
+    itemsSum = round2(itemsSum + totalPrice);
+  }
+  if (items.length > 0 && Math.abs(itemsSum - subtotal) > Math.max(1.01, subtotal * 0.01)) {
+    return 'Items do not sum to subtotal';
+  }
+  if (items.length === 0 && subtotal > 0 && !['merged', 'cancelled'].includes(status)) {
+    return 'Order has a subtotal but no items';
+  }
+
+  // Grand-total arithmetic. Tax-exclusive (IN): subtotal - discount + tax.
+  // Tax-inclusive (AU / gst_inclusive): tax already inside subtotal.
+  const expectedExclusive = round2(subtotal - discount + tax + serviceCharge + roundOff);
+  const expectedInclusive = round2(subtotal - discount + serviceCharge + roundOff);
+  const tolerance = Math.max(1.01, total * 0.01);
+  if (Math.abs(total - expectedExclusive) > tolerance
+      && Math.abs(total - expectedInclusive) > tolerance) {
+    return 'total_amount does not reconcile with subtotal, discount and tax';
+  }
+
+  // A paid order with real items can never total zero (100%-discount comps
+  // must go through the manager-PIN void/comp flow, not offline sync).
+  if (['paid', 'completed'].includes(status) && subtotal > 0 && total <= 0) {
+    return 'Paid order total cannot be zero when subtotal is positive';
+  }
+  if (['paid', 'completed'].includes(status) && o.payment_method) {
+    try {
+      require('../integrations/payment.service').classifyManualPayment({
+        method: o.payment_method, razorpayPaymentId: null, loyaltyPointsRedeem: 0,
+      });
+    } catch (err) {
+      return err.message;
+    }
+    if (String(o.payment_method).toLowerCase() === 'due') {
+      return "Offline paid order cannot use payment_method 'due'";
+    }
+  }
+
+  // Date window: no future-dated sales, and new orders may not be backdated
+  // beyond the sync window (default 7 days) into closed periods.
+  const now = Date.now();
+  const maxFutureMs = 24 * 3600 * 1000;
+  for (const field of ['created_at', 'paid_at', 'billed_at']) {
+    if (o[field]) {
+      const t = new Date(o[field]).getTime();
+      if (!Number.isFinite(t)) return `Invalid ${field}`;
+      if (t > now + maxFutureMs) return `${field} is in the future`;
+    }
+  }
+  if (isNew && o.created_at) {
+    const maxAgeDays = Number(process.env.OFFLINE_SYNC_MAX_AGE_DAYS) || 7;
+    if (new Date(o.created_at).getTime() < now - maxAgeDays * 24 * 3600 * 1000) {
+      return `created_at is older than the ${maxAgeDays}-day offline sync window`;
+    }
+  }
+  return null;
+}
+
+/**
  * syncOfflineOrders — replays orders captured by the offline desktop POS (v2 contract).
  *
  * Semantics (price-at-sale wins — prices are NEVER re-derived from the menu):
@@ -1842,7 +2046,7 @@ async function syncOfflineOrders(orders, caller) {
     return v === 'sent' ? 'pending' : v;
   };
 
-  for (const o of orders || []) {
+  for (let o of orders || []) {
     try {
       // Outlet is needed for the order_number, the region-aware tax split and
       // (when a new Customer is minted) the owning tenant. Fetch it WITH
@@ -1885,9 +2089,87 @@ async function syncOfflineOrders(orders, caller) {
         where: { id: o.id },
         select: {
           id: true, order_number: true, status: true, is_paid: true,
-          grand_total: true, outlet_id: true, table_id: true, notes: true,
+          grand_total: true, outlet_id: true, table_id: true, notes: true, invoice_number: true,
         },
       });
+      // Cross-tenant merge guard (M-P0-2): the client UUID may collide with
+      // (or deliberately target) another outlet's order. Never merge into,
+      // mutate, or mint a Payment on an order owned by a different outlet.
+      if (existing && existing.outlet_id !== o.outlet_id) {
+        results.push({ id: o.id, status: 'failed', error: 'Order belongs to a different outlet' });
+        continue;
+      }
+
+      // Money/date bounds — checked before ANY create or merge mutation.
+      // Exception: a replay of an already-terminal cloud order is a dedupe
+      // ack, not a mutation — never fail it on a legacy money snapshot or
+      // the desktop would retry the batch forever.
+      const isTerminalReplay = existing && TERMINAL.has(existing.status);
+      const moneyError = isTerminalReplay
+        ? null
+        : validateOfflineOrderMoney(o, { isNew: !existing });
+      if (moneyError) {
+        results.push({ id: o.id, status: 'failed', error: moneyError });
+        continue;
+      }
+
+      let offlinePaymentMethod = 'cash';
+      try {
+        offlinePaymentMethod = require('../integrations/payment.service')
+          .classifyManualPayment({
+            method: o.payment_method || 'cash', razorpayPaymentId: null, loyaltyPointsRedeem: 0,
+          }).method;
+      } catch (_) {
+        // Unpaid orders may carry a preset method the guard rejects for
+        // settlement; paid ones were already rejected by validation above.
+        offlinePaymentMethod = String(o.payment_method || 'cash').toLowerCase();
+      }
+
+      // Invoice-number uniqueness within the outlet (a replay of the same
+      // order keeping its own invoice number is fine).
+      if (o.invoice_number && o.invoice_number !== existing?.invoice_number
+          && typeof prisma.order.findFirst === 'function') {
+        const invoiceClash = await prisma.order.findFirst({
+          where: {
+            outlet_id: o.outlet_id, invoice_number: o.invoice_number,
+            is_deleted: false, id: { not: o.id },
+          },
+          select: { id: true },
+        });
+        if (invoiceClash) {
+          results.push({ id: o.id, status: 'failed', error: 'invoice_number already used by another order at this outlet' });
+          continue;
+        }
+      }
+
+      // Locked-EOD guard: a new order may not be backdated into a day whose
+      // EOD report is already locked for this outlet.
+      if (!existing && o.created_at && prisma.eODReport
+          && typeof prisma.eODReport.findFirst === 'function') {
+        const createdDate = new Date(o.created_at);
+        const reportDate = new Date(Date.UTC(
+          createdDate.getUTCFullYear(), createdDate.getUTCMonth(), createdDate.getUTCDate()
+        ));
+        const lockedEod = await prisma.eODReport.findFirst({
+          where: { outlet_id: o.outlet_id, report_date: reportDate, status: 'locked' },
+          select: { id: true },
+        });
+        if (lockedEod) {
+          results.push({ id: o.id, status: 'failed', error: 'created_at falls in a locked EOD period' });
+          continue;
+        }
+      }
+
+      // Table must belong to this outlet; a foreign/unknown table id is
+      // dropped (order still syncs, table untouched) rather than seized.
+      if (o.table_id && prisma.table && typeof prisma.table.findFirst === 'function') {
+        const tableRow = await prisma.table.findFirst({
+          where: { id: o.table_id, outlet_id: o.outlet_id, is_deleted: false },
+          select: { id: true },
+        });
+        if (!tableRow) o = { ...o, table_id: null };
+      }
+
       if (existing) {
         const incomingStatus = mapStatus(o.status);
         const existingIsTerminal = TERMINAL.has(existing.status);
@@ -2075,7 +2357,7 @@ async function syncOfflineOrders(orders, caller) {
                   data: {
                     outlet_id: existing.outlet_id,
                     order_id: existing.id,
-                    method: o.payment_method || 'cash',
+                    method: offlinePaymentMethod,
                     // Device price-at-sale is authoritative (matches the create
                     // path + the financial re-assert above). Using the stale
                     // existing.grand_total here undercharged by exactly the value
@@ -2159,12 +2441,12 @@ async function syncOfflineOrders(orders, caller) {
             if (tableChanged) {
               if (existing.table_id) {
                 await tx.table.updateMany({
-                  where: { id: existing.table_id, current_order_id: existing.id },
+                  where: { id: existing.table_id, outlet_id: o.outlet_id, current_order_id: existing.id },
                   data: { status: 'available', current_order_id: null },
                 });
               }
               const seized = await tx.table.updateMany({
-                where: { id: o.table_id, current_order_id: null, status: { not: 'occupied' } },
+                where: { id: o.table_id, outlet_id: o.outlet_id, current_order_id: null, status: { not: 'occupied' } },
                 data: { status: 'occupied', current_order_id: existing.id },
               });
               if (seized.count === 0) conflict = 'table_occupied';
@@ -2174,7 +2456,7 @@ async function syncOfflineOrders(orders, caller) {
               const freeId = existing.table_id || o.table_id;
               if (freeId) {
                 await tx.table.updateMany({
-                  where: { id: freeId, current_order_id: existing.id },
+                  where: { id: freeId, outlet_id: o.outlet_id, current_order_id: existing.id },
                   data: { status: 'available', current_order_id: null },
                 });
               }
@@ -2205,12 +2487,29 @@ async function syncOfflineOrders(orders, caller) {
         const menuIds = [...new Set((o.items || []).map((i) => i.menu_item_id).filter(Boolean))];
         if (menuIds.length) {
           const menuRows = await prisma.menuItem.findMany({
-            where: { id: { in: menuIds } },
-            select: { id: true, kitchen_station: true },
+            where: { id: { in: menuIds }, outlet_id: o.outlet_id },
+            select: { id: true, kitchen_station: true, base_price: true },
           });
           menuRows.forEach((mi) => stationByItem.set(mi.id, mi.kitchen_station || 'KITCHEN'));
+          // DB-price sanity floor: where an item resolves to this outlet's
+          // menu (no variant), a synced unit_price below half the current
+          // menu price is rejected — price-at-sale variance and discounts
+          // pass, ₹0/₹1 pocket-the-cash syncs do not.
+          const menuPriceById = new Map(menuRows.map((mi) => [mi.id, Number(mi.base_price)]));
+          for (const item of o.items || []) {
+            const dbPrice = menuPriceById.get(item.menu_item_id);
+            if (dbPrice > 0 && !item.variant_id
+                && Number(item.unit_price) < dbPrice * 0.5) {
+              throw new BadRequestError(
+                `Offline unit_price for '${item.item_name}' is far below the menu price`
+              );
+            }
+          }
         }
-      } catch (_) { /* station lookup failing must not block the sync */ }
+      } catch (err) {
+        if (err instanceof BadRequestError) throw err;
+        /* station lookup failing must not block the sync */
+      }
 
       // ── Customer resolution — never let an untrusted client id fail the order.
       // The desktop mints LOCAL Customer UUIDs that don't exist in the cloud, so
@@ -2367,7 +2666,7 @@ async function syncOfflineOrders(orders, caller) {
             data: {
               outlet_id: o.outlet_id,
               order_id: created.id,
-              method: o.payment_method || 'cash',
+              method: offlinePaymentMethod,
               amount: grandTotal,
               status: 'success',
               processed_by: userId,
@@ -2390,7 +2689,7 @@ async function syncOfflineOrders(orders, caller) {
         let conflict;
         if (!isTerminal && o.table_id) {
           const seized = await tx.table.updateMany({
-            where: { id: o.table_id, current_order_id: null, status: { not: 'occupied' } },
+            where: { id: o.table_id, outlet_id: o.outlet_id, current_order_id: null, status: { not: 'occupied' } },
             data: { status: 'occupied', current_order_id: created.id },
           });
           if (seized.count === 0) conflict = 'table_occupied';

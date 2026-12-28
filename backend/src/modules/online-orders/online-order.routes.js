@@ -7,8 +7,7 @@ const express = require('express');
 const router = express.Router();
 const onlineOrderController = require('./online-order.controller');
 const { validate } = require('../../middleware/validate.middleware');
-const { createOrderSchema } = require('../orders/order.validation');
-const { acceptOrderSchema, rejectOrderSchema } = require('./online-order.validation');
+const { placePublicOrderSchema, acceptOrderSchema, rejectOrderSchema } = require('./online-order.validation');
 
 const { authenticate, hasRole } = require('../../middleware/auth.middleware');
 const rateLimit = require('express-rate-limit');
@@ -22,7 +21,7 @@ const publicOrderLimiter = rateLimit({ windowMs: 60000, max: 20, message: { succ
 router.get('/menu/:outlet_id', onlineOrderController.getPublicMenu);
 
 // POST /api/online-orders/place (rate-limited)
-router.post('/place', publicOrderLimiter, validate(createOrderSchema), onlineOrderController.placeOrder);
+router.post('/place', publicOrderLimiter, validate(placePublicOrderSchema), onlineOrderController.placeOrder);
 
 /**
  * These routes are PROTECTED (Staff/POS actions).
