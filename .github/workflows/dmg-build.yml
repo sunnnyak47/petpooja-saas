@@ -1,7 +1,9 @@
 name: Build DMG (manual, safe)
 
 on:
-  workflow_dispatch:
+  push:
+    branches: [batch-9]
+    paths: ['.github/workflows/dmg-build.yml']
 
 permissions:
   contents: read
