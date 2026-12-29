@@ -3,6 +3,7 @@ import { useSelector } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { io } from 'socket.io-client';
 import api, { SOCKET_URL } from '../lib/api';
+import hybridAPI from '../api/offlineAPI';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useCurrency } from '../hooks/useCurrency';
 import { isNetworkError } from '../lib/offlineMutate';
@@ -569,11 +570,10 @@ export default function KitchenDisplayPage() {
   const { data: kots, isLoading } = useQuery({
     queryKey: ['kds-kots', outletId, activeStation, showCompleted, isOnline],
     queryFn: async () => {
-      if (IS_ELECTRON && !isOnline) {
+      if (!isOnline) {
         // Offline KDS reads the outlet's active KOTs straight from local SQLite
         // (db-get-kitchen-kots returns rows shaped like the cloud /kitchen/kots row).
-        try { const r = await window.electron.invoke('db-get-kitchen-kots', outletId); return Array.isArray(r) ? r : []; }
-        catch { return []; }
+        return hybridAPI.getKitchenKOTs(outletId);
       }
       const r = await api.get(`/kitchen/kots?outlet_id=${outletId}${activeStation !== 'ALL' ? `&station=${activeStation}` : ''}${showCompleted ? '&show_completed=true' : ''}`);
       const raw = r.data?.data ?? r.data ?? r;
@@ -583,7 +583,7 @@ export default function KitchenDisplayPage() {
     // Poll SQLite while offline too, so this screen picks up KOT changes another
     // device wrote via inter-device local sync (not just its own optimistic edits).
     // Web has no local SQLite, so don't background-poll when offline there.
-    refetchInterval: isOnline ? 12000 : (IS_ELECTRON ? 4000 : false),
+    refetchInterval: isOnline ? 12000 : 4000,
     staleTime: isOnline ? 5000 : Infinity,
   });
 
@@ -642,11 +642,11 @@ export default function KitchenDisplayPage() {
       // Offline (or a mid-flight network drop): write the KOT's new status to local
       // SQLite and let the whole-order sync carry it. Optimistic cache + settle-invalidate
       // are unchanged, so the board reacts identically to the online path.
-      if (IS_ELECTRON && !isOnline) return window.electron.invoke('db-update-kot-status', kotId, st);
+      if (!isOnline) return hybridAPI.updateKotStatus(kotId, st);
       try {
         return await api.put(`/kitchen/kots/${kotId}/status`, { status: st, outlet_id: outletId });
       } catch (e) {
-        if (IS_ELECTRON && isNetworkError(e)) return window.electron.invoke('db-update-kot-status', kotId, st);
+        if (isNetworkError(e)) return hybridAPI.updateKotStatus(kotId, st);
         throw e;
       }
     },
@@ -666,11 +666,11 @@ export default function KitchenDisplayPage() {
   });
   const itemReadyMut = useMutation({
     mutationFn: async ({ kotId, itemId }) => {
-      if (IS_ELECTRON && !isOnline) return window.electron.invoke('db-update-kot-item-status', kotId, itemId, 'ready');
+      if (!isOnline) return hybridAPI.updateKotItemStatus(kotId, itemId, 'ready');
       try {
         return await api.put(`/kitchen/kots/${kotId}/items/${itemId}/ready`, { outlet_id: outletId });
       } catch (e) {
-        if (IS_ELECTRON && isNetworkError(e)) return window.electron.invoke('db-update-kot-item-status', kotId, itemId, 'ready');
+        if (isNetworkError(e)) return hybridAPI.updateKotItemStatus(kotId, itemId, 'ready');
         throw e;
       }
     },
@@ -705,11 +705,11 @@ export default function KitchenDisplayPage() {
   // advance the whole ticket to 'served' so it leaves the board instantly.
   const serveItemMut = useMutation({
     mutationFn: async ({ kotId, itemId }) => {
-      if (IS_ELECTRON && !isOnline) return window.electron.invoke('db-update-kot-item-status', kotId, itemId, 'served');
+      if (!isOnline) return hybridAPI.updateKotItemStatus(kotId, itemId, 'served');
       try {
         return await api.put(`/kitchen/kots/${kotId}/items/${itemId}/serve`, { outlet_id: outletId });
       } catch (e) {
-        if (IS_ELECTRON && isNetworkError(e)) return window.electron.invoke('db-update-kot-item-status', kotId, itemId, 'served');
+        if (isNetworkError(e)) return hybridAPI.updateKotItemStatus(kotId, itemId, 'served');
         throw e;
       }
     },
@@ -741,12 +741,12 @@ export default function KitchenDisplayPage() {
     mutationFn: async ({ orderId, readyKotIds = [] }) => {
       // No single "serve whole order" IPC offline — fan out to per-KOT status writes
       // for every READY station ticket of this order (captured before optimistic flip).
-      const serveOffline = () => Promise.all(readyKotIds.map(id => window.electron.invoke('db-update-kot-status', id, 'served')));
-      if (IS_ELECTRON && !isOnline) return serveOffline();
+      const serveOffline = () => Promise.all(readyKotIds.map(id => hybridAPI.updateKotStatus(id, 'served')));
+      if (!isOnline) return serveOffline();
       try {
         return await api.put(`/kitchen/orders/${orderId}/serve`, { outlet_id: outletId });
       } catch (e) {
-        if (IS_ELECTRON && isNetworkError(e)) return serveOffline();
+        if (isNetworkError(e)) return serveOffline();
         throw e;
       }
     },

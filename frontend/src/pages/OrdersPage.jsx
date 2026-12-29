@@ -165,7 +165,7 @@ export default function OrdersPage() {
   const { data, isLoading } = useQuery({
     queryKey: ['orders', outletId, statusFilter, dateRange, page, isOnline],
     queryFn: async () => {
-      if (IS_ELECTRON && !isOnline) {
+      if (!isOnline) {
         return hybridAPI.getOrders(outletId, statusFilter ? { status: statusFilter } : {});
       }
       const params = new URLSearchParams({
@@ -194,7 +194,7 @@ export default function OrdersPage() {
   const { data: orderDetail, isLoading: isDetailLoading, isError: isDetailError } = useQuery({
     queryKey: ['orderDetail', selectedOrder?.id],
     queryFn: async () => {
-      if (IS_ELECTRON && !isOnline) {
+      if (!isOnline) {
         return hybridAPI.getOrder(selectedOrder.id);
       }
       return api.get(`/orders/${selectedOrder.id}`).then(r => r.data);
@@ -219,7 +219,7 @@ export default function OrdersPage() {
     if (orderDetail?.id === order.id) { setReceiptOrder(withComposedOutlet({ ...orderDetail })); return; }
     const t = toast.loading('Loading receipt…');
     try {
-      const full = (IS_ELECTRON && !isOnline)
+      const full = (!isOnline)
         ? await hybridAPI.getOrder(order.id)
         : await api.get(`/orders/${order.id}`).then(r => r.data);
       setReceiptOrder(withComposedOutlet({ ...(full || order) }));

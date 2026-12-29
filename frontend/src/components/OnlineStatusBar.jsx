@@ -27,25 +27,13 @@ const OnlineStatusBar = () => {
   // writes (menu/tables/etc.) queued in the api_outbox. Initial counts via IPC
   // on mount, a light 5s poll for the outbox, then live 'sync-status' updates.
   useEffect(() => {
-    if (!IS_ELECTRON) return
-
-    hybridAPI.getUnsyncedCount()
-      .then((n) => setPendingCount(Number(n) || 0))
-      .catch(() => {})
-
-    // Generic write-outbox count (offline menu/table changes awaiting replay).
-    const pollOutbox = () => {
-      if (typeof window.electron.outboxPendingCount === 'function') {
-        window.electron.outboxPendingCount()
-          .then((n) => setOutboxCount(Number(n) || 0))
-          .catch(() => {})
-      }
-    }
-    pollOutbox()
-    const outboxTimer = setInterval(pollOutbox, 5000)
-
+    // Pending-sync count on BOTH desktop (SQLite) and web (localStorage queue).
+    const poll = () => hybridAPI.getUnsyncedCount()
+      .then((n) => setPendingCount(Number(n) || 0)).catch(() => {})
+    poll()
+    const outboxTimer = setInterval(poll, 5000)
     let unsubscribe
-    if (window.electron.onSyncStatus) {
+    if (IS_ELECTRON && window.electron.onSyncStatus) {
       unsubscribe = window.electron.onSyncStatus((data) => {
         if (typeof data?.pending === 'number') setPendingCount(data.pending)
         if (typeof data?.outbox_pending === 'number') setOutboxCount(data.outbox_pending)
@@ -129,7 +117,7 @@ const OnlineStatusBar = () => {
     {/* Desktop pending badges — stacked amber pills, hidden when nothing queued.
         Top: local orders awaiting cloud sync. Bottom: generic offline writes
         (menu/table changes) queued in the api_outbox. */}
-    {IS_ELECTRON && (pendingCount > 0 || outboxCount > 0) && (
+    {(pendingCount > 0 || outboxCount > 0) && (
       <div
         className={`fixed right-3 z-[9998] flex flex-col items-end gap-2 transition-all duration-500 ease-in-out ${visible ? 'top-11' : 'top-2'}`}
       >
@@ -146,7 +134,7 @@ const OnlineStatusBar = () => {
             </span>
             <CloudUpload className="w-3.5 h-3.5 text-amber-200" />
             <span className="text-xs font-medium text-amber-100 tracking-wide">
-              {pendingCount} order{pendingCount !== 1 ? 's' : ''} pending sync
+              {pendingCount} item{pendingCount !== 1 ? 's' : ''} pending sync{isOnline ? ' — syncing…' : ''}
             </span>
           </div>
         )}

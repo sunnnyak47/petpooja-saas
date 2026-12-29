@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { store } from '../store';
 import { logout } from '../store/slices/authSlice';
+import { markApiReachable, markApiUnreachable, isTransportError } from './connectivity';
 
 // Safe Electron detection — must use typeof guard at module scope.
 // Covers: file:// (legacy), app:// (custom protocol), http://127.0.0.1 (local HTTP server mode),
@@ -24,7 +25,10 @@ export const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || RENDER_BACKEND;
 
 const api = axios.create({
   baseURL: BASE_URL,
-  timeout: isElectron ? 90000 : 20000,
+  // 20s cap: a blackholed API must fail fast enough for the POS offline
+  // fallback to feel instant, not spin. Cold-start wake-up is handled by
+  // warmupBackend + the one cold-retry below (skippable per-request).
+  timeout: 20000,
   headers: { 'Content-Type': 'application/json' },
 });
 
@@ -88,7 +92,7 @@ function handleLogout() {
 }
 
 api.interceptors.response.use(
-  (response) => response.data,
+  (response) => { markApiReachable(); return response.data; },
   async (error) => {
     const originalRequest = error.config || {};
 
@@ -99,7 +103,21 @@ api.interceptors.response.use(
     // timeout — turning "first request errors out" into "first request is slow".
     // Skip for the warmup ping itself to avoid recursion.
     const reqUrl = typeof originalRequest.url === 'string' ? originalRequest.url : '';
-    if (!originalRequest._coldRetry && !reqUrl.includes('/health') && isColdStartError(error)) {
+    // Any real HTTP response proves reachability; a transport failure flips
+    // the POS into offline mode immediately (see lib/connectivity.js).
+    if (error.response && ![502, 503, 504].includes(error.response.status)) markApiReachable();
+    else if (isTransportError(error)) markApiUnreachable();
+    // Never cold-retry when the device itself is offline, or when the caller
+    // has an offline fallback ready (skipColdRetry: POS writes) — retrying
+    // there only adds ~120s of spinner before the same fallback fires.
+    const deviceOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    // Mutations never cold-retry by default: re-sending a POST after a
+    // timeout can duplicate the write, and POS writes have an offline
+    // fallback. Login opts in via allowColdRetry.
+    const isMutation = originalRequest.method && originalRequest.method.toLowerCase() !== 'get';
+    if (!originalRequest._coldRetry && !originalRequest.skipColdRetry && !deviceOffline
+        && (!isMutation || originalRequest.allowColdRetry)
+        && !reqUrl.includes('/health') && isColdStartError(error)) {
       originalRequest._coldRetry = true;
       await warmupBackend();
       originalRequest.timeout = 60000;
@@ -150,7 +168,14 @@ api.interceptors.response.use(
         return api(originalRequest);
       } catch (refreshError) {
         refreshSubscribers = [];
-        handleLogout();
+        // Offline != logged out. A transport failure during refresh must keep
+        // the cached session so the POS keeps working offline; only a real
+        // 401/403 from the server ends the session.
+        if (refreshError.response?.status === 401 || refreshError.response?.status === 403) {
+          handleLogout();
+        } else {
+          markApiUnreachable();
+        }
         return Promise.reject(refreshError);
       } finally {
         isRefreshing = false;
@@ -166,6 +191,10 @@ api.interceptors.response.use(
     err.status = error.response?.status;
     err.data = error.response?.data;
     err.response = error.response;
+    // Preserve transport identity: offline fallbacks key off this. Stripping
+    // err.code here is why timeouts were never recognised as network errors.
+    err.code = error.code;
+    err.isTransportError = isTransportError(error);
     return Promise.reject(err);
   }
 );

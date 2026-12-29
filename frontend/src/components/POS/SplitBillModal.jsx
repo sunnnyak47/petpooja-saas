@@ -63,8 +63,7 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
   useEffect(() => {
     if (!isOpen || !orderId) { setOrderItems([]); return undefined; }
     let cancelled = false;
-    api.get(`/orders/${orderId}`).then((res) => {
-      const order = res.data?.data ?? res.data;
+    hybridAPI.getOrder(orderId).then((order) => {
       const items = (order?.order_items || []).filter((i) => !i.is_deleted);
       if (!cancelled) {
         setOrderItems(items);
@@ -116,7 +115,7 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
     [customSplits]
   );
   const customRemaining = Math.round((total - customTotal) * 100) / 100;
-  const customValid = Math.abs(customRemaining) < 0.01;
+  const customValid = Math.round(customRemaining * 100) === 0;
 
   // ── Helpers for equal mode ──
   const handleCountInput = (val) => {
@@ -185,12 +184,33 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
             .filter((i) => (itemGuest[i.id] || 0) === g)
             .map((i) => ({ order_item_id: i.id, quantity: i.quantity })),
         }));
-        await api.post(`/orders/${id}/split`, {
-          mode: 'items',
-          groups,
-          tenders: itemMethods.map((method) => ({ method })),
-          idempotency_key: idempotencyKey.current,
-        });
+        if (!isOnline) {
+          // Offline item-split: record paise-exact guest portions as split
+          // tenders on the one order (no server to mint guest orders).
+          const { splitPaise: _sp, toPaise, fromPaise } = await import('../../lib/offlineStore');
+          const firstP = toPaise(itemPortions[0]);
+          const splits = [
+            { method: itemMethods[0], amount: fromPaise(firstP) },
+            { method: itemMethods[1], amount: fromPaise(toPaise(total) - firstP) },
+          ].filter((x) => x.amount > 0);
+          await hybridAPI.processPayment(id, { method: 'split', amount: total, splits });
+        } else {
+          try {
+            await api.post(`/orders/${id}/split`, {
+              mode: 'items',
+              groups,
+              tenders: itemMethods.map((method) => ({ method })),
+              idempotency_key: idempotencyKey.current,
+            });
+          } catch (err) {
+            if (!isNetworkError(err)) throw err;
+            const splits = [
+              { method: itemMethods[0], amount: itemPortions[0] },
+              { method: itemMethods[1], amount: Math.round((total - itemPortions[0]) * 100) / 100 },
+            ].filter((x) => x.amount > 0);
+            await hybridAPI.processPayment(id, { method: 'split', amount: total, splits });
+          }
+        }
         queryClient.invalidateQueries({ queryKey: ['running-orders'] });
         queryClient.invalidateQueries({ queryKey: ['kds-kots'] });
         queryClient.invalidateQueries({ queryKey: ['tables'] });
@@ -204,7 +224,7 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
         splits: splits.map(s => ({ method: s.method, amount: s.amount })),
         idempotency_key: idempotencyKey.current,
       };
-      if (IS_ELECTRON && !isOnline) {
+      if (!isOnline) {
         // Offline: record the split payment locally (marks paid + stores splits, synced=0).
         await hybridAPI.processPayment(id, paymentBody);
       } else {
@@ -213,7 +233,7 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
         } catch (err) {
           // Backend briefly unreachable → record the split payment in local SQLite.
           // Real HTTP errors re-throw; browser (non-Electron) is untouched.
-          if (IS_ELECTRON && isNetworkError(err)) {
+          if (isNetworkError(err)) {
             await hybridAPI.processPayment(id, paymentBody);
           } else { throw err; }
         }

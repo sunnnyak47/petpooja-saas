@@ -4,7 +4,7 @@
  * Supports three output paths:
  *   1. Browser print dialog  — window.open() + window.print() (universal fallback)
  *   2. ESC/POS thermal USB  — Web USB API (Chrome/Edge on supported hardware)
- *   3. Electron IPC         — window.electron.print() when running in desktop shell
+ *   3. Electron IPC         — window.electron.printReceiptHTML() in the desktop shell
  *
  * All HTML generators use inline styles only (no external CSS dependencies).
  * Paper widths: 58mm (narrow thermal) and 80mm (wide thermal / desk printers).
@@ -562,10 +562,13 @@ async function printESCPOS(data) {
 function printBill(order, outlet, options = {}) {
   const html = generateBillHTML(order, outlet, options);
 
-  // Electron: delegate to IPC if available
-  if (typeof window !== 'undefined' && window.electron?.print) {
-    window.electron.print(html);
-    return Promise.resolve();
+  // Electron: the preload bridge exposes printBill/printReceiptHTML — there
+  // is no window.electron.print (checking for it silently fell through to a
+  // browser iframe inside the desktop shell). Await the IPC and surface
+  // failure instead of resolving as if printed.
+  if (typeof window !== 'undefined' && window.electron?.printReceiptHTML) {
+    return window.electron.printReceiptHTML(html, `Bill ${order?.invoice_number || ''}`)
+      .then((r) => { if (r && r.success === false) throw new Error(r.error || 'Desktop print failed'); });
   }
 
   // Web USB ESC/POS: attempt thermal print, fall back to browser print.
@@ -592,9 +595,9 @@ function printBill(order, outlet, options = {}) {
 function printKOT(order, kotItems, kitchenStation, outlet) {
   const html = generateKOTHTML(order, kotItems, kitchenStation, outlet);
 
-  if (typeof window !== 'undefined' && window.electron?.print) {
-    window.electron.print(html);
-    return Promise.resolve();
+  if (typeof window !== 'undefined' && window.electron?.printReceiptHTML) {
+    return window.electron.printReceiptHTML(html, 'KOT')
+      .then((r) => { if (r && r.success === false) throw new Error(r.error || 'Desktop print failed'); });
   }
 
   return _browserPrint(html);

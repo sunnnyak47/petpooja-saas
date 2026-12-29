@@ -160,7 +160,18 @@ contextBridge.exposeInMainWorld('electron', {
    * @param {string} channel
    * @param {...any} args
    */
-  invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),
+  invoke: (channel, ...args) => {
+    // Whitelist: the generic bridge must not become a way to reach every
+    // main-process handler (updates, config writes beyond the typed API…).
+    const allowed = typeof channel === 'string' && (
+      channel.startsWith('db-')
+      || ['sync-now', 'sync-status', 'set-config', 'get-config',
+        'print-receipt-html', 'request-microphone-access',
+        'get-online-status'].includes(channel)
+    )
+    if (!allowed) return Promise.reject(new Error(`IPC channel not allowed: ${channel}`))
+    return ipcRenderer.invoke(channel, ...args)
+  },
 
   // ─── Local Database: Menu ─────────────────────────────────────
   /** Get full menu (categories + items) from local SQLite */
@@ -284,8 +295,8 @@ contextBridge.exposeInMainWorld('electron', {
     ipcRenderer.invoke('db-create-customer', data),
 
   /** Save customers from cloud sync (lookup cache) */
-  dbSaveCustomersSync: (customers) =>
-    ipcRenderer.invoke('db-save-customers-sync', customers),
+  dbSaveCustomersSync: (customers, outletId) =>
+    ipcRenderer.invoke('db-save-customers-sync', customers, outletId),
 
   // ─── Local Database: KOT ─────────────────────────────────────
   /** Create a KOT with items and mark order items as sent */

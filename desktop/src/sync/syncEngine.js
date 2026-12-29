@@ -1,11 +1,40 @@
 const {
   OrderDB, KotDB, TableDB,
-  MenuDB, SyncDB, OutboxDB, SettingsDB, OutletDB, CustomerDB, ReservationDB
+  MenuDB, SyncDB, OutboxDB, SettingsDB, OutletDB, CustomerDB, ReservationDB,
+  toPaise, fromPaise,
 } = require('../database/localDB')
-const { app, BrowserWindow } = require('electron')
+const { BrowserWindow } = require('electron')
 
-// We will use the production backend URL for Sync, ideally configurable via setting or env
-const API_URL = 'https://petpooja-saas.onrender.com/api'
+const DEFAULT_API_URL = 'https://petpooja-saas.onrender.com/api'
+
+/**
+ * Backend base URL for sync. The shell config (electron-store apiUrl, mirrored
+ * into SettingsDB by main's set-config) wins over the production default —
+ * previously sync ALWAYS hit production even when the renderer was pointed
+ * at another backend, uploading one tenant's orders to the wrong cloud.
+ */
+function getApiUrl() {
+  let raw = null
+  try { raw = SettingsDB.get('api_url') || SettingsDB.get('apiUrl') } catch (_) { /* db not ready */ }
+  if (!raw || typeof raw !== 'string') return DEFAULT_API_URL
+  const trimmed = raw.replace(/\/+$/, '')
+  if (!/^https?:\/\//i.test(trimmed)) return DEFAULT_API_URL
+  return trimmed.endsWith('/api') ? trimmed : `${trimmed}/api`
+}
+
+const isUuid = (v) => typeof v === 'string'
+  && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v)
+const trunc = (v, max) => (v == null ? undefined : String(v).slice(0, max) || undefined)
+const money = (v) => fromPaise(toPaise(v))
+
+/**
+ * Backend per-order 'failed' errors that will never succeed on retry
+ * (validateOfflineOrderMoney / scope / locked-EOD / invoice clash).
+ * Anything else (DB outage surfacing as err.message, etc.) is transient —
+ * incrementing the dead-letter counter for it parks healthy orders during
+ * a backend incident.
+ */
+const PERMANENT_SYNC_ERROR = /outlet not found|outlet not in scope|different outlet|discount_amount exceeds|exceeds tax_amount|invalid item|item total_price|items do not sum|subtotal but no items|does not reconcile|paid order total cannot|payment_method|cannot be recorded|loyalty_points|is in the future|offline sync window|invoice_number already used|locked EOD|invalid (subtotal|tax_amount|discount_amount|total_amount|service_charge|created_at|paid_at|billed_at)/i
 
 // Exponential backoff schedule for failed sync cycles (ms): 30s → 60s → 120s, capped at 300s
 const RETRY_BASE_MS = 30 * 1000
@@ -19,6 +48,8 @@ class SyncEngine {
     this.lastSync = null
     this.consecutiveFailures = 0
     this.retryTimer = null
+    this.cycleRunning = false
+    this.cycleQueued = false
   }
 
   setOnlineStatus(online) {
@@ -68,22 +99,27 @@ class SyncEngine {
     // and report success so this no-op never trips the retry backoff.
     if (!this.hasAuth()) return true
 
+    // Each step gets its OWN try/catch so one failure cannot block the rest,
+    // but failures are COUNTED and reported: previously a 500 on menu/tables
+    // still advanced last_sync and notified 'Data synced successfully', so
+    // the operator trusted a stale offline cache.
+    const failures = []
+    const stepFailed = (name, err) => {
+      failures.push(name)
+      console.error(`${name} sync step failed:`, err?.message || err)
+    }
     try {
       this.notifySyncStatus('downloading', 'Updating menu from cloud...')
-
-      // Each step gets its OWN try/catch: one cosmetic failure (a mis-shaped
-      // row, a 500 on one endpoint) must not fail the whole cycle or block
-      // last_sync from advancing.
 
       // Download menu — categories and items live on separate endpoints
       try {
         const [catRes, itemsRes] = await Promise.all([
           fetch(
-            `${API_URL}/menu/categories?outlet_id=${outletId}`,
+            `${getApiUrl()}/menu/categories?outlet_id=${outletId}`,
             { headers: this.getHeaders() }
           ),
           fetch(
-            `${API_URL}/menu/items?outlet_id=${outletId}&limit=5000`,
+            `${getApiUrl()}/menu/items?outlet_id=${outletId}&limit=5000`,
             { headers: this.getHeaders() }
           ),
         ])
@@ -93,73 +129,83 @@ class SyncEngine {
         if (catRes.ok) {
           const body = await catRes.json()
           categories = body.data?.categories || body.data?.data || body.data || []
-        }
+        } else stepFailed('Menu categories', new Error(`HTTP ${catRes.status}`))
         if (itemsRes.ok) {
           const body = await itemsRes.json()
           items = body.data?.items || body.data?.data || body.data || []
-        }
+        } else stepFailed('Menu items', new Error(`HTTP ${itemsRes.status}`))
         if (!Array.isArray(categories)) categories = []
         if (!Array.isArray(items)) items = []
-        if (categories.length || items.length) {
-          MenuDB.saveMenuFromSync(categories, items)
-        }
-      } catch (e) { console.error('Menu sync step failed:', e) }
+        // Only save the halves that actually downloaded: saving an empty
+        // array for a failed half must not prune the cached half.
+        MenuDB.saveMenuFromSync(
+          catRes.ok ? categories : [],
+          itemsRes.ok ? items : [],
+        )
+      } catch (e) { stepFailed('Menu', e) }
 
       // Download tables
       try {
         const tablesRes = await fetch(
-          `${API_URL}/orders/tables?outlet_id=${outletId}`,
+          `${getApiUrl()}/orders/tables?outlet_id=${outletId}`,
           { headers: this.getHeaders() }
         )
         if (tablesRes.ok) {
           const body = await tablesRes.json()
           const tables = body.data?.tables || body.data?.data || body.data || []
           if (Array.isArray(tables)) TableDB.saveFromSync(tables)
-        }
-      } catch (e) { console.error('Tables sync step failed:', e) }
+        } else stepFailed('Tables', new Error(`HTTP ${tablesRes.status}`))
+      } catch (e) { stepFailed('Tables', e) }
 
       // Download outlet info (for offline bill header + region/tax config).
       // OutletDB.save handles head_office fallbacks internally.
       try {
         const outletRes = await fetch(
-          `${API_URL}/auth/me`,
+          `${getApiUrl()}/auth/me`,
           { headers: this.getHeaders() }
         )
         if (outletRes.ok) {
           const me = await outletRes.json()
           const user = me.data?.user || {}
-          const outlet = me.data?.outlet
-            || me.data?.outlets?.[0]
-            || user.outlet
-            || user.outlets?.[0]
-          if (outlet) OutletDB.save(outlet)
-        }
-      } catch (_) {}
+          const candidates = [
+            me.data?.outlet, user.outlet,
+            ...(me.data?.outlets || []), ...(user.outlets || []),
+          ].filter(Boolean)
+          // Cache ONLY the outlet being synced. Taking outlets[0] for a
+          // multi-outlet user stored another outlet's tax/region config and
+          // offline bills were computed for the wrong outlet.
+          const outlet = candidates.find((o) => o.id === outletId)
+            || (candidates.length === 1 ? candidates[0] : null)
+          if (outlet && outlet.id === outletId) OutletDB.save(outlet)
+          else if (outletId) stepFailed('Outlet', new Error('auth/me returned no matching outlet'))
+        } else stepFailed('Outlet', new Error(`HTTP ${outletRes.status}`))
+      } catch (e) { stepFailed('Outlet', e) }
 
       // Download customers cache (for offline lookup/attach at the POS)
       try {
         const custRes = await fetch(
-          `${API_URL}/customers?outlet_id=${outletId}&limit=500`,
+          `${getApiUrl()}/customers?outlet_id=${outletId}&limit=500`,
           { headers: this.getHeaders() }
         )
         if (custRes.ok) {
           const body = await custRes.json()
           const customers = body.data?.data || body.data || []
-          if (Array.isArray(customers)) CustomerDB.saveFromSync(customers)
-        }
-      } catch (_) {}
+          // Cloud customer rows have no outlet_id; pass the synced outlet.
+          if (Array.isArray(customers)) CustomerDB.saveFromSync(customers, outletId)
+        } else stepFailed('Customers', new Error(`HTTP ${custRes.status}`))
+      } catch (e) { stepFailed('Customers', e) }
 
       // Download staff (for offline PIN verify)
       try {
         const staffRes = await fetch(
-          `${API_URL}/staff?outlet_id=${outletId}&limit=100`,
+          `${getApiUrl()}/staff?outlet_id=${outletId}&limit=100`,
           { headers: this.getHeaders() }
         )
         if (staffRes.ok) {
           const staff = await staffRes.json()
           this.saveStaffLocally(staff.data?.data || staff.data || [])
-        }
-      } catch (e) { console.error('Staff sync step failed:', e) }
+        } else stepFailed('Staff', new Error(`HTTP ${staffRes.status}`))
+      } catch (e) { stepFailed('Staff', e) }
 
       // Download recent orders (open tickets + recent history) so a terminal that
       // goes offline can view history and bill / settle / cancel CLOUD-created
@@ -167,32 +213,39 @@ class SyncEngine {
       // a local unsynced write. Fixes "amount 0 offline" + "history differs".
       try {
         const ordersRes = await fetch(
-          `${API_URL}/orders?outlet_id=${outletId}&limit=200`,
+          `${getApiUrl()}/orders?outlet_id=${outletId}&limit=200`,
           { headers: this.getHeaders() }
         )
         if (ordersRes.ok) {
           const body = await ordersRes.json()
           const orders = body.data?.data || body.data?.orders || body.data || []
           if (Array.isArray(orders)) OrderDB.saveFromSync(orders)
-        }
-      } catch (e) { console.error('Orders sync step failed:', e) }
+        } else stepFailed('Orders', new Error(`HTTP ${ordersRes.status}`))
+      } catch (e) { stepFailed('Orders', e) }
 
       // Download reservations so the Reservations screen shows cached data offline
       // (new/edited ones queue via the api_outbox and replay on reconnect).
       try {
         const resvRes = await fetch(
-          `${API_URL}/reservations?outlet_id=${outletId}`,
+          `${getApiUrl()}/reservations?outlet_id=${outletId}`,
           { headers: this.getHeaders() }
         )
         if (resvRes.ok) {
           const body = await resvRes.json()
           const list = body.data?.data || body.data?.reservations || body.data || []
           if (Array.isArray(list)) ReservationDB.saveFromSync(list)
-        }
-      } catch (e) { console.error('Reservations sync step failed:', e) }
+        } else stepFailed('Reservations', new Error(`HTTP ${resvRes.status}`))
+      } catch (e) { stepFailed('Reservations', e) }
 
+      if (failures.length) {
+        this.notifySyncStatus(
+          'error',
+          `Sync incomplete — failed: ${failures.join(', ')} (offline cache may be stale)`,
+          { failed_steps: failures },
+        )
+        return false
+      }
       SettingsDB.set('last_sync', new Date().toISOString())
-
       this.notifySyncStatus('success', 'Data synced successfully')
       return true
 
@@ -226,52 +279,74 @@ class SyncEngine {
    * Skips entirely when offline or unauthenticated (hasAuth()).
    */
   async drainOutbox() {
-    if (!this.isOnline) return
+    if (!this.isOnline) return { ok: true, drained: 0 }
     // No token → not logged in → do not replay. Skip entirely: no fetch, no
     // attempts increment — exactly like the order/customer upload paths.
-    if (!this.hasAuth()) return
+    if (!this.hasAuth()) return { ok: true, drained: 0 }
 
-    let rows = []
-    try {
-      rows = OutboxDB.pending()
-    } catch (err) {
-      console.error('Outbox drain: failed to read pending rows:', err)
-      return
-    }
-    if (rows.length === 0) return
-
-    this.notifySyncStatus('uploading', `Replaying ${rows.length} offline writes...`)
-
-    for (const row of rows) {
+    let drained = 0
+    // Loop batches so a >50 backlog drains in one cycle, with a hard cap so
+    // a pathological queue cannot spin the main process forever.
+    for (let batch = 0; batch < 20; batch++) {
+      let rows = []
       try {
-        const res = await fetch(`${API_URL}${row.url}`, {
-          method: row.method || 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...this.getHeaders(),
-          },
-          // Stored as an already-serialized JSON string (or null for no body).
-          body: row.body != null ? row.body : undefined,
-        })
-
-        if (res.ok) {
-          OutboxDB.markDone(row.id)
-        } else if (res.status === 400 || res.status === 422) {
-          // Backend will never accept this write → dead-letter (attempts++).
-          OutboxDB.markFailed(row.id, `validation_rejected_http_${res.status}`, { permanent: true })
-        } else if (res.status === 401) {
-          // Token stale — transient. Stop now; resume from this row next cycle.
-          OutboxDB.markFailed(row.id, 'auth_stale_http_401')
-          break
-        } else {
-          // 404 / 5xx / other transport error — transient, attempts untouched.
-          OutboxDB.markFailed(row.id, `replay_failed_http_${res.status}`)
-        }
+        rows = OutboxDB.pending()
       } catch (err) {
-        // Network throw — transient. Leave attempts untouched; next cycle retries.
-        OutboxDB.markFailed(row.id, `network_error: ${err.message || 'unknown'}`)
+        console.error('Outbox drain: failed to read pending rows:', err)
+        return { ok: false, drained }
+      }
+      if (rows.length === 0) return { ok: true, drained }
+      if (batch === 0) {
+        this.notifySyncStatus('uploading', `Replaying ${rows.length} offline writes...`)
+      }
+
+      for (const row of rows) {
+        // Stored urls are axios paths ('/menu/categories'). Anything else
+        // (absolute/protocol-relative) is corrupt or hostile — dead-letter
+        // it instead of fetching an arbitrary destination with the JWT.
+        if (!row.url || !/^\/(?![\/])/.test(row.url)) {
+          OutboxDB.markFailed(row.id, 'invalid_outbox_url', { permanent: true })
+          continue
+        }
+        try {
+          const res = await fetch(`${getApiUrl()}${row.url}`, {
+            method: row.method || 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              // Lets a backend that honours idempotency keys dedupe the
+              // crash-window replay (server applied, client died before
+              // markDone). Harmless where unsupported.
+              'Idempotency-Key': row.uuid || String(row.id),
+              ...this.getHeaders(),
+            },
+            body: row.body != null ? row.body : undefined,
+          })
+
+          if (res.ok) {
+            OutboxDB.markDone(row.id)
+            drained += 1
+          } else if ([400, 403, 409, 422].includes(res.status)) {
+            // Backend will never accept this write as-is → dead-letter path.
+            // (403/409 used to be "transient" and retried forever.)
+            OutboxDB.markFailed(row.id, `validation_rejected_http_${res.status}`, { permanent: true })
+          } else if (res.status === 401) {
+            // Token stale — transient. Stop now; resume from this row.
+            OutboxDB.markFailed(row.id, 'auth_stale_http_401')
+            return { ok: false, drained }
+          } else {
+            // 404 / 5xx / other transport: STOP the drain. Continuing would
+            // replay later writes before this one (create-then-update
+            // arriving update-first) — FIFO means FIFO.
+            OutboxDB.markFailed(row.id, `replay_failed_http_${res.status}`)
+            return { ok: false, drained }
+          }
+        } catch (err) {
+          OutboxDB.markFailed(row.id, `network_error: ${err.message || 'unknown'}`)
+          return { ok: false, drained }
+        }
       }
     }
+    return { ok: true, drained }
   }
 
   // ─────────────────────────────
@@ -287,73 +362,116 @@ class SyncEngine {
    */
   toSyncPayload(order) {
     const full = OrderDB.getById(order.id)
-    const items = (full?.items || []).map(it => ({
-      // Local order_items.id (uuid) — the per-item idempotency key. The backend
-      // creates each OrderItem WITH this id (new-order path) and, on an 'exists'
-      // replay, inserts only items whose id it hasn't seen. That makes item sync
-      // idempotent across retries: a lost 2xx no longer duplicates items.
-      id: it.id,
-      menu_item_id: it.menu_item_id || undefined,
-      item_name: it.menu_item_name,
-      variant_id: it.variant_id || undefined,
-      variant_name: it.variant_name || undefined,
-      quantity: it.quantity,
-      unit_price: it.unit_price,
-      addon_total: it.addon_total || 0,
-      total_price: it.line_total,
-      notes: it.notes || undefined,
-    }))
+    const items = (full?.items || []).map(it => {
+      const qty = Math.max(1, Math.trunc(Number(it.quantity) || 1))
+      const unitP = toPaise(it.unit_price)
+      const lineP = toPaise(it.line_total)
+      return {
+        // Local order_items.id (uuid) — the per-item idempotency key.
+        id: isUuid(it.id) ? it.id : undefined,
+        menu_item_id: it.menu_item_id || undefined,
+        item_name: trunc(it.menu_item_name, 200) || 'Item',
+        variant_id: isUuid(it.variant_id) ? it.variant_id : undefined,
+        variant_name: trunc(it.variant_name, 100),
+        quantity: qty,
+        unit_price: fromPaise(unitP),
+        // Backend validator expects total_price = qty x unit_price +
+        // addon_total, i.e. addon_total is the LINE addon total — but the
+        // local column is per-unit. Sending the per-unit value rejected
+        // every multi-quantity addon line. Derive the line value from the
+        // stored line total so the arithmetic reconciles to the paise.
+        addon_total: fromPaise(Math.max(0, lineP - unitP * qty)),
+        total_price: fromPaise(lineP),
+        notes: trunc(it.notes, 200),
+      }
+    })
 
-    // Only send customer_id once that local customer row is itself synced (its
-    // id is then the cloud id). Otherwise send name/phone and let the backend
-    // find-or-create by phone — avoids an order FK failure on an unsynced id.
+    // Only send customer_id once that local customer row is itself synced.
     let customerId
-    if (order.customer_id) {
+    if (order.customer_id && isUuid(order.customer_id)) {
       try {
         const cust = CustomerDB.getById(order.customer_id)
         if (cust && cust.synced === 1) customerId = order.customer_id
       } catch (_) { /* fall back to name/phone */ }
     }
 
+    let splits
+    if (order.payment_splits) {
+      try {
+        const parsed = JSON.parse(order.payment_splits)
+        if (Array.isArray(parsed) && parsed.length) {
+          splits = parsed.map((leg) => ({
+            method: String(leg.method || 'cash'),
+            amount: money(leg.amount),
+          }))
+        }
+      } catch (_) { splits = undefined }
+    }
+
+    // Gratuity: the backend offline contract has no tip field and its money
+    // validator expects total = subtotal - discount + tax + service_charge
+    // + round_off. The local total includes the tip, so fold the tip into
+    // service_charge for the wire (money collected reconciles; tip_amount
+    // is also sent for when the backend learns the field) and tag the note.
+    const gratuityP = Math.max(0, toPaise(order.gratuity))
+    const serviceP = Math.max(0, toPaise(order.service_charge)) + gratuityP
+    let paymentNote = order.payment_note || ''
+    if (gratuityP > 0 && !paymentNote.includes('tip:')) {
+      paymentNote = `${paymentNote} tip:${fromPaise(gratuityP).toFixed(2)}`.trim()
+    }
+
+    const STATUSES = ['created', 'active', 'held', 'confirmed', 'ready', 'billed', 'paid', 'cancelled', 'completed', 'merged']
+    const TYPES = ['dine_in', 'takeaway', 'delivery', 'online', 'qr_order', 'kiosk']
     return {
       id: order.id, // client UUID — backend idempotency key
       outlet_id: order.outlet_id,
-      order_number: order.order_number, // offline device number
-      order_type: order.order_type || 'dine_in',
-      table_id: order.table_id || undefined,
-      table_number: order.table_number || undefined,
+      order_number: trunc(order.order_number, 60),
+      order_type: TYPES.includes(order.order_type) ? order.order_type : 'dine_in',
+      // Joi requires uuid table_id: a non-uuid local id would 400 the batch.
+      table_id: isUuid(order.table_id) ? order.table_id : undefined,
+      table_number: order.table_number ?? undefined,
       source: 'pos',
-      status: order.status,
+      status: STATUSES.includes(order.status) ? order.status : 'confirmed',
       customer_id: customerId,
-      customer_name: order.customer_name || undefined,
-      customer_phone: order.customer_phone || undefined,
-      covers: order.covers || undefined,
-      notes: order.notes || undefined,
-      subtotal: order.subtotal,
-      tax_amount: order.tax_amount,
-      cgst_amount: order.cgst_amount,
-      sgst_amount: order.sgst_amount,
-      discount_amount: order.discount_amount,
-      discount_type: order.discount_type || undefined,
-      discount_value: order.discount_value != null ? order.discount_value : undefined,
-      round_off: order.round_off != null ? order.round_off : undefined,
-      service_charge: order.service_charge || undefined,
-      total_amount: order.total_amount,
-      payment_method: order.payment_method || undefined,
-      payment_note: order.payment_note || undefined,
-      invoice_number: order.invoice_number || undefined,
+      customer_name: trunc(order.customer_name, 150),
+      customer_phone: trunc(order.customer_phone, 30),
+      covers: order.covers != null ? Math.max(0, Math.trunc(Number(order.covers) || 0)) : undefined,
+      notes: trunc(order.notes, 500),
+      subtotal: money(order.subtotal),
+      tax_amount: money(order.tax_amount),
+      cgst_amount: money(order.cgst_amount),
+      sgst_amount: money(order.sgst_amount),
+      discount_amount: money(order.discount_amount),
+      // Legacy comp rows stored discount_type='comp', which Joi rejects
+      // (percentage|flat only) — normalise so they can finally sync.
+      discount_type: order.discount_type === 'comp'
+        ? 'percentage'
+        : (['percentage', 'flat'].includes(order.discount_type)
+          ? order.discount_type : undefined),
+      discount_value: order.discount_type === 'comp'
+        ? 100
+        : (order.discount_value != null ? Number(order.discount_value) : undefined),
+      discount_reason: trunc(order.discount_reason, 200),
+      round_off: order.round_off != null ? money(order.round_off) : undefined,
+      service_charge: fromPaise(serviceP) || undefined,
+      total_amount: money(order.total_amount),
+      payment_method: trunc(order.payment_method, 30),
+      payment_note: trunc(paymentNote, 500),
+      payment_splits: splits,
+      tip_amount: gratuityP > 0 ? fromPaise(gratuityP) : undefined,
+      invoice_number: trunc(order.invoice_number, 50),
+      cancel_reason: trunc(order.cancellation_reason, 500),
+      cancelled_at: order.cancelled_at || undefined,
       created_at: order.created_at,
       billed_at: order.billed_at || undefined,
       paid_at: order.paid_at || undefined,
       items,
-      // Emit the order's KOTs so offline KDS ready/served status changes reach
-      // the backend's kot-reconcile loop. Without this, a KOT marked ready or
-      // served while offline never propagates on sync.
       kots: KotDB.getForOrder(order.id).map(k => ({
-        kot_number: k.kot_number,
-        station: k.station,
-        status: k.status,
-        items_count: k.items_count,
+        kot_number: trunc(k.kot_number, 20),
+        station: trunc(k.station, 30),
+        status: trunc(k.status, 20),
+        items_count: k.items_count != null
+          ? Math.max(0, Math.trunc(Number(k.items_count) || 0)) : undefined,
       })),
     }
   }
@@ -382,9 +500,6 @@ class SyncEngine {
    */
   async uploadPendingOrders() {
     if (!this.isOnline || this.isSyncing) return { ok: true, synced: 0, failed: 0 }
-
-    // No token → not logged in → do not sync. Skip the whole cycle: no fetch,
-    // no markSyncError, no attempts increment.
     if (!this.hasAuth()) return { ok: true, synced: 0, failed: 0 }
 
     this.isSyncing = true
@@ -392,87 +507,89 @@ class SyncEngine {
     let ok = true
     let synced = 0
     let failed = 0
+    let transient = 0
     let authError = false
-    let unsyncedOrders = []
 
     try {
-      unsyncedOrders = OrderDB.getUnsyncedOrders()
-
-      if (unsyncedOrders.length === 0) {
-        this.notifySyncStatus('idle', 'All orders synced')
-        return { ok: true, synced: 0, failed: 0 }
-      }
-
-      this.notifySyncStatus('uploading', `Syncing ${unsyncedOrders.length} orders...`)
-
-      const byId = new Map(unsyncedOrders.map(o => [o.id, o]))
-
-      const res = await fetch(`${API_URL}/orders/sync`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...this.getHeaders()
-        },
-        body: JSON.stringify({
-          orders: unsyncedOrders.map(o => this.toSyncPayload(o))
-        })
-      })
-
-      if (res.ok) {
-        // 200 — authoritative per-order results.
-        const body = await res.json()
-        const results = body.data?.results || []
-        const r = this.applyOrderResults(results, byId, conflicts)
-        synced += r.synced
-        failed += r.failed
-      } else if (res.status === 400 || res.status === 422) {
-        // Permanent validation rejection of the WHOLE batch. One poison order
-        // must not dead-letter the rest — re-send each alone; the one that
-        // still 400/422s is the offender, the rest sync normally.
-        const r = await this.retryOrdersIndividually(unsyncedOrders, conflicts)
-        synced += r.synced
-        failed += r.failed
-        if (r.failed > 0 || r.transient > 0) ok = false
-      } else if (res.status === 401) {
-        // Token problem — transient. Do NOT increment attempts or dead-letter.
-        // The renderer's auth refresh pushes a fresh token; backoff retries.
-        ok = false
-        authError = true
-      } else {
-        // 404 / 5xx / other transport error — transient. Record the error on
-        // each order WITHOUT incrementing attempts; backoff retries the batch.
-        // NEVER feed a batch-level response into resolveConflict().
-        ok = false
-        for (const order of unsyncedOrders) {
-          OrderDB.markSyncError(order.id, `batch_sync_failed_http_${res.status}`)
+      // Drain in batches of 50 until the queue is empty (capped): a long
+      // outage backlog used to clear only 50 orders per 5-minute cycle.
+      for (let batch = 0; batch < 20; batch++) {
+        const unsyncedOrders = OrderDB.getUnsyncedOrders()
+        if (unsyncedOrders.length === 0) {
+          if (batch === 0) this.notifySyncStatus('idle', 'All orders synced')
+          break
         }
-      }
-    } catch (err) {
-      // Network throw — transient transport. Record on each order WITHOUT
-      // incrementing attempts so backoff retries the whole batch.
-      ok = false
-      console.error('Upload sync failed:', err)
-      for (const order of unsyncedOrders) {
-        try { OrderDB.markSyncError(order.id, `network_error: ${err.message || 'unknown'}`) } catch (_) {}
+        this.notifySyncStatus('uploading', `Syncing ${unsyncedOrders.length} orders...`)
+        const byId = new Map(unsyncedOrders.map(o => [o.id, o]))
+
+        let res
+        try {
+          res = await fetch(`${getApiUrl()}/orders/sync`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...this.getHeaders()
+            },
+            body: JSON.stringify({
+              orders: unsyncedOrders.map(o => this.toSyncPayload(o))
+            })
+          })
+        } catch (err) {
+          ok = false
+          transient += unsyncedOrders.length
+          console.error('Upload sync failed:', err)
+          for (const order of unsyncedOrders) {
+            try { OrderDB.markSyncError(order.id, `network_error: ${err.message || 'unknown'}`) } catch (_) {}
+          }
+          break
+        }
+
+        if (res.ok) {
+          const body = await res.json().catch(() => null)
+          const results = body?.data?.results || []
+          const r = this.applyOrderResults(results, byId, conflicts)
+          synced += r.synced
+          failed += r.failed
+          transient += r.transient
+          // No progress this batch (all failed/transient): stop instead of
+          // re-sending the same head of queue 20 times in one cycle.
+          if (r.synced === 0) break
+        } else if (res.status === 400 || res.status === 422) {
+          const r = await this.retryOrdersIndividually(unsyncedOrders, conflicts)
+          synced += r.synced
+          failed += r.failed
+          transient += r.transient
+          if (r.synced === 0) break
+        } else if (res.status === 401) {
+          ok = false
+          authError = true
+          transient += unsyncedOrders.length
+          break
+        } else {
+          ok = false
+          transient += unsyncedOrders.length
+          for (const order of unsyncedOrders) {
+            OrderDB.markSyncError(order.id, `batch_sync_failed_http_${res.status}`)
+          }
+          break
+        }
       }
     } finally {
       this.isSyncing = false
       this.lastSync = new Date()
-
-      if (failed > 0) ok = false
-
+      if (failed > 0 || transient > 0) ok = false
       this.notifySyncStatus(
         ok ? 'done' : 'error',
-        authError ? 'Sync paused — reauthenticating...' : `Synced: ${synced}, Failed: ${failed}`,
-        { synced, failed }
+        authError ? 'Sync paused — reauthenticating...'
+          : `Synced: ${synced}, Failed: ${failed}${transient ? `, Pending retry: ${transient}` : ''}`,
+        { synced, failed, transient }
       )
-
       if (conflicts.length > 0) {
         this.notifyRenderer('sync-conflicts', { conflicts })
       }
     }
 
-    return { ok, synced, failed }
+    return { ok, synced, failed, transient }
   }
 
   /**
@@ -487,13 +604,27 @@ class SyncEngine {
   applyOrderResults(results, byId, conflicts) {
     let synced = 0
     let failed = 0
+    let transient = 0
+    const seen = new Set()
 
-    for (const result of results) {
+    for (const result of Array.isArray(results) ? results : []) {
+      if (!result || !result.id || seen.has(result.id)) continue
+      seen.add(result.id)
       const local = byId.get(result.id)
+      if (!local) continue
 
       if (result.status === 'synced' || result.status === 'exists') {
-        OrderDB.markSynced(result.id, result.order_number || null)
-        synced++
+        // Conditional mark: if the order changed during upload it stays
+        // unsynced and re-uploads — never claim the newer state synced.
+        const marked = OrderDB.markSynced(
+          result.id, result.order_number || null, local,
+        )
+        if (marked) {
+          synced++
+        } else {
+          transient++
+          OrderDB.markSyncError(result.id, 'modified_during_sync_requeue')
+        }
 
         if (result.conflict === 'table_occupied') {
           SyncDB.logConflict({
@@ -510,14 +641,32 @@ class SyncEngine {
           conflicts.push({ orderId: result.id, resolution: 'kept_both_cloud_flagged' })
         }
       } else if (result.status === 'failed') {
-        // A per-order 'failed' from a 200 batch is a candidate PERMANENT
-        // failure → dead-letter path (increments sync_attempts).
-        failed++
-        OrderDB.markSyncPermanentFailure(result.id, result.error || 'sync_failed')
+        const error = result.error || 'sync_failed'
+        if (PERMANENT_SYNC_ERROR.test(error)) {
+          failed++
+          OrderDB.markSyncPermanentFailure(result.id, error)
+        } else {
+          // Unknown/backend-side failure: transient. Burning a dead-letter
+          // attempt here parks healthy orders during a backend incident.
+          transient++
+          OrderDB.markSyncError(result.id, error)
+        }
+      } else {
+        transient++
+        OrderDB.markSyncError(result.id, `sync_unknown_status_${result.status || 'none'}`)
       }
     }
 
-    return { synced, failed }
+    // Orders the backend returned NO result for are not synced — say so and
+    // leave them queued, instead of reporting a clean cycle.
+    for (const [id] of byId) {
+      if (!seen.has(id)) {
+        transient++
+        OrderDB.markSyncError(id, 'sync_no_result')
+      }
+    }
+
+    return { synced, failed, transient }
   }
 
   /**
@@ -537,7 +686,7 @@ class SyncEngine {
 
     for (const order of orders) {
       try {
-        const res = await fetch(`${API_URL}/orders/sync`, {
+        const res = await fetch(`${getApiUrl()}/orders/sync`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -552,11 +701,7 @@ class SyncEngine {
           const r = this.applyOrderResults(results, new Map([[order.id, order]]), conflicts)
           synced += r.synced
           failed += r.failed
-          if (results.length === 0) {
-            // 200 but no result row for this order — treat as transient.
-            transient++
-            OrderDB.markSyncError(order.id, 'sync_no_result')
-          }
+          transient += r.transient
         } else if (res.status === 400 || res.status === 422) {
           // This specific order is the offender → permanent (dead-letter).
           failed++
@@ -584,19 +729,21 @@ class SyncEngine {
    * find-or-creates by phone, so 409 (already exists) counts as success.
    */
   async uploadPendingCustomers() {
-    if (!this.isOnline) return
+    if (!this.isOnline || !this.hasAuth()) return { ok: true, synced: 0, failed: 0 }
 
     let rows = []
     try {
       rows = CustomerDB.getUnsynced()
     } catch (err) {
       console.error('Customer sync: failed to read unsynced rows:', err)
-      return
+      return { ok: false, synced: 0, failed: 0 }
     }
 
+    let synced = 0
+    let failed = 0
     for (const customer of rows) {
       try {
-        const res = await fetch(`${API_URL}/customers`, {
+        const res = await fetch(`${getApiUrl()}/customers`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -605,28 +752,38 @@ class SyncEngine {
           body: JSON.stringify({
             outlet_id: customer.outlet_id,
             name: customer.name,
+            full_name: customer.name,
             phone: customer.phone,
             email: customer.email,
           })
         })
 
         if (res.ok || res.status === 409) {
-          // Read the server-allocated id and remap the local UUID → cloud id,
-          // repointing any orders that reference this customer so their FK
-          // resolves on upload. If the response carries no id (e.g. plain 409),
-          // remapId falls back to a simple markSynced — the backend resolves
-          // the order's customer by phone.
           let cloudId = null
           try {
             const body = await res.json()
             cloudId = body?.data?.id || body?.data?.customer?.id || body?.id || null
           } catch (_) { /* no/invalid body — treat as markSynced */ }
           CustomerDB.remapId(customer.id, cloudId)
+          synced += 1
+        } else if ([400, 403, 422].includes(res.status)) {
+          // Permanent rejection: advance dead-letter instead of retrying a
+          // doomed create every cycle forever, silently.
+          failed += 1
+          CustomerDB.markSyncFailure(
+            customer.id, `validation_rejected_http_${res.status}`, { permanent: true },
+          )
+        } else {
+          failed += 1
+          CustomerDB.markSyncFailure(customer.id, `sync_failed_http_${res.status}`)
+          if (res.status === 401) break
         }
       } catch (err) {
-        console.error(`Failed to sync customer ${customer.id}:`, err)
+        failed += 1
+        CustomerDB.markSyncFailure(customer.id, `network_error: ${err.message || 'unknown'}`)
       }
     }
+    return { ok: failed === 0, synced, failed }
   }
 
   // ─────────────────────────────
@@ -658,6 +815,21 @@ class SyncEngine {
    */
   async resolveConflict(order, res) {
     if (res.status === 404) {
+      // Money was collected locally: a legacy 404 must never silently
+      // cancel a paid ticket. Surface it as unresolved for manual review.
+      if (['paid', 'completed'].includes(order.status)) {
+        SyncDB.logConflict({
+          outlet_id: order.outlet_id,
+          table_name: 'orders',
+          record_id: order.id,
+          conflict_type: 'cloud_missing_paid_local',
+          cloud_status: 'deleted',
+          local_status: order.status,
+          resolution: 'unresolved_manual_review',
+          payload: { order_number: order.order_number },
+        })
+        return null
+      }
       const cancelledAt = new Date().toISOString()
       OrderDB.applyConflictResolution(order.id, 'cancelled', {
         cancelled_at: cancelledAt,
@@ -687,7 +859,7 @@ class SyncEngine {
     if (res.status === 409) {
       try {
         // Fetch the authoritative cloud copy
-        const cloudRes = await fetch(`${API_URL}/orders/${order.id}`, {
+        const cloudRes = await fetch(`${getApiUrl()}/orders/${order.id}`, {
           headers: this.getHeaders()
         })
 
@@ -729,7 +901,7 @@ class SyncEngine {
         // Cloud order is still active — re-upload as a single-order batch.
         // The endpoint is idempotent on the client id ('exists' on replay).
         const payload = this.toSyncPayload(order)
-        const mergeRes = await fetch(`${API_URL}/orders/sync`, {
+        const mergeRes = await fetch(`${getApiUrl()}/orders/sync`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -776,23 +948,39 @@ class SyncEngine {
   // ─────────────────────────────
   async syncAll(outletId) {
     if (!this.isOnline) return
-    // No token → not logged in → do not sync. Skip the entire cycle before any
-    // upload/download fires; no fetch, no markSyncError, no attempts increment,
-    // and no retry scheduled (there is nothing to retry until login).
     if (!this.hasAuth()) return
-
-    let cycleOk = true
-
+    // Single-flight: connectivity flips, the 5-minute interval, post-login
+    // and manual sync-now used to overlap. Order upload had a guard, but
+    // outbox/customer replay did not — concurrent drains replayed the same
+    // non-idempotent writes twice. Coalesce into one follow-up cycle.
+    if (this.cycleRunning) {
+      this.cycleQueued = true
+      return
+    }
+    this.cycleRunning = true
     try {
-      // We get outlet_id dynamically from Settings to allow full background sync without args
+      do {
+        this.cycleQueued = false
+        await this.runSyncCycle(outletId)
+      } while (this.cycleQueued && this.isOnline)
+    } finally {
+      this.cycleRunning = false
+    }
+  }
+
+  async runSyncCycle(outletId) {
+    let cycleOk = true
+    try {
       const currentOutletId = outletId || SettingsDB.get('outlet_id')
 
       // Drain the generic write-outbox FIRST — any module's queued offline
-      // write (menu/inventory/settings/…) replays before the order/customer
-      // uploads so downstream reads reflect those writes.
-      await this.drainOutbox()
+      // write replays before order/customer uploads. Customers before
+      // orders so order customer_id FKs resolve to cloud ids.
+      const drained = await this.drainOutbox()
+      if (drained && drained.ok === false) cycleOk = false
 
-      await this.uploadPendingCustomers()
+      const customers = await this.uploadPendingCustomers()
+      if (customers && customers.ok === false) cycleOk = false
 
       const upload = await this.uploadPendingOrders()
       if (upload && upload.ok === false) cycleOk = false
@@ -858,7 +1046,8 @@ class SyncEngine {
   // START AUTO SYNC
   // ─────────────────────────────
   startAutoSync(outletId) {
-    // Sync every 5 minutes when online
+    // Idempotent: a second call must not stack another 5-minute interval.
+    if (this.syncInterval) clearInterval(this.syncInterval)
     this.syncInterval = setInterval(() => {
       if (this.isOnline) {
         this.syncAll(outletId)
@@ -876,6 +1065,7 @@ class SyncEngine {
   stopAutoSync() {
     if (this.syncInterval) {
       clearInterval(this.syncInterval)
+      this.syncInterval = null
     }
     this.clearRetryTimer()
   }
@@ -899,6 +1089,9 @@ class SyncEngine {
 
   saveStaffLocally(staffList) {
     const { getDB } = require('../database/localDB')
+    const list = (Array.isArray(staffList) ? staffList : [])
+      .filter((row) => row && row.id && row.outlet_id)
+    if (!list.length) return
     const insert = getDB().prepare(`
       INSERT OR REPLACE INTO staff (
         id, outlet_id, name, role, pin, is_active
@@ -906,24 +1099,26 @@ class SyncEngine {
         @id, @outlet_id, @name, @role, @pin, @is_active
       )
     `)
-    const transaction = getDB().transaction((list) => {
-      for (const s of list) {
+    const transaction = getDB().transaction((rows) => {
+      for (const row of rows) {
         // /staff returns StaffProfile rows: role lives in
         // user.user_roles[].role.name, the PIN is manager_pin, the name is
         // user.full_name, and is_active is on the user. staff.role/name are
         // NOT NULL, so unmapped rows would otherwise crash the whole insert.
         insert.run({
-          id: s.id,
-          outlet_id: s.outlet_id,
-          name: s.user?.full_name || s.name || '',
-          role: s.user?.user_roles?.[0]?.role?.name || s.role || 'staff',
-          pin: s.manager_pin || s.pin || null,
-          is_active: (s.user?.is_active ?? s.is_active) ? 1 : 0,
+          id: row.id,
+          outlet_id: row.outlet_id,
+          name: row.user?.full_name || row.name || '',
+          role: row.user?.user_roles?.[0]?.role?.name || row.role || 'staff',
+          pin: row.manager_pin || row.pin || null,
+          is_active: (row.user?.is_active ?? row.is_active) ? 1 : 0,
         })
       }
     })
-    transaction(staffList)
+    transaction(list)
   }
 }
 
-module.exports = new SyncEngine()
+const engine = new SyncEngine()
+engine.getApiUrl = getApiUrl
+module.exports = engine

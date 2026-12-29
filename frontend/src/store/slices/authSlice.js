@@ -5,13 +5,20 @@ const userRaw = localStorage.getItem('user');
 let user = null;
 try { user = userRaw ? JSON.parse(userRaw) : null; } catch { localStorage.removeItem('user'); }
 
-const isTokenValid = (() => {
-  if (!storedToken) return false;
+function jwtValid(token) {
+  if (!token) return false;
   try {
-    const payload = JSON.parse(atob(storedToken.split('.')[1]));
+    const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
     return payload.exp * 1000 > Date.now();
   } catch { return false; }
-})();
+}
+const isTokenValid = jwtValid(storedToken);
+// Cached offline session: access tokens live ~15min, so keying the route
+// guard off them alone logged the till out on any restart during an outage
+// (and login needs the API). If we previously logged in on this device and
+// the refresh token (7d) is still valid, keep the POS usable offline; the
+// api layer refreshes on reconnect and only a real 401 ends the session.
+const hasCachedSession = !!user && jwtValid(localStorage.getItem('refreshToken'));
 
 const authSlice = createSlice({
   name: 'auth',
@@ -19,7 +26,8 @@ const authSlice = createSlice({
     user,
     token: storedToken || null,
     refreshToken: localStorage.getItem('refreshToken') || null,
-    isAuthenticated: isTokenValid,
+    isAuthenticated: isTokenValid || hasCachedSession,
+    offlineSession: !isTokenValid && hasCachedSession,
     loading: false,
   },
   reducers: {
@@ -28,6 +36,7 @@ const authSlice = createSlice({
       state.token = action.payload.accessToken;
       state.refreshToken = action.payload.refreshToken;
       state.isAuthenticated = true;
+      state.offlineSession = false;
       state.loading = false;
       localStorage.setItem('accessToken', action.payload.accessToken);
       localStorage.setItem('refreshToken', action.payload.refreshToken);
@@ -48,6 +57,7 @@ const authSlice = createSlice({
       state.token = null;
       state.refreshToken = null;
       state.isAuthenticated = false;
+      state.offlineSession = false;
       localStorage.removeItem('accessToken');
       localStorage.removeItem('refreshToken');
       localStorage.removeItem('user');
