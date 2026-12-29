@@ -1,0 +1,53 @@
+name: Build DMG (manual, safe)
+
+on:
+  push:
+    branches: [batch-9]
+    paths: ['.github/workflows/dmg-build.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build-mac:
+    name: Build macOS DMG
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm install
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+        env:
+          VITE_API_URL: https://petpooja-saas.onrender.com/api
+          VITE_SOCKET_URL: https://petpooja-saas.onrender.com
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install
+
+      - name: Sync frontend into wrapper
+        working-directory: desktop
+        run: npm run sync-frontend:no-build
+
+      - name: Build macOS DMG
+        working-directory: desktop
+        run: npx electron-builder --mac dmg --publish never
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MSRM-dmg
+          path: desktop/dist/*.dmg
+          retention-days: 30
+          if-no-files-found: error

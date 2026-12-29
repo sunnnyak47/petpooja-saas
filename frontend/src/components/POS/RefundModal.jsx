@@ -8,6 +8,7 @@ import api from '../../lib/api';
 import Modal from '../Modal';
 import toast from 'react-hot-toast';
 import { useCurrency } from '../../hooks/useCurrency';
+import { isOfflineMode } from '../../lib/connectivity';
 import { RotateCcw, CreditCard, Banknote, Star, AlertTriangle, Check } from 'lucide-react';
 
 const REFUND_REASONS = [
@@ -124,6 +125,7 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
 
   const { mutate: processRefund, isPending } = useMutation({
     mutationFn: () => {
+      if (isOfflineMode()) throw new Error('Refunds need internet (gateway/ledger). Reconnect to process this refund.');
       const combinedReason = notes.trim()
         ? `${reason} — ${notes.trim()}`
         : reason;

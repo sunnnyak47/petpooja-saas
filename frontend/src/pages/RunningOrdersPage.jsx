@@ -332,12 +332,17 @@ export default function RunningOrdersPage() {
   const { data: ordersRaw, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['running-orders', outletId, isOnline],
     queryFn: async () => {
-      if (IS_ELECTRON && !isOnline) {
+      if (!isOnline) {
         return hybridAPI.getOrders(outletId, { status: 'created,confirmed,held,billed,ready' });
       }
       // running=true → every active order (dine-in/takeaway/delivery, paid or not) that
       // isn't fully done yet, so prepaid takeaway/delivery show here until kitchen-served.
-      return api.get(`/orders?outlet_id=${outletId}&running=true&limit=200`).then(r => r.data);
+      try {
+        return await api.get(`/orders?outlet_id=${outletId}&running=true&limit=200`).then(r => r.data);
+      } catch (e) {
+        if (isNetworkError(e)) return hybridAPI.getOrders(outletId, { status: 'created,confirmed,held,billed,ready' });
+        throw e;
+      }
     },
     enabled: !!outletId,
     // Poll offline too (faster) so the list reflects KOT/table/order changes another
@@ -467,7 +472,7 @@ export default function RunningOrdersPage() {
 
   const billMutation = useMutation({
     mutationFn: async (id) => {
-      if (IS_ELECTRON && !isOnline) return hybridAPI.generateBill(id);
+      if (!isOnline) return hybridAPI.generateBill(id);
       try {
         const res = await api.post(`/orders/${id}/bill`, { outlet_id: outletId });
         return res.data?.data || res.data;
@@ -475,7 +480,7 @@ export default function RunningOrdersPage() {
         // Connectivity can drop between the ~10s probe cycles, leaving isOnline
         // stale-true. A network failure on desktop → fall back to the offline path
         // instead of hard-failing the sale.
-        if (IS_ELECTRON && isNetworkError(e)) return hybridAPI.generateBill(id);
+        if (isNetworkError(e)) return hybridAPI.generateBill(id);
         throw e;
       }
     },
@@ -489,8 +494,8 @@ export default function RunningOrdersPage() {
 
   const cancelMutation = useMutation({
     mutationFn: async ({ id, reason }) => {
-      const offlineCancel = () => window.electron.invoke('db-update-order-status', id, 'cancelled', { cancel_reason: reason });
-      if (IS_ELECTRON && !isOnline) return offlineCancel();
+      const offlineCancel = () => hybridAPI.voidOrder(id, reason);
+      if (!isOnline) return offlineCancel();
       try {
         return await api.post(`/orders/${id}/cancel`, { reason });
       } catch (e) {
@@ -498,7 +503,7 @@ export default function RunningOrdersPage() {
         // network failure on desktop falls back to the local cancel (which frees
         // the table). The backend has no "must bill before cancel" rule, so this
         // is safe. Root cause of "unable to cancel offline order in cooking state".
-        if (IS_ELECTRON && isNetworkError(e)) return offlineCancel();
+        if (isNetworkError(e)) return offlineCancel();
         throw e;
       }
     },
@@ -513,11 +518,12 @@ export default function RunningOrdersPage() {
   // Bulk cancel
   const bulkCancelMutation = useMutation({
     mutationFn: async (ids) => {
-      if (IS_ELECTRON && !isOnline) {
-        await Promise.all([...ids].map(id => window.electron.invoke('db-update-order-status', id, 'cancelled', { cancel_reason: 'Bulk cancel' })));
+      if (!isOnline) {
+        await Promise.all([...ids].map(id => hybridAPI.voidOrder(id, 'Bulk cancel')));
         return;
       }
-      await Promise.all([...ids].map(id => api.post(`/orders/${id}/cancel`, { reason: 'Bulk cancel' })));
+      try { await Promise.all([...ids].map(id => api.post(`/orders/${id}/cancel`, { reason: 'Bulk cancel' }))); }
+      catch (e) { if (!isNetworkError(e)) throw e; await Promise.all([...ids].map(id => hybridAPI.voidOrder(id, 'Bulk cancel'))); }
     },
     onSuccess: () => {
       toast.success(`${selectedIds.size} orders cancelled`);
@@ -530,11 +536,12 @@ export default function RunningOrdersPage() {
   // Bulk bill
   const bulkBillMutation = useMutation({
     mutationFn: async (ids) => {
-      if (IS_ELECTRON && !isOnline) {
+      if (!isOnline) {
         await Promise.all([...ids].map(id => hybridAPI.generateBill(id)));
         return;
       }
-      await Promise.all([...ids].map(id => api.post(`/orders/${id}/bill`, { outlet_id: outletId })));
+      try { await Promise.all([...ids].map(id => api.post(`/orders/${id}/bill`, { outlet_id: outletId }))); }
+      catch (e) { if (!isNetworkError(e)) throw e; await Promise.all([...ids].map(id => hybridAPI.generateBill(id))); }
     },
     onSuccess: () => {
       toast.success(`${selectedIds.size} orders billed`);
@@ -837,7 +844,7 @@ export default function RunningOrdersPage() {
             isOpen={activeModal === 'bill'}
             onClose={closeModal}
             order={selectedOrder}
-            onPrint={() => toast('Print sent to thermal printer')}
+            onPrint={() => { /* BillPreviewModal handles real print; no fake success */ }}
           />
 
           {activeModal === 'pay' && (
@@ -849,7 +856,7 @@ export default function RunningOrdersPage() {
               orderNumber={selectedOrder.order_number}
               customer={selectedOrder.customer || null}
               onSuccess={async (method, paidAmount, razorpayId) => {
-                if (IS_ELECTRON && !isOnline) {
+                if (!isOnline) {
                   await hybridAPI.processPayment(selectedOrder.id, { method, amount: paidAmount });
                 } else {
                   try {
@@ -861,7 +868,7 @@ export default function RunningOrdersPage() {
                   } catch (e) {
                     // Stale-online guard: a network failure on desktop records the
                     // payment locally instead of blocking collection.
-                    if (IS_ELECTRON && isNetworkError(e)) {
+                    if (isNetworkError(e)) {
                       await hybridAPI.processPayment(selectedOrder.id, { method, amount: paidAmount });
                     } else { throw e; }
                   }

@@ -1,3 +1,6 @@
+import { isTransportError } from './connectivity';
+import { enqueueOutbox } from './offlineStore';
+
 /**
  * @fileoverview offlineWrite — the universal offline-write wrapper.
  *
@@ -23,13 +26,9 @@
  * @returns {boolean}
  */
 export function isNetworkError(err) {
-  if (!err) return false;
-  return (
-    !err.response &&
-    (err.code === 'ERR_NETWORK' ||
-      err.message === 'Network Error' ||
-      err.code === 'ECONNABORTED')
-  );
+  // Delegates to connectivity.isTransportError: timeouts and gateway
+  // 502/503/504 count (request never reached the app); real 4xx/5xx don't.
+  return isTransportError(err);
 }
 
 const IS_ELECTRON = typeof window !== 'undefined' && !!window.electron;
@@ -57,18 +56,20 @@ export async function offlineWrite({ method, url, body, apiCall }) {
   try {
     return await apiCall();
   } catch (err) {
-    // Only genuine network failures inside Electron get queued for replay.
-    if (
-      isNetworkError(err) &&
-      IS_ELECTRON &&
-      typeof window.electron.outboxEnqueue === 'function'
-    ) {
+    // Genuine transport failures get queued for replay: desktop outbox via
+    // IPC when present, else the localStorage outbox (flushed on reconnect
+    // by offlineStore.flushQueue). The result is flagged __offline/queued —
+    // callers must not present it as server-confirmed.
+    if (isNetworkError(err)) {
       const uuid = makeUuid();
-      // The desktop OutboxDB.enqueue serializes objects itself, so pass through.
-      window.electron.outboxEnqueue({ uuid, method, url, body });
+      if (IS_ELECTRON && typeof window.electron.outboxEnqueue === 'function') {
+        await window.electron.outboxEnqueue({ uuid, method, url, body });
+      } else {
+        enqueueOutbox({ uuid, method, url, body });
+      }
       const b = body && typeof body === 'object' ? body : {};
       // Synthetic optimistic result: React-Query onSuccess proceeds as if saved.
-      return { __offline: true, ...b, id: b.id || `offline-${uuid}` };
+      return { __offline: true, queued: true, ...b, id: b.id || `offline-${uuid}` };
     }
     // Real HTTP errors (400/403/409/422/…) must surface to the caller.
     throw err;

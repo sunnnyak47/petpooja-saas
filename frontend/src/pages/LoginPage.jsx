@@ -57,7 +57,7 @@ export default function LoginPage() {
     setLoadingState(true);
     dispatch(setLoading(true));
     // Generous timeout so a cold-starting backend (up to ~50s) doesn't abort.
-    const submit = () => api.post('/auth/login', { login, password }, { timeout: 60000 });
+    const submit = () => api.post('/auth/login', { login, password }, { timeout: 60000, allowColdRetry: true });
     try {
       let res;
       try {

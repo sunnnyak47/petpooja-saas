@@ -69,6 +69,8 @@ const QRCodesPage = lazy(() => import('./pages/QRCodesPage'));
 const CustomerOrderPage = lazy(() => import('./pages/CustomerOrderPage'));
 const PublicReservationPage = lazy(() => import('./pages/PublicReservationPage'));
 import OnlineStatusBar from './components/OnlineStatusBar';
+import hybridAPI from './api/offlineAPI';
+import { subscribeConnectivity } from './lib/connectivity';
 import SyncStatusIndicator from './components/SyncStatusIndicator';
 const SetupWizard = lazy(() => import('./pages/SetupWizard'));
 const WelcomePage = lazy(() => import('./pages/WelcomePage'));
@@ -208,20 +210,20 @@ export default function App() {
   // so bridge the probe's connectivity-changed event here, and kick a cloud
   // sync so the local SQLite mirror catches up too. Web falls back to `online`.
   useEffect(() => {
-    const onReconnect = () => {
+    let wasOnline = null;
+    const onReconnect = async () => {
+      // Flush the localStorage queue (browser) / kick desktop sync, THEN
+      // refetch so screens show server-acked state, not stale local rows.
+      try { await hybridAPI.flushQueue(); } catch { /* stays queued; badge shows count */ }
       queryClient.invalidateQueries();
-      if (window.electron?.invoke) {
-        let oid = null;
-        try { oid = JSON.parse(localStorage.getItem('user') || 'null')?.outlet_id || null; } catch { /* ignore */ }
-        window.electron.invoke('sync-now', oid).catch(() => {});
-      }
     };
-    if (window.electron?.onConnectivityChange) {
-      const unsub = window.electron.onConnectivityChange((s) => { if (s?.online) onReconnect(); });
-      return () => { if (typeof unsub === 'function') unsub(); };
-    }
-    window.addEventListener('online', onReconnect);
-    return () => window.removeEventListener('online', onReconnect);
+    const unsub = subscribeConnectivity((s) => {
+      if (s.online && wasOnline === false) onReconnect();
+      wasOnline = s.online;
+    });
+    // Also flush once on load (queue may survive a restart while online).
+    if (localStorage.getItem('accessToken')) onReconnect();
+    return unsub;
   }, [queryClient]);
 
   // ── Xero OAuth2 callback interceptor ────────────────────────────────────

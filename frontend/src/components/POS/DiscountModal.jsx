@@ -240,13 +240,13 @@ export default function DiscountModal({
   // Apply discount to existing order
   const applyToOrderMutation = useMutation({
     mutationFn: async (payload) => {
-      if (IS_ELECTRON && !isOnline) return applyDiscountOffline(payload);
+      if (!isOnline) return applyDiscountOffline(payload);
       try {
         return (await api.post(`/orders/${orderId}/apply-discount`, payload)).data;
       } catch (err) {
         // Backend briefly unreachable → apply the discount locally so a blip never
         // blocks it. Real HTTP errors re-throw; browser (non-Electron) is untouched.
-        if (IS_ELECTRON && isNetworkError(err)) return applyDiscountOffline(payload);
+        if (isNetworkError(err)) return applyDiscountOffline(payload);
         throw err;
       }
     },
@@ -264,11 +264,11 @@ export default function DiscountModal({
   const removeFromOrderMutation = useMutation({
     mutationFn: async () => {
       const payload = { discount_type: 'flat', discount_value: 0, discount_reason: 'Discount removed' };
-      if (IS_ELECTRON && !isOnline) return applyDiscountOffline(payload);
+      if (!isOnline) return applyDiscountOffline(payload);
       try {
         return (await api.post(`/orders/${orderId}/apply-discount`, payload)).data;
       } catch (err) {
-        if (IS_ELECTRON && isNetworkError(err)) return applyDiscountOffline(payload);
+        if (isNetworkError(err)) return applyDiscountOffline(payload);
         throw err;
       }
     },
@@ -285,6 +285,7 @@ export default function DiscountModal({
   /* ── event handlers ── */
 
   function handleVerifyPin() {
+    if (!isOnline) { toast.error('Manager PIN cannot be verified offline. Reconnect to authorise a discount.'); return; }
     if (pin.length < 4) {
       toast.error('PIN must be at least 4 digits');
       return;
@@ -293,6 +294,7 @@ export default function DiscountModal({
   }
 
   function handleValidateCoupon() {
+    if (!isOnline) { setCouponError('Coupons cannot be validated offline. Reconnect or use a manual discount.'); return; }
     if (!couponCode.trim()) {
       toast.error('Enter a coupon code');
       return;
@@ -435,6 +437,11 @@ export default function DiscountModal({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Apply Discount" size="md">
+      {!isOnline && (
+        <p role="status" className="text-xs font-semibold px-3 py-2 rounded-xl mb-4" style={{ background: 'rgba(180,83,9,0.12)', color: '#b45309' }}>
+          Offline: manager PIN and coupons cannot be verified, so new discounts are unavailable until reconnect. Removing an existing discount still works.
+        </p>
+      )}
       {/* ── Tab Row ── */}
       <div
         className="flex rounded-xl p-1 mb-5 gap-1"

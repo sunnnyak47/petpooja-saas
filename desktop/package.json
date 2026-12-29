@@ -1,29 +1,33 @@
 {
   "name": "petpooja-erp-desktop",
   "version": "2.0.197",
-  "description": "MSRM Restaurant Management System — Desktop App (Auto-Update Enabled)",
+  "description": "MSRM Restaurant Management System \u2014 Desktop App (Windows auto-update via GitHub Releases; macOS updates are manual DMG installs)",
   "main": "src/main.js",
   "homepage": "./",
   "scripts": {
     "start": "electron .",
-    "test:offline": "electron scripts/offline-selftest.js",
     "dev": "concurrently \"npm run frontend\" \"wait-on http://localhost:3001 && electron .\"",
     "frontend": "cd ../frontend && npm run dev",
+    "test:offline": "electron scripts/offline-selftest.js",
     "postinstall": "electron-builder install-app-deps",
-    "sync-frontend": "node -e \"const fs=require('fs'); fs.rmSync('frontend-dist',{recursive:true,force:true}); fs.cpSync('../frontend/dist','frontend-dist',{recursive:true}); console.log('frontend-dist synced')\"",
+    "sync-frontend": "node scripts/sync-frontend.js",
+    "sync-frontend:no-build": "node scripts/sync-frontend.js --no-build",
+    "verify:package": "node scripts/verify-package.js",
+    "pack": "npm run sync-frontend && npm run verify:package && electron-builder --dir",
+    "pack:linux": "npm run sync-frontend && npm run verify:package && electron-builder --linux --dir",
+    "build:win": "npm run sync-frontend && npm run verify:package && electron-builder --win",
+    "build:mac": "npm run sync-frontend && npm run verify:package && electron-builder --mac",
+    "build:all": "npm run sync-frontend && npm run verify:package && electron-builder --win --mac",
+    "generate-icons": "node scripts/generate-icons.js",
     "prebuild:mac": "npm run sync-frontend",
     "prebuild:win": "npm run sync-frontend",
     "prebuild:all": "npm run sync-frontend",
-    "build:win": "electron-builder --win",
-    "build:mac": "electron-builder --mac",
-    "build:all": "electron-builder --win --mac",
-    "pack": "electron-builder --dir",
-    "generate-icons": "node scripts/generate-icons.js"
+    "test:offline:node": "node scripts/offline-node-test.js"
   },
   "build": {
     "appId": "com.petpoojaerp.app",
     "productName": "MSRM",
-    "artifactName": "${name}-${version}-${arch}.${ext}",
+    "artifactName": "MSRM-${version}-${arch}.${ext}",
     "copyright": "Copyright 2026 Madsun Digital Marketing & Media Agency",
     "afterSign": "build/afterSign.js",
     "directories": {
@@ -32,8 +36,7 @@
     },
     "files": [
       "src/**/*",
-      "assets/**/*",
-      "node_modules/**/*"
+      "assets/**/*"
     ],
     "asarUnpack": [
       "node_modules/better-sqlite3/**/*",
@@ -70,7 +73,11 @@
       "shortcutName": "MSRM",
       "installerIcon": "assets/icon.ico",
       "uninstallerIcon": "assets/icon.ico",
-      "language": "1033"
+      "language": "1033",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true,
+      "perMachine": false,
+      "differentialPackage": true
     },
     "mac": {
       "target": [
@@ -126,6 +133,14 @@
       "owner": "sunnnyak47",
       "repo": "petpooja-saas",
       "releaseType": "release"
+    },
+    "asar": true,
+    "linux": {
+      "icon": "assets/icon.png",
+      "category": "Office",
+      "target": [
+        "dir"
+      ]
     }
   },
   "dependencies": {

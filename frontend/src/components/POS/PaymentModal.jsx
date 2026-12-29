@@ -15,6 +15,7 @@ import api from '../../lib/api';
 import { errorMessage } from '../../lib/errorMessage';
 import { useCurrency } from '../../hooks/useCurrency';
 import { useRegion } from '../../hooks/useRegion';
+import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import TyroIClient from './TyroIClient';
 
 /* Load the Square Web Payments SDK once (sandbox or production build). */
@@ -80,6 +81,7 @@ export default function PaymentModal({
   const { format, symbol, locale } = useCurrency();
   const userRegion = useRegion();
   const isAU = userRegion === 'AU';
+  const isOnline = useOnlineStatus();
   const [accepted, setAccepted] = useState({});
   const METHODS = (isAU ? METHODS_AU : METHODS_IN).filter(m =>
     m.id === 'part' || m.id === 'due' || accepted[`accept_${m.id}`] !== false);
@@ -137,26 +139,26 @@ export default function PaymentModal({
 
   // Fetch Square connection status when the modal opens (AU only).
   useEffect(() => {
-    if (!isOpen || !isAU) return;
+    if (!isOpen || !isAU || !isOnline) return;
     let cancelled = false;
     api.get('/integrations/au/square/status', { params: { outlet_id: outletId } })
       .then(res => res.data)
       .then(cfg => { if (!cancelled) setSquareCfg(cfg); })
       .catch(() => { if (!cancelled) setSquareCfg(null); });
     return () => { cancelled = true; };
-  }, [isOpen, isAU, outletId]);
+  }, [isOpen, isAU, outletId, isOnline]);
 
   // Fetch Tyro config on modal open (AU only). Fails silently if not configured;
   // the Card button just falls back to Square / manual mark-paid in that case.
   useEffect(() => {
-    if (!isOpen || !isAU) return;
+    if (!isOpen || !isAU || !isOnline) return;
     let cancelled = false;
     api.get('/integrations/tyro/config', { params: { outlet_id: outletId } })
       .then(res => res.data?.data || res.data)
       .then(cfg => { if (!cancelled) setTyroCfg(cfg); })
       .catch(() => { if (!cancelled) setTyroCfg(null); });
     return () => { cancelled = true; };
-  }, [isOpen, isAU, outletId]);
+  }, [isOpen, isAU, outletId, isOnline]);
 
   // Reset the Tyro overlay whenever the modal opens/closes so a stale panel
   // never leaks across two consecutive transactions.
@@ -327,15 +329,16 @@ export default function PaymentModal({
 
   /* ── Confirm payment ── */
   const handleConfirm = async () => {
+    if (method === 'due' && !isOnline) return toast.error('Due/credit cannot be recorded offline — take cash/UPI or reconnect.');
     if (method === 'due' && !customer) return toast.error('Attach a customer to record due payment');
     if (method === 'part' && (!partAmount || Number(partAmount) <= 0)) return toast.error('Enter partial amount');
-    if (method === 'card' && razorpayEnabled && !isAU) return handleRazorpay();
+    if (method === 'card' && razorpayEnabled && !isAU && isOnline) return handleRazorpay();
     // AU: Tyro EFTPOS wins over Square when both are configured — a paired terminal
     // is a card-present transaction, cheaper interchange, and covers tipping/refunds
     // at the terminal itself.
-    if (method === 'card' && tyroReady)   return setShowTyroTerminal(true);
+    if (method === 'card' && tyroReady && isOnline)   return setShowTyroTerminal(true);
     // AU + Square connected → charge the real card via the Web Payments SDK.
-    if (method === 'card' && squareReady) return handleSquareCard();
+    if (method === 'card' && squareReady && isOnline) return handleSquareCard();
 
     setProcessing(true);
     try {
@@ -365,6 +368,11 @@ export default function PaymentModal({
           {orderNumber && <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>Order #{orderNumber}</p>}
         </div>
 
+        {!isOnline && (
+          <p role="status" className="text-xs font-semibold px-3 py-2 rounded-xl" style={{ background: 'rgba(180,83,9,0.12)', color: '#b45309' }}>
+            Offline: cash, UPI (QR from saved UPI ID — confirm receipt in your UPI app) and card-terminal payments are recorded on this device and sync later. Razorpay/Square/Due are unavailable.
+          </p>
+        )}
         {/* Split bill — only before the bill is settled. Hands off to the split flow. */}
         {canSplit && onSplit && (
           <button type="button" onClick={onSplit}

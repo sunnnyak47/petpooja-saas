@@ -3,6 +3,8 @@ import { useQuery, useMutation } from '@tanstack/react-query';
 import api from '../../lib/api';
 import { User, ChevronDown, Search, X } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { offlineWrite } from '../../lib/offlineMutate';
+import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 
 /**
  * Returns a deterministic color from the shared palette based on a string hash.
@@ -54,13 +56,20 @@ export default function StaffAssignSelector({ outletId, orderId, assignedStaff, 
   const { data: staffList = [], isLoading } = useQuery({
     queryKey: ['staff-list', outletId],
     queryFn: async () => {
-      const res = await api.get('/staff', { params: { outlet_id: outletId, limit: 50 } });
+      let res;
+      try {
+        res = await api.get('/staff', { params: { outlet_id: outletId, limit: 50 } });
+      } catch (err) {
+        const cached = JSON.parse(localStorage.getItem(`msrm_staff_cache_${outletId}`) || 'null');
+        if (cached) return cached;
+        throw new Error('Staff list not cached yet — connect once to download it.');
+      }
       // Backend may return { data: [...] } or a plain array
       const rows = Array.isArray(res.data) ? res.data : (res.data?.data ?? []);
       // listStaff returns StaffProfile rows — the name/id live under .user. Normalize to a
       // flat shape ({ id: user id, full_name, role }) so search/display work and the
       // assign endpoint (which expects a User id) gets the right id.
-      return rows.map((s) => {
+      const mapped = rows.map((s) => {
         const u = s.user ?? s;
         const roleObj = u.user_roles?.[0]?.role;
         return {
@@ -69,6 +78,8 @@ export default function StaffAssignSelector({ outletId, orderId, assignedStaff, 
           role: roleObj?.display_name || roleObj?.name || s.designation || null,
         };
       });
+      try { localStorage.setItem(`msrm_staff_cache_${outletId}`, JSON.stringify(mapped)); } catch { /* ignore */ }
+      return mapped;
     },
     enabled: !!outletId && open,
     staleTime: 60_000,
@@ -78,8 +89,10 @@ export default function StaffAssignSelector({ outletId, orderId, assignedStaff, 
   const assignMutation = useMutation({
     mutationFn: async (staffId) => {
       if (!orderId) return null;
-      const res = await api.patch(`/orders/${orderId}/assign-staff`, { staff_id: staffId });
-      return res.data;
+      return offlineWrite({
+        method: 'PATCH', url: `/orders/${orderId}/assign-staff`, body: { staff_id: staffId },
+        apiCall: () => api.patch(`/orders/${orderId}/assign-staff`, { staff_id: staffId }).then((r) => r.data),
+      });
     },
     onError: () => toast.error('Failed to assign staff'),
   });
