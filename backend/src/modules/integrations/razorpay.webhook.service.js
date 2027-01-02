@@ -93,13 +93,46 @@ async function findPaymentForOrder(orderId, razorpayPaymentId) {
   return payments[0];
 }
 
+/** Mark order paid (if needed) + deduct inventory exactly once. */
+async function ensureOrderPaidAndDeducted(orderId, outletId) {
+  try {
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      select: { id: true, is_paid: true, outlet_id: true },
+    });
+    if (!order) return;
+    if (!order.is_paid) {
+      await prisma.order.update({
+        where: { id: orderId },
+        data: { is_paid: true, paid_at: new Date() },
+      });
+    }
+    const { ensureInventoryDeducted } = require('../inventory/inventory-deduction.service');
+    await ensureInventoryDeducted(prisma, orderId, outletId || order.outlet_id, {
+      channel: 'webhook', forceAllowNegative: true,
+    });
+  } catch (err) {
+    // Webhook handler must never throw (Razorpay would retry forever);
+    // a later replay/status transition heals the deduction.
+    logger.warn('Razorpay webhook: paid/deduction heal failed', { orderId, error: err.message });
+  }
+}
+
 /**
- * Handles `payment.captured` / `payment.authorized`.
+ * Handles `payment.captured` (authorized events never settle — see guard).
  * @param {object} entity - Razorpay payment entity.
  * @param {string} eventType - The webhook event name.
  * @returns {Promise<object>} Result object.
  */
 async function handlePaymentSuccess(entity, eventType) {
+  // Only a CAPTURED payment is money in hand. 'authorized' (and any other
+  // status) must never mark a payment/order paid.
+  if (eventType !== 'payment.captured' || entity?.status !== 'captured') {
+    logger.info('Razorpay webhook: non-captured payment event ignored for settlement', {
+      event: eventType, status: entity?.status, razorpayPaymentId: entity?.id,
+    });
+    return { handled: false, event: eventType, reason: 'not_captured' };
+  }
   const ourOrderId = entity && entity.notes ? entity.notes.order_id : undefined;
   if (!ourOrderId) {
     logger.warn('Razorpay webhook: payment success without notes.order_id', {
@@ -121,12 +154,31 @@ async function handlePaymentSuccess(entity, eventType) {
     return { handled: false, event: eventType, reason: 'no_payment_row', orderId: ourOrderId };
   }
 
+  // Amount/currency must match the Payment row we are about to settle —
+  // a ₹1 capture must not settle a ₹1,000 bill via webhook either.
+  if (String(entity.currency || '').toUpperCase() !== 'INR') {
+    logger.warn('Razorpay webhook: currency mismatch, not settling', {
+      event: eventType, currency: entity.currency, orderId: ourOrderId,
+    });
+    return { handled: false, event: eventType, reason: 'currency_mismatch', orderId: ourOrderId };
+  }
+  if (Math.abs(toRupees(entity.amount) - Number(payment.amount)) > 1) {
+    logger.warn('Razorpay webhook: amount mismatch, not settling', {
+      event: eventType, captured: toRupees(entity.amount),
+      expected: Number(payment.amount), orderId: ourOrderId,
+    });
+    return { handled: false, event: eventType, reason: 'amount_mismatch', orderId: ourOrderId };
+  }
+
   if (payment.status === 'success') {
     logger.info('Razorpay webhook: payment already marked success', {
       event: eventType,
       paymentId: payment.id,
       orderId: ourOrderId,
     });
+    // Heal: if the synchronous verify path marked payment success but the
+    // order/deduction never landed, finish it now (exactly-once claims).
+    await ensureOrderPaidAndDeducted(ourOrderId, payment.outlet_id);
     return { handled: true, idempotent: true, event: eventType, paymentId: payment.id };
   }
 
@@ -147,17 +199,9 @@ async function handlePaymentSuccess(entity, eventType) {
     },
   });
 
-  // Mark the order paid if it is not already.
-  const order = await prisma.order.findUnique({
-    where: { id: ourOrderId },
-    select: { id: true, is_paid: true },
-  });
-  if (order && !order.is_paid) {
-    await prisma.order.update({
-      where: { id: ourOrderId },
-      data: { is_paid: true, paid_at: new Date() },
-    });
-  }
+  // Mark the order paid if it is not already, and deduct recipe stock
+  // exactly once (webhook-settled orders previously never deducted).
+  await ensureOrderPaidAndDeducted(ourOrderId, payment.outlet_id);
 
   logger.info('Razorpay webhook: payment reconciled to success', {
     event: eventType,
@@ -304,6 +348,17 @@ async function handleRefund(entity, eventType) {
       }),
     },
   });
+
+  if (fullyRefunded && payment.order_id) {
+    try {
+      const inventoryService = require('../inventory/inventory.service');
+      await inventoryService.restockFromCancelledOrder(payment.order_id, {
+        reason: 'Gateway refund (full) — restocked',
+      });
+    } catch (invErr) {
+      logger.warn('Restock after gateway refund failed (non-fatal)', { error: invErr.message });
+    }
+  }
 
   logger.info('Razorpay webhook: refund recorded', {
     event: eventType,

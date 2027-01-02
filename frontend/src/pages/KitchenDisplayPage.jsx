@@ -1,8 +1,10 @@
+import { outletPrefs } from '../lib/outletPrefs';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useSelector } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { io } from 'socket.io-client';
-import api, { SOCKET_URL } from '../lib/api';
+import { connectOutletSocket } from '../lib/socket';
+import api from '../lib/api';
+import hybridAPI from '../api/offlineAPI';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useCurrency } from '../hooks/useCurrency';
 import { isNetworkError } from '../lib/offlineMutate';
@@ -87,8 +89,9 @@ function fmtTime(s) {
 function KOTCard({ kot, col, onBump, onItemReady, onServeItem, onMarkAllReady, onServeAll, loading, hideAction }) {
   const secs    = useElapsed(kot.created_at);
   const mins    = Math.floor(secs / 60);
-  const urgent  = mins >= 15;
-  const warn    = mins >= 8 && !urgent;
+  const alertMins = Number(outletPrefs().kds_alert_threshold) > 0 ? Number(outletPrefs().kds_alert_threshold) : 15;
+  const urgent  = mins >= alertMins;
+  const warn    = mins >= Math.max(1, Math.round(alertMins / 2)) && !urgent;
 
   const items   = kot.items ?? kot.kot_items ?? [];
   // Item stage lives on KOTItem.status: cooking → 'ready' (cooked) → 'served' (handed off).
@@ -549,7 +552,7 @@ export default function KitchenDisplayPage() {
   const isOnline    = useOnlineStatus();
 
   const [activeStation, setActiveStation] = useState('ALL');
-  const [soundEnabled,  setSoundEnabled]  = useState(true);
+  const [soundEnabled,  setSoundEnabled]  = useState(() => outletPrefs().kds_sound !== false);
   const soundRef = useRef(soundEnabled);
   const [showCompleted, setShowCompleted] = useState(false);
   const [confirmClear,  setConfirmClear]  = useState(null);
@@ -566,11 +569,10 @@ export default function KitchenDisplayPage() {
   const { data: kots, isLoading } = useQuery({
     queryKey: ['kds-kots', outletId, activeStation, showCompleted, isOnline],
     queryFn: async () => {
-      if (IS_ELECTRON && !isOnline) {
+      if (!isOnline) {
         // Offline KDS reads the outlet's active KOTs straight from local SQLite
         // (db-get-kitchen-kots returns rows shaped like the cloud /kitchen/kots row).
-        try { const r = await window.electron.invoke('db-get-kitchen-kots', outletId); return Array.isArray(r) ? r : []; }
-        catch { return []; }
+        return hybridAPI.getKitchenKOTs(outletId);
       }
       const r = await api.get(`/kitchen/kots?outlet_id=${outletId}${activeStation !== 'ALL' ? `&station=${activeStation}` : ''}${showCompleted ? '&show_completed=true' : ''}`);
       const raw = r.data?.data ?? r.data ?? r;
@@ -580,36 +582,48 @@ export default function KitchenDisplayPage() {
     // Poll SQLite while offline too, so this screen picks up KOT changes another
     // device wrote via inter-device local sync (not just its own optimistic edits).
     // Web has no local SQLite, so don't background-poll when offline there.
-    refetchInterval: isOnline ? 12000 : (IS_ELECTRON ? 4000 : false),
+    refetchInterval: isOnline ? 12000 : 4000,
     staleTime: isOnline ? 5000 : Infinity,
   });
 
-  /* ── socket ── */
+  /* ── socket ──
+     Resilience contract (a dropped kitchen socket must self-heal):
+       • explicit reconnection backoff with jitter so a fleet of KDS screens
+         doesn't stampede the server in lockstep after an outage;
+       • EVERY (re)connection is a brand-new server socket with NO room
+         membership and may have missed events while we were down — so on each
+         connect we ALWAYS (a) re-emit join_outlet to rejoin the outlet room and
+         (b) refetch the pending-KOT list to recover anything missed;
+       • the manager reconnection lifecycle drives the "reconnecting…" indicator;
+       • all socket + manager listeners are removed on unmount. */
   const [socketOk, setSocketOk] = useState(true);
   useEffect(() => {
     if (!outletId || !isOnline) { setSocketOk(false); return; }
-    const socket = io(`${SOCKET_URL}/kitchen`, {
-      auth: { token: localStorage.getItem('accessToken') },
-      transports: ['websocket', 'polling'],
-      withCredentials: true,
+    const socket = connectOutletSocket('/kitchen', outletId, {
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 1000,
       reconnectionDelayMax: 5000,
+      randomizationFactor: 0.5,   // ±50% jitter — de-sync reconnect storms across screens
+      timeout: 20000,
     });
+
     const refresh = () => queryClient.invalidateQueries({ queryKey: ['kds-kots'] });
-    socket.on('connect',    () => { setSocketOk(true); socket.emit('join_outlet', outletId); });
-    socket.on('disconnect', ()  => { setSocketOk(false); refresh(); });
-    socket.io.on('reconnect', () => { setSocketOk(true); refresh(); });
-    const hb = setInterval(() => socket.connected && socket.emit('ping_keepalive'), 20000);
-    socket.on('new_kot', () => {
+
+    // Runs on the first connect AND on every reconnect (socket.io re-emits
+    // 'connect' after a successful reconnection): rejoin the room, then resync.
+    const onConnect = () => {
+      setSocketOk(true);
+      refresh();
+    };
+    const onDisconnect  = () => setSocketOk(false);
+    const onConnectErr  = () => setSocketOk(false);
+
+    const onNewKot = () => {
       refresh();
       if (soundRef.current) { try { new Audio('/notification.mp3').play().catch(() => {}); } catch {} }
-    });
-    socket.on('kot_item_ready',  refresh);
-    socket.on('kot_item_served', refresh);  // partial hand-offs sync across screens (not just on final-item kot_complete)
-    socket.on('kot_complete',    refresh);
-    socket.on('order_cancelled', (data) => {
+    };
+    const onOrderCancelled = (data) => {
       refresh();
       toast((t) => (
         <div style={{ display:'flex', alignItems:'center', gap:12, padding:'12px 16px', background:'#7f1d1d', borderRadius:10, border:'1px solid #ef4444', color:'#fca5a5', fontWeight:600 }}>
@@ -622,8 +636,44 @@ export default function KitchenDisplayPage() {
         </div>
       ), { duration: 10000, position: 'top-center', style: { padding: 0, background: 'transparent', boxShadow: 'none' } });
       if (soundRef.current) { try { new Audio('/cancel_alert.mp3').play().catch(() => {}); } catch {} }
-    });
-    return () => { clearInterval(hb); socket.disconnect(); };
+    };
+
+    // Manager-level reconnection lifecycle → drive the "reconnecting…" banner.
+    // The room rejoin + resync itself is handled by onConnect (which re-fires on
+    // reconnect); these only reflect connection state in the UI.
+    const onReconnectAttempt = () => setSocketOk(false);
+    const onReconnect        = () => setSocketOk(true);
+    const onReconnectError   = () => setSocketOk(false);
+
+    socket.on('connect',        onConnect);
+    socket.on('disconnect',     onDisconnect);
+    socket.on('connect_error',  onConnectErr);
+    socket.on('new_kot',        onNewKot);
+    socket.on('kot_item_ready', refresh);
+    socket.on('kot_item_served', refresh);  // partial hand-offs sync across screens (not just on final-item kot_complete)
+    socket.on('kot_complete',   refresh);
+    socket.on('order_cancelled', onOrderCancelled);
+    socket.io.on('reconnect_attempt', onReconnectAttempt);
+    socket.io.on('reconnect',         onReconnect);
+    socket.io.on('reconnect_error',   onReconnectError);
+
+    const hb = setInterval(() => socket.connected && socket.emit('ping_keepalive'), 20000);
+
+    return () => {
+      clearInterval(hb);
+      socket.off('connect',        onConnect);
+      socket.off('disconnect',     onDisconnect);
+      socket.off('connect_error',  onConnectErr);
+      socket.off('new_kot',        onNewKot);
+      socket.off('kot_item_ready', refresh);
+      socket.off('kot_item_served', refresh);
+      socket.off('kot_complete',   refresh);
+      socket.off('order_cancelled', onOrderCancelled);
+      socket.io.off('reconnect_attempt', onReconnectAttempt);
+      socket.io.off('reconnect',         onReconnect);
+      socket.io.off('reconnect_error',   onReconnectError);
+      socket.disconnect();
+    };
   }, [outletId, queryClient, isOnline]);
 
   /* ── mutations ── */
@@ -639,11 +689,11 @@ export default function KitchenDisplayPage() {
       // Offline (or a mid-flight network drop): write the KOT's new status to local
       // SQLite and let the whole-order sync carry it. Optimistic cache + settle-invalidate
       // are unchanged, so the board reacts identically to the online path.
-      if (IS_ELECTRON && !isOnline) return window.electron.invoke('db-update-kot-status', kotId, st);
+      if (!isOnline) return hybridAPI.updateKotStatus(kotId, st);
       try {
         return await api.put(`/kitchen/kots/${kotId}/status`, { status: st, outlet_id: outletId });
       } catch (e) {
-        if (IS_ELECTRON && isNetworkError(e)) return window.electron.invoke('db-update-kot-status', kotId, st);
+        if (isNetworkError(e)) return hybridAPI.updateKotStatus(kotId, st);
         throw e;
       }
     },
@@ -663,11 +713,11 @@ export default function KitchenDisplayPage() {
   });
   const itemReadyMut = useMutation({
     mutationFn: async ({ kotId, itemId }) => {
-      if (IS_ELECTRON && !isOnline) return window.electron.invoke('db-update-kot-item-status', kotId, itemId, 'ready');
+      if (!isOnline) return hybridAPI.updateKotItemStatus(kotId, itemId, 'ready');
       try {
         return await api.put(`/kitchen/kots/${kotId}/items/${itemId}/ready`, { outlet_id: outletId });
       } catch (e) {
-        if (IS_ELECTRON && isNetworkError(e)) return window.electron.invoke('db-update-kot-item-status', kotId, itemId, 'ready');
+        if (isNetworkError(e)) return hybridAPI.updateKotItemStatus(kotId, itemId, 'ready');
         throw e;
       }
     },
@@ -702,11 +752,11 @@ export default function KitchenDisplayPage() {
   // advance the whole ticket to 'served' so it leaves the board instantly.
   const serveItemMut = useMutation({
     mutationFn: async ({ kotId, itemId }) => {
-      if (IS_ELECTRON && !isOnline) return window.electron.invoke('db-update-kot-item-status', kotId, itemId, 'served');
+      if (!isOnline) return hybridAPI.updateKotItemStatus(kotId, itemId, 'served');
       try {
         return await api.put(`/kitchen/kots/${kotId}/items/${itemId}/serve`, { outlet_id: outletId });
       } catch (e) {
-        if (IS_ELECTRON && isNetworkError(e)) return window.electron.invoke('db-update-kot-item-status', kotId, itemId, 'served');
+        if (isNetworkError(e)) return hybridAPI.updateKotItemStatus(kotId, itemId, 'served');
         throw e;
       }
     },
@@ -738,12 +788,12 @@ export default function KitchenDisplayPage() {
     mutationFn: async ({ orderId, readyKotIds = [] }) => {
       // No single "serve whole order" IPC offline — fan out to per-KOT status writes
       // for every READY station ticket of this order (captured before optimistic flip).
-      const serveOffline = () => Promise.all(readyKotIds.map(id => window.electron.invoke('db-update-kot-status', id, 'served')));
-      if (IS_ELECTRON && !isOnline) return serveOffline();
+      const serveOffline = () => Promise.all(readyKotIds.map(id => hybridAPI.updateKotStatus(id, 'served')));
+      if (!isOnline) return serveOffline();
       try {
         return await api.put(`/kitchen/orders/${orderId}/serve`, { outlet_id: outletId });
       } catch (e) {
-        if (IS_ELECTRON && isNetworkError(e)) return serveOffline();
+        if (isNetworkError(e)) return serveOffline();
         throw e;
       }
     },

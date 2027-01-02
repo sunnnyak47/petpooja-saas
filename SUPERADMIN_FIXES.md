@@ -78,11 +78,11 @@ Running log of every super-admin fix/change, so each item is documented before/w
 **Where:** Super-admin → Invoicing → backend `POST /superadmin/invoices/generate`.
 **Diagnosis (NOT yet a code change):** the message is emitted by `requirePlatformPermission` / `isSuperAdmin` (`backend/src/middleware/auth.middleware.js:175-206`) ONLY when `!isPlatformRole(req.user.role)` — i.e. the acting JWT's `role` is **not a platform role at all** (not `super_admin` / `platform_*`). A genuine `super_admin` bypasses every permission (line 198), so generate would succeed. ⇒ the account being used (Sunnnyt71@gmail.com) is authenticated with a **non-platform role** (e.g. a restaurant `owner`/`admin`) even though the super-admin UI is showing.
 **Multiple-superadmin check:** cannot be run from here (no prod DB access). Verify via the super-admin **All Users** / **Platform Staff** page: confirm which account actually holds `role = 'super_admin'`. If Sunnnyt71@gmail.com is NOT that account, that's the conflict — set its `role` to `super_admin` (or grant it the `platform_billing`/`sa.billing.manage` scope) and re-login to refresh the JWT.
-**ROOT CAUSE FOUND (from Render env):** `SUPERADMIN_EMAIL = sunnnyt71@gmail.com` — so that account IS meant to be the super-admin. But `prisma/seed.js` **renamed** the legacy super-admin's email to `SUPERADMIN_EMAIL`; since `sunnnyt71@gmail.com` already existed (as an owner), the rename hit the `@unique` email constraint and failed — leaving `super_admin` on `admin@petpooja.com` and `sunnnyt71@gmail.com` as a plain owner (403 everywhere). Login builds the JWT from the `is_primary` role (`auth.service:226`).
+**ROOT CAUSE FOUND (from Render env):** `SUPERADMIN_EMAIL = sunnnyt71@gmail.com` — so that account IS meant to be the super-admin. But `prisma/seed.js` **renamed** the legacy super-admin's email to `SUPERADMIN_EMAIL`; since `sunnnyt71@gmail.com` already existed (as an owner), the rename hit the `@unique` email constraint and failed — leaving `super_admin` on `you@example.com` and `sunnnyt71@gmail.com` as a plain owner (403 everywhere). Login builds the JWT from the `is_primary` role (`auth.service:226`).
 
 **Fix (implemented — code + data):**
-- **Seed rewritten** (`prisma/seed.js`): find-or-create the super-admin BY EMAIL (no rename/collision); grant super_admin as the **primary** role; demote the user's other roles; and **demote every other super_admin** (legacy `admin@petpooja.com`). Idempotent — safe to re-run; runs on every Render deploy.
-- **Immediate SQL** provided for Supabase (promote sunnnyt71 to primary super_admin, demote admin@petpooja.com) for a no-deploy fix. After either path: **log out/in** to refresh the JWT.
+- **Seed rewritten** (`prisma/seed.js`): find-or-create the super-admin BY EMAIL (no rename/collision); grant super_admin as the **primary** role; demote the user's other roles; and **demote every other super_admin** (legacy `you@example.com`). Idempotent — safe to re-run; runs on every Render deploy.
+- **Immediate SQL** provided for Supabase (promote sunnnyt71 to primary super_admin, demote you@example.com) for a no-deploy fix. After either path: **log out/in** to refresh the JWT.
 
 **Status:** 🟢 fixed — seed `node --check` OK. Apply via re-seed (next deploy or Render Shell `node prisma/seed.js`) OR the one-off SQL. Resolves SA-004 + SA-008 (audit/error/invoicing) together. No prod DB access from here, so the owner runs the SQL / triggers the re-seed.
 
@@ -109,10 +109,10 @@ Running log of every super-admin fix/change, so each item is documented before/w
 - **Probed the live backend unauthenticated** — `/superadmin/audit-log`, `/monitoring/stats`, `/monitoring/errors`, `/superadmin/invoices/generate` **all return 401** (mounted + auth-required), NOT 404. So **not a deploy gap** either.
 - ⇒ "Could not load data" is a **403** — the acting account (Sunnnyt71@gmail.com) is authenticated but the backend does not see it as `super_admin`. All three endpoints are `sa.audit.view` / `sa.billing.manage`-gated; a true `super_admin` bypasses everything (`auth.middleware:198`).
 
-**Root cause = SA-004.** The **real** super-admin is the seeded account `process.env.SUPERADMIN_EMAIL` (default `admin@petpooja.com`, `prisma/seed.js:80`). Sunnnyt71@gmail.com is a different account whose backend role isn't `super_admin`, while the frontend still renders the super-admin UI off a cached `user.role`.
+**Root cause = SA-004.** The **real** super-admin is the seeded account `process.env.SUPERADMIN_EMAIL` (default `you@example.com`, `prisma/seed.js:80`). Sunnnyt71@gmail.com is a different account whose backend role isn't `super_admin`, while the frontend still renders the super-admin UI off a cached `user.role`.
 
 **Resolution (no code change — data/account):**
-1. **Log in as the real super-admin** (`SUPERADMIN_EMAIL` / `admin@petpooja.com`) → Audit, Error Monitor, and Invoicing all work immediately; OR
+1. **Log in as the real super-admin** (`SUPERADMIN_EMAIL` / `you@example.com`) → Audit, Error Monitor, and Invoicing all work immediately; OR
 2. Grant Sunnnyt71 the `super_admin` role in the DB (add a `user_roles` row: role `super_admin`, `outlet_id = null`) — requires DB access (cannot be done from here); then log out/in to refresh the JWT.
 
 **Status:** 🟡 diagnosed — **not a code fix.** Optional code polish available on request: make the Audit/Error pages show "Your account lacks super-admin permission" instead of the generic "Could not load data" on a 403.

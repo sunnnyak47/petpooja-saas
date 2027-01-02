@@ -67,6 +67,14 @@ export function useDynamicPricing() {
     qc.invalidateQueries({ queryKey: PRICING_KEYS.analytics(outletId) });
   };
 
+  const createMut = useMutation({
+    mutationFn: (payload) => api.post('/pricing/rules', { ...payload, outlet_id: outletId }),
+    onSuccess: invalidate,
+  });
+  const deleteMut = useMutation({
+    mutationFn: (ruleId) => api.delete(`/pricing/rules/${ruleId}`, { params: { outlet_id: outletId } }),
+    onSuccess: invalidate,
+  });
   const toggleMut = useMutation({
     // toggleRuleSchema requires outlet_id in the BODY.
     mutationFn: (ruleId) => api.post(`/pricing/rules/${ruleId}/toggle`, { outlet_id: outletId }),
@@ -94,6 +102,10 @@ export function useDynamicPricing() {
     isRefetching: rulesQuery.isRefetching || liveQuery.isRefetching || analyticsQuery.isRefetching,
     refetch: () => { rulesQuery.refetch(); liveQuery.refetch(); analyticsQuery.refetch(); },
 
+    createRule: (payload) => createMut.mutateAsync(payload),
+    isCreating: createMut.isPending,
+    deleteRule: (ruleId) => deleteMut.mutateAsync(ruleId),
+    isDeleting: deleteMut.isPending,
     toggleRule: (ruleId) => toggleMut.mutateAsync(ruleId),
     isToggling: toggleMut.isPending,
     togglingId: toggleMut.isPending ? toggleMut.variables : null,

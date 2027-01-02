@@ -54,7 +54,7 @@ router.post('/profile/toggle-live', authenticate, enforceOutletScope, validate(t
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const result = await ondcService.toggleLive(outletId, req.body.live);
-    sendSuccess(res, result, req.body.live ? 'Store is now LIVE on ONDC!' : 'Store taken offline');
+    sendSuccess(res, { ...result, simulation: true, not_live: true }, req.body.live ? 'Store marked live (simulation — ONDC integration is not live yet)' : 'Store taken offline');
   } catch (e) { next(e); }
 });
 
@@ -72,7 +72,7 @@ router.get('/orders', authenticate, enforceOutletScope, async (req, res, next) =
 // user could mutate another outlet's ONDC order (owner/super_admin stay unscoped).
 router.post('/orders/:id/accept', authenticate, enforceOutletScope, validate(acceptOndcOrderSchema), async (req, res, next) => {
   try {
-    const scopedOutletId = ['super_admin', 'owner'].includes(req.user.role) ? undefined : req.user.outlet_id;
+    const scopedOutletId = req.user; // actor: owner = own chain only (Batch 3A)
     const result = await ondcService.acceptOrder(req.params.id, req.body.prep_time_minutes, scopedOutletId);
     sendSuccess(res, result, 'Order accepted');
   } catch (e) { next(e); }
@@ -81,7 +81,7 @@ router.post('/orders/:id/accept', authenticate, enforceOutletScope, validate(acc
 /** POST /api/ondc/orders/:id/reject — reject order */
 router.post('/orders/:id/reject', authenticate, enforceOutletScope, validate(rejectOndcOrderSchema), async (req, res, next) => {
   try {
-    const scopedOutletId = ['super_admin', 'owner'].includes(req.user.role) ? undefined : req.user.outlet_id;
+    const scopedOutletId = req.user; // actor: owner = own chain only (Batch 3A)
     const result = await ondcService.rejectOrder(req.params.id, req.body.reason, scopedOutletId);
     sendSuccess(res, result, 'Order rejected');
   } catch (e) { next(e); }
@@ -90,7 +90,7 @@ router.post('/orders/:id/reject', authenticate, enforceOutletScope, validate(rej
 /** PATCH /api/ondc/orders/:id/status — update order status */
 router.patch('/orders/:id/status', authenticate, enforceOutletScope, validate(updateOndcOrderStatusSchema), async (req, res, next) => {
   try {
-    const scopedOutletId = ['super_admin', 'owner'].includes(req.user.role) ? undefined : req.user.outlet_id;
+    const scopedOutletId = req.user; // actor: owner = own chain only (Batch 3A)
     const result = await ondcService.updateOrderStatus(req.params.id, req.body.status, scopedOutletId);
     sendSuccess(res, result, 'Order status updated');
   } catch (e) { next(e); }
@@ -121,6 +121,8 @@ router.post('/webhook', async (req, res, next) => {
 // against another tenant's outlet.
 router.post('/simulate-order', authenticate, enforceOutletScope, validate(simulateOndcOrderSchema), async (req, res, next) => {
   try {
+    const { assertSimulationAllowed } = require('../../utils/simulation');
+    assertSimulationAllowed('ONDC order simulation');
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const profile = await ondcService.getSellerProfile(outletId);
     const { getDbClient } = require('../../config/database');
@@ -140,7 +142,7 @@ router.post('/simulate-order', authenticate, enforceOutletScope, validate(simula
         await getDbClient().ondcSellerProfile.update({ where: { id: profile.id }, data: originalState });
       }
     }
-    sendSuccess(res, result, 'Test ONDC order simulated');
+    sendSuccess(res, result, 'Test ONDC order simulated (simulation — not a live order)');
   } catch (e) { next(e); }
 });
 

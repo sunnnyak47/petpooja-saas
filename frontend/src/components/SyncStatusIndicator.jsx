@@ -9,8 +9,12 @@ const SyncStatusIndicator = () => {
     if (!window.electron) return
 
     const unsubscribe = window.electron.onSyncStatus((data) => {
+      // Background refreshes and idle ticks are routine: only surface uploads
+      // of the operator's own work and failures.
+      const worthShowing = ['uploading', 'error'].includes(data?.status)
+        || (data?.status === 'done' && !/Synced: 0, Failed: 0/.test(data?.message || ''))
       setSyncStatus(data)
-      setVisible(true)
+      setVisible(worthShowing)
     })
 
     return () => {
@@ -45,7 +49,7 @@ const SyncStatusIndicator = () => {
 
   return (
     <div className={`
-      fixed bottom-4 right-4 z-[9999]
+      fixed bottom-4 left-1/2 -translate-x-1/2 z-[9999] pointer-events-none
       ${cfg.bg} text-white backdrop-blur-sm
       px-4 py-2.5 rounded-xl text-xs
       font-medium shadow-lg

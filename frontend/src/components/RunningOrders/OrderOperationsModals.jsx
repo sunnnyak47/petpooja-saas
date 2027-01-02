@@ -7,6 +7,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import api from '../../lib/api';
+import hybridAPI, { isNetworkError } from '../../api/offlineAPI';
+import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import Modal from '../Modal';
 import toast from 'react-hot-toast';
 import { useCurrency } from '../../hooks/useCurrency';
@@ -19,6 +21,22 @@ import {
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * Runs a change in the cloud, or on this device when there is no connection.
+ * @param {boolean} isOnline
+ * @param {() => Promise<*>} cloud
+ * @param {() => Promise<*>} device
+ */
+async function cloudOrDevice(isOnline, cloud, device) {
+  if (!isOnline) return device();
+  try {
+    return await cloud();
+  } catch (err) {
+    if (isNetworkError(err)) return device();
+    throw err;
+  }
+}
 
 function Spinner() {
   return <Loader2 className="w-4 h-4 animate-spin" />;
@@ -93,6 +111,7 @@ function SecondaryButton({ onClick, disabled, children }) {
 // ---------------------------------------------------------------------------
 
 export function TransferTableModal({ isOpen, onClose, order, outletId, onSuccess }) {
+  const isOnline = useOnlineStatus();
   const [selectedTableId, setSelectedTableId] = useState(null);
   const [inlineError, setInlineError] = useState('');
 
@@ -105,28 +124,32 @@ export function TransferTableModal({ isOpen, onClose, order, outletId, onSuccess
   }, [isOpen]);
 
   const { data: tablesData, isLoading: tablesLoading } = useQuery({
-    queryKey: ['tables-available', outletId],
-    // Correct route is /kitchen/tables (what TablesPage/POS use); bare /tables 404s -> empty
-    // list. listTables honors ?status=available, so this returns only the free tables.
-    queryFn: () => api.get(`/kitchen/tables?outlet_id=${outletId}&status=available`),
+    queryKey: ['tables-available', outletId, isOnline],
+    queryFn: () => hybridAPI.getLiveTables(outletId),
     enabled: isOpen && !!outletId,
-    select: (res) => (Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : (res?.data?.tables || res?.tables || []))),
+    staleTime: 0,
+    select: (res) => {
+      const list = Array.isArray(res) ? res : (res?.data?.tables || res?.data || res?.tables || []);
+      return list.filter((t) => t.status === 'available');
+    },
   });
 
   const tables = Array.isArray(tablesData) ? tablesData : [];
 
   const transferMutation = useMutation({
     mutationFn: () =>
-      api.post(`/orders/${order.id}/transfer-table`, {
-        target_table_id: selectedTableId,
-      }),
+      cloudOrDevice(
+        isOnline,
+        () => api.post(`/orders/${order.id}/transfer-table`, { target_table_id: selectedTableId }),
+        () => hybridAPI.transferTable(order.id, selectedTableId, tables.find((t) => t.id === selectedTableId)?.table_number),
+      ),
     onSuccess: () => {
       toast.success('Table transferred!');
       onSuccess?.();
       onClose();
     },
     onError: (err) => {
-      const msg = err?.message || 'Failed to transfer table';
+      const msg = err?.response?.data?.message || err?.message || 'Failed to transfer table';
       setInlineError(msg);
       toast.error(msg);
     },
@@ -198,7 +221,7 @@ export function TransferTableModal({ isOpen, onClose, order, outletId, onSuccess
                 )}
                 <span className="text-base font-bold">{table.table_number}</span>
                 <span className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  Cap: {table.capacity}
+                  Cap: {table.seating_capacity ?? table.capacity ?? "—"}
                 </span>
                 <span className="flex items-center gap-1 text-xs mt-1">
                   <span
@@ -239,6 +262,7 @@ export function TransferTableModal({ isOpen, onClose, order, outletId, onSuccess
 // ---------------------------------------------------------------------------
 
 export function MergeOrdersModal({ isOpen, onClose, order, outletId, onSuccess }) {
+  const isOnline = useOnlineStatus();
   const { format } = useCurrency();
   const [selectedId, setSelectedId] = useState(null);
   const [inlineError, setInlineError] = useState('');
@@ -251,32 +275,36 @@ export function MergeOrdersModal({ isOpen, onClose, order, outletId, onSuccess }
   }, [isOpen]);
 
   const { data: ordersData, isLoading: ordersLoading } = useQuery({
-    queryKey: ['active-orders-merge', outletId],
-    queryFn: () =>
-      api.get(
-        `/orders?outlet_id=${outletId}&status=created,confirmed,held,billed,ready&limit=50`
-      ),
+    queryKey: ['active-orders-merge', outletId, isOnline],
+    queryFn: () => cloudOrDevice(
+      isOnline,
+      () => api.get(`/orders?outlet_id=${outletId}&status=created,confirmed,held,billed,ready&limit=50`),
+      () => hybridAPI.getOrders(outletId),
+    ),
     enabled: isOpen && !!outletId,
-    select: (res) => res?.data?.orders || res?.orders || res?.data || [],
+    staleTime: 0,
+    select: (res) => res?.data?.orders || res?.orders || res?.data || res || [],
   });
 
   const otherOrders = Array.isArray(ordersData)
-    ? ordersData.filter((o) => o.id !== order?.id)
+    ? ordersData.filter((o) => o.id !== order?.id && !o.is_paid
+      && ['created', 'active', 'confirmed', 'held', 'billed', 'ready'].includes(o.status))
     : [];
 
   const mergeMutation = useMutation({
     mutationFn: () =>
-      api.post(`/orders/${order.id}/merge`, {
-        target_order_id: selectedId,
-        outlet_id: outletId,
-      }),
+      cloudOrDevice(
+        isOnline,
+        () => api.post(`/orders/${order.id}/merge`, { target_order_id: selectedId }),
+        () => hybridAPI.mergeOrders(order.id, selectedId),
+      ),
     onSuccess: () => {
       toast.success('Orders merged!');
       onSuccess?.();
       onClose();
     },
     onError: (err) => {
-      const msg = err?.message || 'Failed to merge orders';
+      const msg = err?.response?.data?.message || err?.message || 'Failed to merge orders';
       setInlineError(msg);
       toast.error(msg);
     },
@@ -661,15 +689,9 @@ export function CustomerAssignModal({ isOpen, onClose, order, outletId, onSucces
       onClose();
     },
     onError: (err) => {
-      // If endpoint doesn't exist yet, inform user and still close gracefully
-      if (err?.response?.status === 404 || err?.response?.status === 405 ||
-          err?.message?.includes('404') || err?.message?.includes('405')) {
-        toast.error('Endpoint not available — use POS to assign customer');
-      } else {
-        const msg = err?.message || 'Failed to assign customer';
-        setInlineError(msg);
-        toast.error(msg);
-      }
+      const msg = err?.response?.data?.message || err?.message || 'Failed to assign customer';
+      setInlineError(msg);
+      toast.error(msg);
     },
   });
 

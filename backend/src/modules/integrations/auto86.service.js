@@ -15,6 +15,7 @@
  * @module modules/integrations/auto86.service
  */
 
+const { stockQuantity } = require('../../utils/units');
 const prisma = require('../../config/database').getDbClient();
 const agg = require('./aggregator.service');
 const logger = require('../../config/logger');
@@ -78,7 +79,7 @@ function canMake(item, stockMap) {
   const ingredients = item?.recipe?.ingredients;
   if (!ingredients || ingredients.length === 0) return true;
   return ingredients.every(
-    (ing) => (stockMap[ing.inventory_item_id] ?? 0) >= Number(ing.quantity)
+    (ing) => (stockMap[ing.inventory_item_id] ?? 0) >= stockQuantity(ing)
   );
 }
 
@@ -108,7 +109,7 @@ function _limitingIngredient(item, stockMap) {
   let best = null; // { name, current, required, servings }
   for (const ing of ingredients) {
     const current = stockMap[ing.inventory_item_id] ?? 0;
-    const required = Number(ing.quantity);
+    const required = stockQuantity(ing);
     const servings = required > 0 ? current / required : Infinity;
     const name = ing.inventory_item?.name || 'Unknown';
     const candidate = { name, current, required, servings };
@@ -126,7 +127,7 @@ function _stockStatus(item, stockMap, makeable) {
   const ingredients = item?.recipe?.ingredients || [];
   for (const ing of ingredients) {
     const current = stockMap[ing.inventory_item_id] ?? 0;
-    const required = Number(ing.quantity);
+    const required = stockQuantity(ing);
     if (required > 0 && current / required < LOW_SERVINGS_THRESHOLD) return 'low';
   }
   return 'ok';
@@ -202,7 +203,7 @@ async function evaluateAvailability(outletId, menuItemIds = null) {
 
     const items = await prisma.menuItem.findMany({
       where,
-      include: { recipe: { include: { ingredients: true } } },
+      include: { recipe: { include: { ingredients: { include: { inventory_item: { select: { unit: true } } } } } } },
     });
 
     const stockMap = await _buildStockMap(outletId);

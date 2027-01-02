@@ -6,6 +6,7 @@ import { useRouter } from 'expo-router';
 import { useTheme } from '../../src/context/ThemeContext';
 
 const tiles = [
+  { label: 'Open POS', icon: 'tablet-landscape', route: '/(tabs)/dashboard' },
   { label: 'Inventory', icon: 'layers', route: '/(owner)/inventory' },
   { label: 'Cash Recon', icon: 'cash', route: '/(owner)/cash-recon' },
   { label: 'Approvals', icon: 'checkmark-circle', route: '/(owner)/approvals' },
@@ -16,6 +17,7 @@ const tiles = [
   { label: 'Activity Log', icon: 'document-text', route: '/(owner)/activity-log' },
   { label: 'Support', icon: 'help-circle', route: '/(owner)/support' },
   { label: 'Profile', icon: 'person-circle', route: '/(owner)/profile' },
+  { label: 'Privacy', icon: 'shield-checkmark', route: '/(owner)/policy' },
 ];
 
 export default function MoreScreen() {

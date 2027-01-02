@@ -44,3 +44,9 @@ export function formatCurrencyStatic(amount, currency = 'INR') {
   }
   return `₹${num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
+
+/** Amount without a symbol: cents shown only when there are any (18.90, 250). */
+export function trimAmount(amount) {
+  const num = Math.round(Number(amount || 0) * 100) / 100;
+  return Number.isInteger(num) ? String(num) : num.toFixed(2);
+}

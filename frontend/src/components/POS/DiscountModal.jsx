@@ -5,6 +5,7 @@
  */
 import { useState, useEffect, useCallback } from 'react';
 import { useMutation } from '@tanstack/react-query';
+import { useSelector } from 'react-redux';
 import api from '../../lib/api';
 import hybridAPI, { isNetworkError } from '../../api/offlineAPI';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
@@ -163,7 +164,9 @@ export default function DiscountModal({
   })();
 
   function bogoDiscountAmount() {
-    if (cartItems && cartItems.length > 0) {
+    // One item on its own is not "buy one, get one".
+    const units = (cartItems || []).reduce((sum, item) => sum + Number(item.quantity || 1), 0);
+    if (units >= 2) {
       const cheapest = cartItems.reduce((min, item) => {
         const price = Number(item.price || item.selling_price || 0);
         return price < min ? price : min;
@@ -175,13 +178,20 @@ export default function DiscountModal({
   }
 
   const bogoItem = (() => {
-    if (!cartItems || cartItems.length === 0) return null;
+    if (bogoDiscountAmount() <= 0) return null;
     return cartItems.reduce((min, item) => {
       const price = Number(item.price || item.selling_price || 0);
       const minPrice = Number(min?.price || min?.selling_price || Infinity);
       return price < minPrice ? item : min;
     }, null);
   })();
+
+  // Owners discount freely and managers up to their standard limit, matching
+  // the caps the server enforces. Everyone else needs a PIN.
+  const role = useSelector((st) => st.auth?.user?.role);
+  const pinFreePercent = { super_admin: 100, owner: 100, manager: 30 }[role] || 0;
+  const discountPercent = cartSubtotal > 0 ? (previewDiscountAmount / cartSubtotal) * 100 : 0;
+  const needsPin = pinFreePercent === 0 || discountPercent > pinFreePercent + 0.001;
 
   /* ── mutations ── */
 
@@ -199,29 +209,32 @@ export default function DiscountModal({
     },
   });
 
-  // Validate Coupon
+  // Validate Coupon — backend route is POST /discounts/validate
+  // { code, outlet_id, order_total } -> { valid, discount:{type,value,discountAmount} }
+  // or { valid:false, message }. An invalid code is an error, never a
+  // silent "manual override" discount.
   const validateCouponMutation = useMutation({
     mutationFn: (code) =>
-      api.get('/discounts/validate', { params: { code, outlet_id: outletId } }).then(r => r.data),
+      api.post('/discounts/validate', { code, outlet_id: outletId, order_total: cartSubtotal || 0 }).then(r => r.data),
     onSuccess: (data) => {
-      setCouponResult(data);
+      const result = data?.data ?? data;
+      if (!result?.valid || !result.discount) {
+        setCouponResult(null);
+        setCouponError(result?.message || 'Invalid coupon code');
+        return;
+      }
+      setCouponResult({
+        discountAmount: result.discount.discountAmount ?? 0,
+        discount_type: result.discount.type || 'flat',
+        discount_value: result.discount.value ?? result.discount.discountAmount ?? 0,
+        reason: `Coupon: ${couponCode}${result.discount.name ? ` (${result.discount.name})` : ''}`,
+      });
       setCouponError('');
       toast.success('Coupon validated!');
     },
     onError: (err) => {
-      if (err?.response?.status === 404) {
-        // Treat as manual override
-        setCouponResult({
-          manual: true,
-          discountAmount: 0,
-          reason: `Coupon: ${couponCode}`,
-        });
-        setCouponError('');
-        toast('Coupon not found — will apply as manual override.', { icon: 'ℹ️' });
-      } else {
-        setCouponError(err?.response?.data?.message || 'Validation failed');
-        setCouponResult(null);
-      }
+      setCouponError(err?.response?.data?.message || err?.message || 'Validation failed');
+      setCouponResult(null);
     },
   });
 
@@ -237,13 +250,13 @@ export default function DiscountModal({
   // Apply discount to existing order
   const applyToOrderMutation = useMutation({
     mutationFn: async (payload) => {
-      if (IS_ELECTRON && !isOnline) return applyDiscountOffline(payload);
+      if (!isOnline) return applyDiscountOffline(payload);
       try {
         return (await api.post(`/orders/${orderId}/apply-discount`, payload)).data;
       } catch (err) {
         // Backend briefly unreachable → apply the discount locally so a blip never
         // blocks it. Real HTTP errors re-throw; browser (non-Electron) is untouched.
-        if (IS_ELECTRON && isNetworkError(err)) return applyDiscountOffline(payload);
+        if (isNetworkError(err)) return applyDiscountOffline(payload);
         throw err;
       }
     },
@@ -261,11 +274,11 @@ export default function DiscountModal({
   const removeFromOrderMutation = useMutation({
     mutationFn: async () => {
       const payload = { discount_type: 'flat', discount_value: 0, discount_reason: 'Discount removed' };
-      if (IS_ELECTRON && !isOnline) return applyDiscountOffline(payload);
+      if (!isOnline) return applyDiscountOffline(payload);
       try {
         return (await api.post(`/orders/${orderId}/apply-discount`, payload)).data;
       } catch (err) {
-        if (IS_ELECTRON && isNetworkError(err)) return applyDiscountOffline(payload);
+        if (isNetworkError(err)) return applyDiscountOffline(payload);
         throw err;
       }
     },
@@ -282,6 +295,7 @@ export default function DiscountModal({
   /* ── event handlers ── */
 
   function handleVerifyPin() {
+    if (!isOnline) { toast.error('Manager PIN cannot be verified offline. Reconnect to authorise a discount.'); return; }
     if (pin.length < 4) {
       toast.error('PIN must be at least 4 digits');
       return;
@@ -290,6 +304,7 @@ export default function DiscountModal({
   }
 
   function handleValidateCoupon() {
+    if (!isOnline) { setCouponError('Coupons cannot be validated offline. Reconnect or use a manual discount.'); return; }
     if (!couponCode.trim()) {
       toast.error('Enter a coupon code');
       return;
@@ -303,6 +318,7 @@ export default function DiscountModal({
         discount_type: 'percentage',
         discount_value: numValue,
         discount_reason: reason,
+        manager_pin: pinVerified ? pin : undefined,
       };
     }
     if (activeTab === 'flat') {
@@ -310,6 +326,7 @@ export default function DiscountModal({
         discount_type: 'flat',
         discount_value: numValue,
         discount_reason: reason,
+        manager_pin: pinVerified ? pin : undefined,
       };
     }
     if (activeTab === 'bogo') {
@@ -317,17 +334,10 @@ export default function DiscountModal({
         discount_type: 'flat',
         discount_value: bogoDiscountAmount(),
         discount_reason: 'BOGO — Cheapest item free',
+        manager_pin: pinVerified ? pin : undefined,
       };
     }
     if (activeTab === 'coupon' && couponResult) {
-      if (couponResult.manual) {
-        return {
-          discount_type: 'flat',
-          discount_value: 0,
-          discount_reason: couponResult.reason,
-          coupon_code: couponCode,
-        };
-      }
       return {
         discount_type: couponResult.discount_type || 'flat',
         discount_value: couponResult.discount_value ?? couponResult.discountAmount ?? 0,
@@ -352,14 +362,22 @@ export default function DiscountModal({
         toast.error('A reason is required — it feeds the discount audit trail');
         return;
       }
-      if (!pinVerified) {
+      if (needsPin && !pinVerified) {
         toast.error('Manager PIN must be verified before applying a discount');
         return;
       }
     }
-    if (activeTab === 'bogo' && bogoDiscountAmount() <= 0) {
-      toast.error('No eligible items for BOGO — add at least two items');
-      return;
+    if (activeTab === 'bogo') {
+      if (bogoDiscountAmount() <= 0) {
+        toast.error('No eligible items for BOGO — add at least two items');
+        return;
+      }
+      // BOGO is a flat manual discount server-side and role-capped; without a
+      // manager PIN a cashier/waiter punch 403s at order time (Batch 6).
+      if (needsPin && !pinVerified) {
+        toast.error('Manager PIN must be verified before applying BOGO');
+        return;
+      }
     }
     if (activeTab === 'coupon' && !couponResult) {
       toast.error('Validate a coupon code first');
@@ -380,6 +398,7 @@ export default function DiscountModal({
         value: payload.discount_value,
         reason: payload.discount_reason,
         coupon_code: payload.coupon_code,
+        manager_pin: payload.manager_pin,
       });
       toast.success('Discount staged for order');
       onClose();
@@ -401,17 +420,17 @@ export default function DiscountModal({
     if (activeTab === 'percent') {
       if (!numValue || numValue <= 0 || numValue > 100) return false;
       if (!reason.trim()) return false;
-      if (!pinVerified) return false;
+      if (needsPin && !pinVerified) return false;
       return true;
     }
     if (activeTab === 'flat') {
       if (!numValue || numValue <= 0) return false;
       if (!reason.trim()) return false;
-      if (!pinVerified) return false;
+      if (needsPin && !pinVerified) return false;
       return true;
     }
     if (activeTab === 'bogo') {
-      return bogoDiscountAmount() > 0;
+      return bogoDiscountAmount() > 0 && (!needsPin || pinVerified);
     }
     if (activeTab === 'coupon') {
       return !!couponResult;
@@ -424,10 +443,45 @@ export default function DiscountModal({
     removeFromOrderMutation.isPending ||
     verifyPinMutation.isPending;
 
+  const pinSection = !needsPin ? null : !pinVerified ? (
+            <>
+              <PinInput pin={pin} onChange={setPin} disabled={verifyPinMutation.isPending} />
+              <button
+                onClick={handleVerifyPin}
+                disabled={verifyPinMutation.isPending}
+                className="w-full mt-2 py-2.5 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2"
+                style={{
+                  background: pin.length >= 4 ? 'var(--accent)' : 'var(--bg-hover)',
+                  color: pin.length >= 4 ? '#fff' : 'var(--text-secondary)',
+                  opacity: verifyPinMutation.isPending ? 0.7 : 1,
+                  cursor: verifyPinMutation.isPending ? 'not-allowed' : 'pointer',
+                }}
+              >
+                <Lock className="w-4 h-4" />
+                {verifyPinMutation.isPending ? 'Verifying…' : 'Verify PIN'}
+              </button>
+            </>
+          ) : (
+            <div
+              className="flex items-center gap-2 mt-4 px-4 py-2.5 rounded-xl text-sm font-semibold"
+              style={{ background: 'color-mix(in srgb, var(--success) 15%, transparent)', color: 'var(--success, #16a34a)' }}
+            >
+              <Check className="w-4 h-4" />
+              Manager PIN verified
+            </div>
+  );
+
   /* ── render ── */
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Apply Discount" size="md">
+      {!isOnline && (
+        <p role="status" className="text-xs font-semibold px-3 py-2 rounded-xl mb-4" style={{ background: 'rgba(180,83,9,0.12)', color: '#b45309' }}>
+          {needsPin
+            ? 'Offline: manager PIN and coupons cannot be verified, so new discounts are unavailable until reconnect. Removing an existing discount still works.'
+            : 'Offline: coupons cannot be verified until reconnect. Percentage and flat discounts still work.'}
+        </p>
+      )}
       {/* ── Tab Row ── */}
       <div
         className="flex rounded-xl p-1 mb-5 gap-1"
@@ -513,34 +567,7 @@ export default function DiscountModal({
             />
           )}
 
-          {/* PIN — only shown if not yet verified */}
-          {!pinVerified ? (
-            <>
-              <PinInput pin={pin} onChange={setPin} disabled={verifyPinMutation.isPending} />
-              <button
-                onClick={handleVerifyPin}
-                disabled={verifyPinMutation.isPending}
-                className="w-full mt-2 py-2.5 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2"
-                style={{
-                  background: pin.length >= 4 ? 'var(--accent)' : 'var(--bg-hover)',
-                  color: pin.length >= 4 ? '#fff' : 'var(--text-secondary)',
-                  opacity: verifyPinMutation.isPending ? 0.7 : 1,
-                  cursor: verifyPinMutation.isPending ? 'not-allowed' : 'pointer',
-                }}
-              >
-                <Lock className="w-4 h-4" />
-                {verifyPinMutation.isPending ? 'Verifying…' : 'Verify PIN'}
-              </button>
-            </>
-          ) : (
-            <div
-              className="flex items-center gap-2 mt-4 px-4 py-2.5 rounded-xl text-sm font-semibold"
-              style={{ background: 'color-mix(in srgb, var(--success) 15%, transparent)', color: 'var(--success, #16a34a)' }}
-            >
-              <Check className="w-4 h-4" />
-              Manager PIN verified
-            </div>
-          )}
+          {pinSection}
         </div>
       )}
 
@@ -602,34 +629,7 @@ export default function DiscountModal({
             />
           )}
 
-          {/* PIN */}
-          {!pinVerified ? (
-            <>
-              <PinInput pin={pin} onChange={setPin} disabled={verifyPinMutation.isPending} />
-              <button
-                onClick={handleVerifyPin}
-                disabled={verifyPinMutation.isPending}
-                className="w-full mt-2 py-2.5 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2"
-                style={{
-                  background: pin.length >= 4 ? 'var(--accent)' : 'var(--bg-hover)',
-                  color: pin.length >= 4 ? '#fff' : 'var(--text-secondary)',
-                  opacity: verifyPinMutation.isPending ? 0.7 : 1,
-                  cursor: verifyPinMutation.isPending ? 'not-allowed' : 'pointer',
-                }}
-              >
-                <Lock className="w-4 h-4" />
-                {verifyPinMutation.isPending ? 'Verifying…' : 'Verify PIN'}
-              </button>
-            </>
-          ) : (
-            <div
-              className="flex items-center gap-2 mt-4 px-4 py-2.5 rounded-xl text-sm font-semibold"
-              style={{ background: 'color-mix(in srgb, var(--success) 15%, transparent)', color: 'var(--success, #16a34a)' }}
-            >
-              <Check className="w-4 h-4" />
-              Manager PIN verified
-            </div>
-          )}
+          {pinSection}
         </div>
       )}
 
@@ -669,9 +669,7 @@ export default function DiscountModal({
               </>
             ) : (
               <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                {cartSubtotal > 0
-                  ? 'The cheapest item in your cart will be made free.'
-                  : 'Add items to your cart first.'}
+                Add at least two items first.
               </p>
             )}
           </div>
@@ -685,12 +683,7 @@ export default function DiscountModal({
             />
           )}
 
-          <p
-            className="text-xs mt-3 text-center"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            No manager PIN required for BOGO
-          </p>
+          {pinSection}
         </div>
       )}
 
@@ -738,7 +731,7 @@ export default function DiscountModal({
             </p>
           )}
 
-          {couponResult && !couponResult.manual && (
+          {couponResult && (
             <div
               className="rounded-xl p-4 mb-3 flex items-center gap-3"
               style={{ background: 'color-mix(in srgb, var(--success) 15%, transparent)', border: '1px solid var(--success, #16a34a)' }}
@@ -755,22 +748,6 @@ export default function DiscountModal({
             </div>
           )}
 
-          {couponResult?.manual && (
-            <div
-              className="rounded-xl p-4 mb-3 flex items-center gap-3"
-              style={{ background: 'color-mix(in srgb, var(--warning) 15%, transparent)', border: '1px solid var(--warning, #ca8a04)' }}
-            >
-              <Ticket className="w-5 h-5 flex-shrink-0" style={{ color: 'var(--warning, #ca8a04)' }} />
-              <div>
-                <p className="text-sm font-bold" style={{ color: 'var(--warning, #ca8a04)' }}>
-                  Manual override
-                </p>
-                <p className="text-xs" style={{ color: 'var(--warning, #ca8a04)' }}>
-                  Code not found in system — will be recorded as "{couponResult.reason}"
-                </p>
-              </div>
-            </div>
-          )}
 
           {couponResult && couponResult.discountAmount > 0 && (
             <PreviewBox
@@ -792,7 +769,7 @@ export default function DiscountModal({
 
       {/* ── Action Buttons ── */}
       <div className="flex gap-3 mt-6">
-        {currentDiscount && (
+        {currentDiscount?.type && (
           <button
             onClick={handleRemove}
             disabled={isBusy}
@@ -826,7 +803,7 @@ export default function DiscountModal({
       </div>
 
       {/* ── Current Discount Badge ── */}
-      {currentDiscount && (
+      {currentDiscount?.type && (
         <div
           className="mt-4 px-4 py-2.5 rounded-xl text-xs font-medium flex items-center gap-2"
           style={{

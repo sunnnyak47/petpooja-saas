@@ -70,6 +70,7 @@ function ScoreRing({ score, size = 56 }) {
 
 /* ─── Alert Card ──────────────────────────────────────────── */
 function AlertCard({ alert, outletId, onAction }) {
+  const { symbol } = useCurrency();
   const [expanded,    setExpanded]    = useState(false);
   const [resolveNote, setResolveNote] = useState('');
   const [resolving,   setResolving]   = useState(false);
@@ -142,7 +143,7 @@ function AlertCard({ alert, outletId, onAction }) {
                   <span className="text-xs bg-surface-800 text-surface-400 px-2 py-0.5 rounded-full border border-surface-700">{ev.cancel_pct}% cancel rate</span>
                 )}
                 {ev.total_amount !== undefined && (
-                  <span className="text-xs bg-surface-800 text-surface-400 px-2 py-0.5 rounded-full border border-surface-700">{symbol}{Number(ev.total_amount).toFixed(0)} at risk</span>
+                  <span className="text-xs bg-surface-800 text-surface-400 px-2 py-0.5 rounded-full border border-surface-700">{symbol}{Number(ev.total_amount).toFixed(2)} at risk</span>
                 )}
                 {ev.discount_count !== undefined && (
                   <span className="text-xs bg-surface-800 text-surface-400 px-2 py-0.5 rounded-full border border-surface-700">{ev.discount_count} discounted orders</span>
@@ -295,9 +296,9 @@ export default function FraudDetectionPage() {
   });
 
   const invalidate = () => {
-    qc.invalidateQueries(['fraud-alerts', outletId]);
-    qc.invalidateQueries(['fraud-stats', outletId]);
-    qc.invalidateQueries(['fraud-risks', outletId]);
+    qc.invalidateQueries({ queryKey: ['fraud-alerts', outletId] });
+    qc.invalidateQueries({ queryKey: ['fraud-stats', outletId] });
+    qc.invalidateQueries({ queryKey: ['fraud-risks', outletId] });
   };
 
   const handleScan = async () => {

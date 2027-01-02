@@ -7,8 +7,8 @@
  * step ran `prisma/seed.js` — so changing the SuperAdmin password is just:
  * set the env vars → restart.
  *
- * It only ever touches the single MASTER owner account (the configured email or
- * the legacy `admin@petpooja.com`); it never disturbs additional platform_staff
+ * It only ever touches the single MASTER owner account (the configured email);
+ * it never disturbs additional platform_staff
  * super_admins created via the Platform Staff UI. Failures are logged, never fatal.
  *
  * @module bootstrap/ensureSuperAdmin
@@ -21,8 +21,10 @@ const logger = require('../config/logger');
 async function ensureSuperAdmin() {
   const email = (process.env.SUPERADMIN_EMAIL || '').toLowerCase().trim();
   const password = process.env.SUPERADMIN_PASSWORD || '';
-  // Opt-in only — do nothing unless both are explicitly configured.
-  if (!email || !password) return;
+  const phone = String(process.env.SUPERADMIN_PHONE || '').trim();
+  // Opt-in only — do nothing unless all three are explicitly configured.
+  // No hardcoded fallback credentials exist (see SECURITY_P0.md).
+  if (!email || !password || !phone) return;
 
   try {
     const saRole = await prisma.role.findUnique({ where: { name: 'super_admin' } });
@@ -33,12 +35,12 @@ async function ensureSuperAdmin() {
 
     const passwordHash = await bcrypt.hash(password, 12);
 
-    // The master owner = the configured email, or the legacy default — and it
+    // The master owner = the configured email only — and it
     // must currently hold the platform super_admin role. Never another staff SA.
     const master = await prisma.user.findFirst({
       where: {
         is_deleted: false,
-        OR: [{ email }, { email: 'admin@petpooja.com' }],
+        email,
         user_roles: { some: { is_deleted: false, outlet_id: null, role: { name: 'super_admin' } } },
       },
     });
@@ -49,7 +51,7 @@ async function ensureSuperAdmin() {
         data: {
           email,
           password_hash: passwordHash,
-          ...(process.env.SUPERADMIN_PHONE ? { phone: String(process.env.SUPERADMIN_PHONE).trim() } : {}),
+          phone,
           is_active: true, is_deleted: false, failed_login_attempts: 0, locked_until: null,
         },
       });
@@ -59,7 +61,7 @@ async function ensureSuperAdmin() {
         data: {
           full_name: 'Global Software Owner',
           email,
-          phone: String(process.env.SUPERADMIN_PHONE || '9999999999').trim(),
+          phone,
           password_hash: passwordHash,
           is_active: true, is_email_verified: true, is_phone_verified: true,
         },

@@ -180,10 +180,7 @@ Add Apple Developer certificate as GitHub secret. Currently shows "unidentified 
 
 ## Credentials for Testing
 
-| Role | Email | Password | Notes |
-|------|-------|----------|-------|
-| Super Admin | admin@admin.com | password | Use `/#/superadmin-login` |
-| Owner | admin@demo.com | password | Regular login at `/#/login` |
+Removed Dec 2026 (P0 security fix). Test/superadmin credentials must live only in the environment / secret manager (e.g. Render env vars `SUPERADMIN_EMAIL`, `SUPERADMIN_PASSWORD`, `SUPERADMIN_PHONE`) — never in this repo. Previously committed credentials must be treated as compromised and rotated. See `SECURITY_P0.md`.
 
 ---
 

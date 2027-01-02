@@ -123,50 +123,18 @@ async function deleteDiscount(discountId, outletId) {
  * @param {string} [customerId] - Optional customer UUID
  * @returns {Promise<object>} Validation result with discount info
  */
-async function validateCoupon(code, outletId, orderTotal, customerId) {
+async function validateCoupon(code, outletId, orderTotal, customerId, channel) {
   const prisma = getDbClient();
   try {
-    const discount = await prisma.discount.findFirst({
-      where: {
-        code: code.toUpperCase(),
-        outlet_id: outletId,
-        is_active: true,
-        is_deleted: false,
-      },
+    // Single source of truth (discount.policy): expiry, min order, outlet
+    // scope, channel, global + per-customer usage limits, amount from DB.
+    // Read-only — consumption happens in the order transaction.
+    const { validateCouponCode } = require('./discount.policy');
+    const result = await validateCouponCode(prisma, {
+      code, outletId, orderTotal, customerId, channel,
     });
-
-    if (!discount) return { valid: false, message: 'Invalid coupon code' };
-
-    const now = new Date();
-    if (discount.start_date && now < discount.start_date) {
-      return { valid: false, message: 'Coupon not yet active' };
-    }
-    if (discount.end_date && now > discount.end_date) {
-      return { valid: false, message: 'Coupon has expired' };
-    }
-    if (discount.min_order_value && orderTotal < Number(discount.min_order_value)) {
-      return { valid: false, message: `Minimum order ₹${discount.min_order_value} required` };
-    }
-
-    if (discount.max_uses) {
-      const usageCount = await prisma.discountUsage.count({
-        where: { discount_id: discount.id },
-      });
-      if (usageCount >= discount.max_uses) {
-        return { valid: false, message: 'Coupon usage limit reached' };
-      }
-    }
-
-    let discountAmount = 0;
-    if (discount.type === 'percentage') {
-      discountAmount = Math.round((orderTotal * Number(discount.value)) / 100);
-      if (discount.max_discount) {
-        discountAmount = Math.min(discountAmount, Number(discount.max_discount));
-      }
-    } else if (discount.type === 'flat') {
-      discountAmount = Number(discount.value);
-    }
-
+    if (!result.valid) return { valid: false, message: result.message };
+    const { discount } = result;
     return {
       valid: true,
       discount: {
@@ -174,7 +142,7 @@ async function validateCoupon(code, outletId, orderTotal, customerId) {
         name: discount.name,
         type: discount.type,
         value: Number(discount.value),
-        discountAmount,
+        discountAmount: result.discountAmount,
       },
     };
   } catch (error) {

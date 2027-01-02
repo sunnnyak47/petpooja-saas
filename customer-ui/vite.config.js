@@ -8,7 +8,7 @@ export default defineConfig({
     port: 3003,
     proxy: {
       '/api': {
-        target: 'http://localhost:5000', // Changed to match project default (or Render URL in prod)
+        target: 'http://localhost:5001', // backend dev port (backend/.env.example PORT=5001)
         changeOrigin: true,
       },
     },

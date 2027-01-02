@@ -39,6 +39,8 @@ const onboardSchema = Joi.object({
  */
 const impersonateSchema = Joi.object({
   head_office_id: Joi.string().uuid().required(),
+  // Support impersonation must state why — recorded in the audit trail.
+  reason: Joi.string().trim().min(3).max(500).required(),
 });
 
 /**
@@ -66,7 +68,9 @@ const switchRegionSchema = Joi.object({
  * Schema for updating feature flags.
  */
 const updateFeaturesSchema = Joi.object({
-  features: Joi.object().required(),
+  // Boolean flags only; unknown keys are rejected in the service against
+  // ALL_FEATURES so typos cannot silently persist junk flags.
+  features: Joi.object().pattern(Joi.string(), Joi.boolean()).min(1).required(),
 });
 
 /**
@@ -74,7 +78,12 @@ const updateFeaturesSchema = Joi.object({
  */
 const toggleStatusSchema = Joi.object({
   action: Joi.string().valid('suspend', 'activate', 'trial').required(),
-  reason: Joi.string().allow('', null).optional(),
+  // Suspending a paying tenant requires a recorded reason (audit + support).
+  reason: Joi.string().trim().max(500).when('action', {
+    is: 'suspend',
+    then: Joi.string().trim().min(3).required(),
+    otherwise: Joi.string().trim().allow('', null).optional(),
+  }),
 });
 
 /**
@@ -89,6 +98,7 @@ const updateNotesSchema = Joi.object({
  */
 const assignPlanSchema = Joi.object({
   plan: Joi.string().uppercase().valid('TRIAL', 'STARTER', 'PRO', 'ENTERPRISE').required(),
+  reason: Joi.string().trim().max(500).allow('', null).optional(),
 });
 
 /**
@@ -252,14 +262,6 @@ const updateChainProfileSchema = Joi.object({
 });
 
 /**
- * Schema for logging impersonation actions.
- */
-const logImpersonationSchema = Joi.object({
-  head_office_id: Joi.string().uuid().required(),
-  action: Joi.string().required().max(200),
-});
-
-/**
  * Schema for saving platform settings.
  */
 const savePlatformSettingsSchema = Joi.object({
@@ -339,6 +341,5 @@ module.exports = {
   updatePromoCodeSchema,
   validatePromoCodeSchema,
   updateChainProfileSchema,
-  logImpersonationSchema,
   savePlatformSettingsSchema,
 };

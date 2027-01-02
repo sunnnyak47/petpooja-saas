@@ -21,6 +21,10 @@ import {
   dispatchItemsPayload,
   filterIndents,
   summarizeIndents,
+  canCreateIndent,
+  validateCreateIndent,
+  buildCreateIndentPayload,
+  ckOutletOptions,
   CK_STATUS,
 } from '../src/hooks/useCentralKitchen';
 
@@ -65,16 +69,16 @@ describe('payload builders — exact per-line quantities', () => {
   test('approve uses requested quantities', () => {
     expect(approveItemsPayload(INDENT)).toEqual({
       items: [
-        { item_id: 'li1', approved_quantity: 10 },
-        { item_id: 'li2', approved_quantity: 5 },
+        { id: 'li1', approved_quantity: 10 },
+        { id: 'li2', approved_quantity: 5 },
       ],
     });
   });
   test('dispatch uses approved quantity, falling back to requested', () => {
     expect(dispatchItemsPayload(INDENT)).toEqual({
       items: [
-        { item_id: 'li1', dispatched_quantity: 10 }, // approved null → requested
-        { item_id: 'li2', dispatched_quantity: 4 },  // approved 4
+        { id: 'li1', dispatched_quantity: 10 }, // approved null → requested
+        { id: 'li2', dispatched_quantity: 4 },  // approved 4
       ],
     });
   });
@@ -100,4 +104,40 @@ describe('filter + summary', () => {
 
 test('CK_STATUS constants', () => {
   expect(CK_STATUS.DISPATCHED).toBe('dispatched');
+});
+
+describe('create indent', () => {
+  const draft = {
+    requestingOutletId: 'outlet-a',
+    ckOutletId: 'outlet-ck',
+    notes: '  weekend  ',
+    lines: [
+      { inventory_item_id: 'inv1', quantity: 10, unit: 'kg' },
+      { inventory_item_id: 'inv2', quantity: 0, unit: 'L' },
+      { inventory_item_id: '', quantity: 5 },
+    ],
+  };
+  test('validateCreateIndent accepts a good draft', () => {
+    expect(validateCreateIndent(draft)).toEqual([]);
+  });
+  test('rejects same-outlet, missing CK, no items', () => {
+    expect(validateCreateIndent({ ...draft, ckOutletId: 'outlet-a' }).join()).toMatch(/different outlet/);
+    expect(validateCreateIndent({ ...draft, ckOutletId: null }).join()).toMatch(/central kitchen/);
+    expect(validateCreateIndent({ ...draft, lines: [] }).join()).toMatch(/at least one item/);
+    expect(validateCreateIndent({ ...draft, lines: [{ inventory_item_id: 'x', quantity: 0.5 }] }).join()).toMatch(/at least 1/);
+  });
+  test('payload matches createIndentSchema, drops empty lines', () => {
+    expect(buildCreateIndentPayload(draft)).toEqual({
+      requesting_outlet_id: 'outlet-a',
+      ck_outlet_id: 'outlet-ck',
+      notes: 'weekend',
+      items: [{ inventory_item_id: 'inv1', requested_quantity: 10, unit: 'kg' }],
+    });
+  });
+  test('ckOutletOptions excludes self; canCreateIndent role gate', () => {
+    expect(ckOutletOptions([{ id: 'a' }, { id: 'b' }], 'a').map((o) => o.id)).toEqual(['b']);
+    expect(canCreateIndent('manager')).toBe(true);
+    expect(canCreateIndent('waiter')).toBe(false);
+    expect(canCreateIndent('kitchen_staff')).toBe(false);
+  });
 });

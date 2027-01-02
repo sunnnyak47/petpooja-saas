@@ -7,6 +7,7 @@ const { getDbClient } = require('../../config/database');
 const { getIO } = require('../../socket/index');
 const logger = require('../../config/logger');
 const { NotFoundError, BadRequestError } = require('../../utils/errors');
+const { assertOwned, actorFromOutletArg } = require('../../utils/tenant-scope');
 const { scheduleAutoFreeIfReady } = require('./autofree.service');
 
 // A KOT counts as "kitchen-done" once it reaches any of these. The parent order
@@ -123,9 +124,11 @@ async function markItemReady(kotId, kotItemId, outletId = null) {
   try {
     // Tenant isolation: when an outletId is supplied (from a scoped route),
     // verify the KOT belongs to that outlet before mutating it.
-    if (outletId) {
-      const owns = await prisma.kOT.findFirst({ where: { id: kotId, outlet_id: outletId }, select: { id: true } });
-      if (!owns) throw new NotFoundError('KOT not found');
+    // Tenant isolation (Batch 3A): actor-or-outlet arg; owner = own chain only,
+    // cross-tenant KOT id 404s. Null = trusted internal call.
+    {
+      const kotRow = await prisma.kOT.findFirst({ where: { id: kotId, is_deleted: false }, select: { id: true, outlet_id: true } });
+      await assertOwned(kotRow, actorFromOutletArg(outletId), { label: 'KOT' });
     }
     const kotItem = await prisma.kOTItem.findFirst({ where: { id: kotItemId, kot_id: kotId } });
     if (!kotItem) throw new NotFoundError('KOT item not found');
@@ -218,9 +221,11 @@ async function markItemReady(kotId, kotItemId, outletId = null) {
 async function markItemServed(kotId, kotItemId, outletId = null) {
   const prisma = getDbClient();
   try {
-    if (outletId) {
-      const owns = await prisma.kOT.findFirst({ where: { id: kotId, outlet_id: outletId }, select: { id: true } });
-      if (!owns) throw new NotFoundError('KOT not found');
+    // Tenant isolation (Batch 3A): actor-or-outlet arg; owner = own chain only,
+    // cross-tenant KOT id 404s. Null = trusted internal call.
+    {
+      const kotRow = await prisma.kOT.findFirst({ where: { id: kotId, is_deleted: false }, select: { id: true, outlet_id: true } });
+      await assertOwned(kotRow, actorFromOutletArg(outletId), { label: 'KOT' });
     }
     const kotItem = await prisma.kOTItem.findFirst({ where: { id: kotItemId, kot_id: kotId } });
     if (!kotItem) throw new NotFoundError('KOT item not found');
@@ -294,11 +299,10 @@ async function completeKOT(kotId, outletId = null) {
   const prisma = getDbClient();
   try {
     const kot = await prisma.kOT.findFirst({
-      // Tenant isolation: scope by outlet when supplied by a scoped route.
-      where: { id: kotId, is_deleted: false, ...(outletId ? { outlet_id: outletId } : {}) },
+      where: { id: kotId, is_deleted: false },
       include: { kot_items: true, order: true },
     });
-    if (!kot) throw new NotFoundError('KOT not found');
+    await assertOwned(kot, actorFromOutletArg(outletId), { label: 'KOT' });
 
     await prisma.$transaction(async (tx) => {
       await tx.kOT.update({ where: { id: kotId }, data: { status: 'completed', completed_at: new Date() } });
@@ -352,9 +356,10 @@ async function completeKOT(kotId, outletId = null) {
  */
 async function serveOrder(orderId, outletId = null) {
   const prisma = getDbClient();
-  const where = { order_id: orderId, is_deleted: false, ...(outletId ? { outlet_id: outletId } : {}) };
+  const where = { order_id: orderId, is_deleted: false };
   const kots = await prisma.kOT.findMany({ where, include: { order: true } });
   if (!kots.length) throw new NotFoundError('No tickets found for this order');
+  await assertOwned(kots[0], actorFromOutletArg(outletId), { label: 'Order' });
 
   const order = kots[0].order;
   const isTakeawayLike = ['takeaway', 'delivery'].includes(order.order_type);

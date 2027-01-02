@@ -45,6 +45,9 @@ jobs:
 
     env:
       NODE_ENV: test
+      # artillery (load tests) pulls in Playwright, whose browser download
+      # fails npm ci on runner images it doesn't support. Not needed here.
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       PORT: 0
       DATABASE_URL: postgresql://ci:ci@localhost:5432/msrm_test
       # REDIS_URL intentionally unset → backend uses its built-in no-op mock.

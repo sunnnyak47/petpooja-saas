@@ -1478,7 +1478,7 @@ async function <span class="fstat-no" title="function not covered" >createStaffW
   const prisma = <span class="cstat-no" title="statement not covered" >getDbClient();</span>
 <span class="cstat-no" title="statement not covered" >  try {</span>
     const bcrypt = <span class="cstat-no" title="statement not covered" >require('bcryptjs');</span>
-    const passwordHash = <span class="cstat-no" title="statement not covered" >await bcrypt.hash(data.password || 'Staff@123', 12);</span>
+    const passwordHash = <span class="cstat-no" title="statement not covered" >await bcrypt.hash(data.password || '<redacted>', 12);</span>
     
 <span class="cstat-no" title="statement not covered" >    return await prisma.$transaction(<span class="fstat-no" title="function not covered" >as</span>ync (tx) =&gt; {</span>
       const user = <span class="cstat-no" title="statement not covered" >await tx.user.create({</span>

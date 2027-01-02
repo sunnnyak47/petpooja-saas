@@ -1,3 +1,4 @@
+import { todayKey } from '../../lib/outletDate';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import api from '../../lib/api';
@@ -60,7 +61,7 @@ export default function PeakHoursChart({ outletId }) {
   const [hoveredHour, setHoveredHour] = useState(null);
   const { format } = useCurrency();
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = todayKey();
   const currentHour = new Date().getHours();
 
   const { data: hourlyData, isLoading } = useQuery({

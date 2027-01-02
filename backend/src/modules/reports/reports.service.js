@@ -3,6 +3,7 @@
  * @module modules/reports/reports.service
  */
 
+const { dropMirroredRefunds } = require('../orders/payment-totals');
 const { getDbClient } = require('../../config/database');
 const logger = require('../../config/logger');
 const {
@@ -36,6 +37,73 @@ async function resolveOutletTz(prisma, outletId, tz) {
 }
 
 /** Cache TTLs (seconds) tuned per report volatility. */
+/**
+ * Net collected for a set of payments (EOD definition): success/completed
+ * tenders minus refunds, split payments bucketed by split leg, refunded
+ * reversing rows netted into their method bucket, 'due' excluded.
+ * Returns {cash,card,upi,other,total,gross,refunds} in major units.
+ */
+function netCollectedFromPayments(payments) {
+  const buckets = { cash: 0, card: 0, upi: 0, other: 0 };
+  let gross = 0; let refunds = 0;
+  const add = (method, amt) => { buckets[classifyPaymentMethod(method)] += amt; };
+  for (const pay of payments || []) {
+    const amount = Number(pay.amount) || 0;
+    const refund = Number(pay.refund_amount) || 0;
+    if (pay.status === 'pending') continue; // due / uncollected
+    if (pay.status === 'refunded') {
+      const magnitude = refund > 0 ? refund : -amount;
+      if (magnitude > 0) refunds += magnitude;
+      add(pay.method, amount < 0 ? amount : -magnitude);
+      continue;
+    }
+    if (pay.status !== 'success' && pay.status !== 'completed') continue;
+    gross += amount;
+    if (refund > 0) refunds += refund;
+    const splits = (pay.splits || []).filter((x) => !x.is_deleted && x.status !== 'failed');
+    if (String(pay.method || '').toLowerCase() === 'split' && splits.length) {
+      const splitTotal = splits.reduce((a, x) => a + (Number(x.amount) || 0), 0);
+      let remaining = refund;
+      splits.forEach((sp, idx) => {
+        const raw = Number(sp.amount) || 0;
+        const share = idx === splits.length - 1 ? remaining
+          : (splitTotal > 0 ? Math.round((raw / splitTotal) * refund * 100) / 100 : 0);
+        remaining = Math.round((remaining - share) * 100) / 100;
+        add(sp.method, raw - share);
+      });
+    } else {
+      add(pay.method, amount - refund);
+    }
+  }
+  const total = buckets.cash + buckets.card + buckets.upi + buckets.other;
+  return {
+    cash: round2(buckets.cash), card: round2(buckets.card),
+    upi: round2(buckets.upi), other: round2(buckets.other),
+    total: round2(total), gross: round2(gross), refunds: round2(refunds),
+  };
+}
+
+/** Food/waste cost from the real stock ledger (consumption net of restock). */
+async function stockLedgerCosts(prisma, outletId, from, to) {
+  let foodCost = 0; let wasteValue = 0;
+  try {
+    const txns = await prisma.stockTransaction.findMany({
+      where: {
+        outlet_id: outletId, is_deleted: false,
+        transaction_type: { in: ['consumption', 'restock', 'wastage'] },
+        created_at: { gte: from, lt: to },
+      },
+      include: { inventory_item: { select: { cost_per_unit: true } } },
+    });
+    for (const t of txns) {
+      const value = Number(t.quantity) * Number(t.inventory_item?.cost_per_unit || 0);
+      if (t.transaction_type === 'wastage') wasteValue += -value;
+      else foodCost += -value; // consumption qty<0 adds, restock qty>0 subtracts
+    }
+  } catch (_) { /* inventory ledger unavailable */ }
+  return { foodCost: round2(foodCost), wasteValue: round2(wasteValue) };
+}
+
 const TTL = {
   SHORT: 5 * 60,   // live-ish reports (daily, hourly, dashboard-adjacent)
   MEDIUM: 10 * 60, // item/category/staff/franchise breakdowns
@@ -99,7 +167,8 @@ async function getDailySales(outletId, date, tz) {
         // Collected revenue: paid orders by paid_at (EOD definition).
         prisma.order.aggregate({
           where: paidWhere,
-          _sum: { grand_total: true },
+          _count: { id: true },
+          _sum: { grand_total: true, loyalty_discount: true },
         }),
         // Refunds in range (EOD nets these out of total_revenue): payments with a
         // positive refund. M6: net refunds by created_at — the SAME timestamp basis
@@ -117,24 +186,28 @@ async function getDailySales(outletId, date, tz) {
         prisma.order.groupBy({ by: ['order_type'], where: baseWhere, _count: { id: true } }),
         prisma.order.groupBy({ by: ['source'], where: baseWhere, _count: { id: true } }),
         prisma.order.groupBy({ by: ['is_paid'], where: baseWhere, _count: { id: true } }),
-        // Payments for PAID + valid orders, grouped by method (matches the original
-        // "only sum payments of paid orders" semantics).
-        prisma.payment.groupBy({
-          by: ['method'],
+        // Money actually collected this day (payment-date basis, EOD
+        // definition): split legs bucketed, refunds netted, due excluded.
+        prisma.payment.findMany({
           where: {
-            status: 'success',
+            outlet_id: outletId,
             is_deleted: false,
-            order: { ...baseWhere, is_paid: true },
+            created_at: { gte: start, lt: end },
+            status: { in: ['success', 'completed', 'refunded', 'pending'] },
           },
-          _sum: { amount: true },
+          include: { splits: { where: { is_deleted: false } } },
         }),
       ]);
 
       summary.total_orders = totals._count.id;
-      // M15: headline revenue = collected (paid) − refunds, matching EOD exactly.
-      const collected = Number(paidTotals._sum.grand_total || 0);
-      const refunds = Number(refundAgg._sum.refund_amount || 0);
-      summary.total_revenue = collected - refunds;
+      // Headline revenue = net money collected (EOD definition). Paid-order
+      // grand totals overstate it by loyalty discounts (never tendered) and
+      // refunds, so derive it from the payment rows themselves.
+      const net = netCollectedFromPayments(await dropMirroredRefunds(prisma, paymentRows));
+      summary.total_revenue = net.total;
+      summary.by_payment = { cash: net.cash, card: net.card, upi: net.upi, other: net.other };
+      summary.refunds = net.refunds;
+      summary.gross_collected = net.gross;
       // Gross ordered (formerly the headline) kept as a clearly separate field so
       // "ordered" vs "collected" stay distinguishable for the frontend.
       summary.gross_ordered_revenue = Number(totals._sum.grand_total || 0);
@@ -151,13 +224,10 @@ async function getDailySales(outletId, date, tz) {
         if (g.is_paid) summary.paid_orders += g._count.id;
         else summary.unpaid_orders += g._count.id;
       }
-      for (const p of paymentRows) {
-        summary.by_payment[classifyPaymentMethod(p.method)] += Number(p._sum.amount || 0);
-      }
-
-      // AOV is per paid order now that revenue is the collected figure (avoids a
-      // misleading "revenue / all orders" when unpaid tabs are open).
-      summary.avg_order_value = summary.paid_orders > 0 ? round2(summary.total_revenue / summary.paid_orders) : 0;
+      // AOV denominator = orders PAID this day (same basis as revenue),
+      // not orders created this day that happen to be paid.
+      const paidToday = paidTotals._count?.id || 0;
+      summary.avg_order_value = paidToday > 0 ? round2(summary.total_revenue / paidToday) : 0;
       summary.total_revenue = round2(summary.total_revenue);
       summary.gross_ordered_revenue = round2(summary.gross_ordered_revenue);
       summary.total_tax = round2(summary.total_tax);
@@ -288,7 +358,7 @@ async function getRevenueTrend(outletId, from, to) {
       takeaway: s.takeaway_orders,
       delivery: s.delivery_orders,
       online: s.online_orders,
-      avg_order_value: Number(s.avg_order_value),
+      avg_order_value: Number(s.avg_order_value) || (s.total_orders > 0 ? round2(Number(s.total_revenue) / s.total_orders) : 0),
     }));
     });
   } catch (error) {
@@ -305,14 +375,15 @@ async function getRevenueTrend(outletId, from, to) {
 async function getDashboard(outletId) {
   const prisma = getDbClient();
   try {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
+    // Outlet-local day windows (was server-local: on a UTC server an IST
+    // outlet's dashboard dropped 00:00-05:30 orders into "yesterday").
+    const outletTz = await resolveOutletTz(prisma, outletId);
+    const todayKey = dayKeyInTz(new Date(), outletTz);
+    const yKey = dayKeyInTz(new Date(Date.now() - 86400000), outletTz);
+    const { start: today, end: tomorrow } = getDateRange(todayKey, todayKey, outletTz);
+    const { start: yesterday } = getDateRange(yKey, yKey, outletTz);
 
-    const [todayOrders, yesterdayOrders, activeTables, pendingKots, runningActive, openBills] = await Promise.all([
+    const [todayOrders, yesterdayOrders, activeTables, pendingKots, runningActive, openBills, todayPayments, yesterdayPayments] = await Promise.all([
       prisma.order.findMany({
         where: {
           outlet_id: outletId, is_deleted: false,
@@ -324,7 +395,7 @@ async function getDashboard(outletId) {
         where: {
           outlet_id: outletId, is_deleted: false,
           created_at: { gte: yesterday, lt: today },
-          status: { notIn: ['cancelled', 'voided'] },
+          status: { notIn: ['cancelled', 'voided', 'pending'] },
         },
       }),
       prisma.table.count({
@@ -367,19 +438,29 @@ async function getDashboard(outletId) {
           status: { in: ['created', 'confirmed', 'held', 'billed', 'ready'] },
         },
       }),
+      // Net collected (EOD definition) for today / yesterday.
+      prisma.payment.findMany({
+        where: { outlet_id: outletId, is_deleted: false, created_at: { gte: today, lt: tomorrow }, status: { in: ['success', 'completed', 'refunded', 'pending'] } },
+        include: { splits: { where: { is_deleted: false } } },
+      }),
+      prisma.payment.findMany({
+        where: { outlet_id: outletId, is_deleted: false, created_at: { gte: yesterday, lt: today }, status: { in: ['success', 'completed', 'refunded', 'pending'] } },
+        include: { splits: { where: { is_deleted: false } } },
+      }),
     ]);
 
-    // Revenue = only paid orders (matches EOD cash reconciliation)
+    // Revenue = net money collected today (EOD definition: tenders minus
+    // refunds, loyalty discounts never tendered). Paid-order grand totals
+    // overstated it and disagreed with EOD/daily-sales.
     const todayPaid = todayOrders.filter((o) => o.is_paid);
-    const todayRevenue = todayPaid.reduce((sum, o) => sum + Number(o.grand_total), 0);
+    const todayRevenue = netCollectedFromPayments(await dropMirroredRefunds(prisma, todayPayments)).total;
     // Open tabs value = sum of grand_total for unpaid running orders.
     // Lets the dashboard explain "$0 revenue but 3 orders" → "$220 pending in 3 open tabs".
     const todayOpenTabs = todayOrders.filter((o) => !o.is_paid && o.status !== 'cancelled' && o.status !== 'voided');
     const todayOpenTabsValue = todayOpenTabs.reduce((sum, o) => sum + Number(o.grand_total), 0);
     // Gross = paid + open. Useful for projecting end-of-day cash position.
     const todayGrossRevenue = todayRevenue + todayOpenTabsValue;
-    const yesterdayPaid = yesterdayOrders.filter((o) => o.is_paid);
-    const yesterdayRevenue = yesterdayPaid.reduce((sum, o) => sum + Number(o.grand_total), 0);
+    const yesterdayRevenue = netCollectedFromPayments(await dropMirroredRefunds(prisma, yesterdayPayments)).total;
     const revenueGrowth = yesterdayRevenue > 0
       ? Math.round(((todayRevenue - yesterdayRevenue) / yesterdayRevenue) * 10000) / 100
       : 0;
@@ -507,7 +588,7 @@ async function getCategoryWiseSales(outletId, from, to) {
       if (!categories[cat]) categories[cat] = 0;
       categories[cat] += Number(g._sum.item_total || 0);
     }
-    return Object.keys(categories).map(k => ({ category: k, revenue: categories[k] }));
+    return Object.keys(categories).map(k => ({ category: k, revenue: round2(categories[k]) })).sort((a, b) => b.revenue - a.revenue);
   });
 }
 
@@ -526,8 +607,11 @@ async function getGstReport(outletId, from, to, tz) {
     // (e.g. IST midnight) rather than UTC. tz is bound as a parameter (no string
     // interpolation) and resolveOutletTz/safeTz validate it.
     const rows = await prisma.$queryRaw`
-      SELECT to_char((created_at AT TIME ZONE 'UTC' AT TIME ZONE ${outletTz})::date, 'YYYY-MM-DD') AS date,
+      SELECT to_char((created_at AT TIME ZONE ${outletTz})::date, 'YYYY-MM-DD') AS date,
              COALESCE(SUM(subtotal - COALESCE(discount_amount, 0)), 0)  AS taxable,
+             COALESCE(SUM(cgst), 0) AS cgst,
+             COALESCE(SUM(sgst), 0) AS sgst,
+             COALESCE(SUM(igst), 0) AS igst,
              COALESCE(SUM(total_tax), 0) AS total_tax
       FROM orders
       WHERE outlet_id = ${outletId}::uuid
@@ -539,11 +623,14 @@ async function getGstReport(outletId, from, to, tz) {
       ORDER BY 1
     `;
 
-    return rows.map((r) => {
-      const taxable = Number(r.taxable);
-      const totalTax = Number(r.total_tax);
-      return { date: r.date, taxable, cgst: totalTax / 2, sgst: totalTax / 2, total_tax: totalTax };
-    });
+    return rows.map((r) => ({
+      date: r.date,
+      taxable: round2(Number(r.taxable)),
+      cgst: round2(Number(r.cgst)),
+      sgst: round2(Number(r.sgst)),
+      igst: round2(Number(r.igst)),
+      total_tax: round2(Number(r.total_tax)),
+    }));
   });
 }
 
@@ -594,9 +681,10 @@ async function getStaffPerformance(outletId, from, to, tz) {
 async function getTopSellingItems(outletId, limit = 5) {
   const prisma = getDbClient();
   try {
-    const now = new Date();
-    const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-    const monthKey = `${now.getFullYear()}-${now.getMonth() + 1}`;
+    const outletTz = await resolveOutletTz(prisma, outletId);
+    const todayKey = dayKeyInTz(new Date(), outletTz);
+    const monthKey = todayKey.slice(0, 7);
+    const { start: firstDay } = getDateRange(`${monthKey}-01`, `${monthKey}-01`, outletTz);
 
     return await cached(`top-selling:${outletId}:${limit}:${monthKey}`, TTL.SHORT, async () => {
     const items = await prisma.orderItem.groupBy({
@@ -615,12 +703,18 @@ async function getTopSellingItems(outletId, limit = 5) {
       take: limit
     });
 
+    const menuRows = items.length ? await prisma.menuItem.findMany({
+      where: { id: { in: items.map((i) => i.menu_item_id) } },
+      select: { id: true, category: { select: { name: true } } },
+    }) : [];
+    const catById = {};
+    for (const m of menuRows) catById[m.id] = m.category?.name || 'Uncategorised';
     return items.map(i => ({
+      menu_item_id: i.menu_item_id,
       name: i.name,
       count: i._sum.quantity || 0,
-      revenue: Number(i._sum.item_total || 0),
-      // We don't have category here easily, stub for now as 'Food'
-      category: 'Food'
+      revenue: round2(Number(i._sum.item_total || 0)),
+      category: catById[i.menu_item_id] || 'Uncategorised'
     }));
     });
   } catch (error) {
@@ -639,10 +733,9 @@ async function getGstDetailedReport(outletId, from, to, tz) {
   const prisma = getDbClient();
   try {
     const outletTz = await resolveOutletTz(prisma, outletId, tz);
-    const fromDate = from ? new Date(from) : new Date();
-    if (!from) fromDate.setHours(0, 0, 0, 0);
-    const toDate = to ? new Date(to) : new Date();
-    if (to) toDate.setHours(23, 59, 59, 999);
+    // Outlet-local half-open day range (was UTC-midnight `from`, which
+    // dropped 00:00-05:30 IST orders from GST/GSTR reports).
+    const { start: fromDate, end: toExclusive } = getDateRange(from, to, outletTz);
 
     return await cached(`gst-detailed:${outletId}:${from || 'd'}:${to || 'd'}:${outletTz}`, TTL.LONG, async () => {
     const orders = await prisma.order.findMany({
@@ -650,7 +743,7 @@ async function getGstDetailedReport(outletId, from, to, tz) {
         outlet_id: outletId,
         is_deleted: false,
         status: { notIn: ['cancelled', 'voided'] },
-        created_at: { gte: fromDate, lte: toDate },
+        created_at: { gte: fromDate, lt: toExclusive },
       },
       include: {
         order_items: {
@@ -675,6 +768,10 @@ async function getGstDetailedReport(outletId, from, to, tz) {
     const hsnMap = {};
 
     let totalTaxable = 0, totalCgst = 0, totalSgst = 0, totalIgst = 0, totalTax = 0;
+    // B2B (buyer GSTIN captured) vs B2C split for GSTR-1: B2B supplies must
+    // not be reported as B2C Small.
+    const b2b = { order_count: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0, total_tax: 0, grand_total: 0 };
+    const b2csRateMap = {};
 
     for (const order of orders) {
       // Bucket on the outlet-local day (was UTC via toISOString) so the daily
@@ -709,6 +806,11 @@ async function getGstDetailedReport(outletId, from, to, tz) {
       totalSgst += sgst;
       totalIgst += igst;
       totalTax += tax;
+      const isB2b = !!(order.buyer_gstin && String(order.buyer_gstin).trim());
+      if (isB2b) {
+        b2b.order_count += 1; b2b.taxable += taxable; b2b.cgst += cgst;
+        b2b.sgst += sgst; b2b.igst += igst; b2b.total_tax += tax; b2b.grand_total += grand;
+      }
 
       // M43: interstate orders carry the whole GST as IGST (cgst=sgst=0 on the
       // order). Attribute this order's item_tax to the igst bucket per rate/HSN
@@ -716,12 +818,18 @@ async function getGstDetailedReport(outletId, from, to, tz) {
       // reflect interstate tax correctly.
       const isInterstate = igst > 0;
 
-      // Rate-wise from items
+      // Rate-wise from items. Item rows are pre-discount; allocate the
+      // order discount (and the resulting tax) pro-rata so rate/HSN totals
+      // foot to the order totals instead of overstating taxable by the
+      // discount amount.
+      const itemGrossSum = order.order_items.reduce((a, i) => a + (Number(i.item_total) || 0), 0);
+      const itemTaxSum = order.order_items.reduce((a, i) => a + (Number(i.item_tax) || 0), 0);
+      const taxableRatio = itemGrossSum > 0 ? taxable / itemGrossSum : 1;
+      const taxRatio = itemTaxSum > 0 ? tax / itemTaxSum : 1;
       for (const item of order.order_items) {
         const rate = Number(item.gst_rate || 0);
-        const itemTax = Number(item.item_tax || 0);
-        const itemTotal = Number(item.item_total || 0);
-        const itemTaxable = itemTotal;
+        const itemTax = (Number(item.item_tax || 0)) * taxRatio;
+        const itemTaxable = (Number(item.item_total || 0)) * taxableRatio;
         const itemCgst = isInterstate ? 0 : itemTax / 2;
         const itemSgst = isInterstate ? 0 : itemTax / 2;
         const itemIgst = isInterstate ? itemTax : 0;
@@ -737,6 +845,14 @@ async function getGstDetailedReport(outletId, from, to, tz) {
         rateMap[rate].sgst += itemSgst;
         rateMap[rate].igst += itemIgst;
         rateMap[rate].total_tax += itemTax;
+        if (!isB2b) {
+          if (!b2csRateMap[rate]) b2csRateMap[rate] = { rate, taxable: 0, cgst: 0, sgst: 0, igst: 0, total_tax: 0 };
+          b2csRateMap[rate].taxable += itemTaxable;
+          b2csRateMap[rate].cgst += itemCgst;
+          b2csRateMap[rate].sgst += itemSgst;
+          b2csRateMap[rate].igst += itemIgst;
+          b2csRateMap[rate].total_tax += itemTax;
+        }
 
         // HSN
         const hsnCode = item.menu_item?.hsn_code || null;
@@ -745,6 +861,7 @@ async function getGstDetailedReport(outletId, from, to, tz) {
           hsnMap[hsnKey] = {
             hsn_code: hsnCode,
             description: item.menu_item?.name || item.name,
+            _names: new Set([item.menu_item?.name || item.name]),
             gst_rate: rate,
             total_qty: 0,
             taxable: 0,
@@ -754,6 +871,7 @@ async function getGstDetailedReport(outletId, from, to, tz) {
             total_tax: 0,
           };
         }
+        hsnMap[hsnKey]._names.add(item.menu_item?.name || item.name);
         hsnMap[hsnKey].total_qty += item.quantity;
         hsnMap[hsnKey].taxable += itemTaxable;
         hsnMap[hsnKey].cgst += itemCgst;
@@ -793,8 +911,9 @@ async function getGstDetailedReport(outletId, from, to, tz) {
 
     const hsn = Object.values(hsnMap)
       .sort((a, b) => b.taxable - a.taxable)
-      .map((h) => ({
+      .map(({ _names, ...h }) => ({
         ...h,
+        description: _names.size > 1 ? 'Restaurant services (multiple items)' : h.description,
         taxable: round2(h.taxable),
         cgst: round2(h.cgst),
         sgst: round2(h.sgst),
@@ -815,6 +934,16 @@ async function getGstDetailedReport(outletId, from, to, tz) {
       daily,
       by_rate,
       hsn,
+      b2b: {
+        order_count: b2b.order_count,
+        taxable: round2(b2b.taxable), cgst: round2(b2b.cgst), sgst: round2(b2b.sgst),
+        igst: round2(b2b.igst), total_tax: round2(b2b.total_tax),
+        grand_total: round2(b2b.grand_total),
+      },
+      b2cs_by_rate: Object.values(b2csRateMap).sort((a, b) => a.rate - b.rate).map((r) => ({
+        rate: r.rate, taxable: round2(r.taxable), cgst: round2(r.cgst),
+        sgst: round2(r.sgst), igst: round2(r.igst), total_tax: round2(r.total_tax),
+      })),
     };
     });
   } catch (error) {
@@ -875,10 +1004,9 @@ async function exportGstCsv(outletId, from, to, type = 'gstr1', tz) {
  */
 async function getFranchiseKPIs(outletId, from, to) {
   const prisma = getDbClient();
-  const fromDate = new Date(from || new Date().toISOString().split('T')[0]);
-  fromDate.setHours(0, 0, 0, 0);
-  const toDate = new Date(to || from || new Date().toISOString().split('T')[0]);
-  toDate.setHours(23, 59, 59, 999);
+  const outletTz = await resolveOutletTz(prisma, outletId);
+  const { start: fromDate, end: toExclusive } = getDateRange(from, to, outletTz);
+  const toDate = new Date(toExclusive.getTime() - 1);
 
   return await cached(`franchise-kpis:${outletId}:${from || 'd'}:${to || 'd'}`, TTL.MEDIUM, async () => {
   // Current period — only paid orders for revenue
@@ -887,7 +1015,13 @@ async function getFranchiseKPIs(outletId, from, to) {
     include: { order_items: true },
   });
 
-  const revenue = orders.reduce((s, o) => s + Number(o.grand_total), 0);
+  // Net collected basis: grand totals minus loyalty (never tendered) minus
+  // refunds recorded in the period.
+  const periodPayments = await prisma.payment.findMany({
+    where: { outlet_id: outletId, is_deleted: false, created_at: { gte: fromDate, lt: toExclusive }, status: { in: ['success', 'completed', 'refunded', 'pending'] } },
+    include: { splits: { where: { is_deleted: false } } },
+  });
+  const revenue = netCollectedFromPayments(await dropMirroredRefunds(prisma, periodPayments)).total;
   const covers = orders.reduce((s, o) => s + (o.covers || 1), 0);
   const total_orders = orders.length;
   const avg_check = total_orders > 0 ? revenue / total_orders : 0;
@@ -907,22 +1041,8 @@ async function getFranchiseKPIs(outletId, from, to) {
   const ordersGrowth = prevOrderCount > 0 ? ((total_orders - prevOrderCount) / prevOrderCount) * 100 : null;
 
   // Inventory cost data for food cost %
-  let food_cost = 0;
-  let waste_value = 0;
-  try {
-    const wasteLogs = await prisma.stockAdjustment.findMany({
-      where: { outlet_id: outletId, reason: { contains: 'waste', mode: 'insensitive' }, created_at: { gte: fromDate, lte: toDate }, is_deleted: false },
-      include: { inventory_item: { select: { cost_per_unit: true } } },
-    });
-    waste_value = wasteLogs.reduce((s, w) => s + Math.abs(Number(w.quantity)) * Number(w.inventory_item?.cost_per_unit || 0), 0);
-
-    // Simple food cost estimate from recipe-based deductions
-    const recipeDeductions = await prisma.stockAdjustment.findMany({
-      where: { outlet_id: outletId, reason: { contains: 'order', mode: 'insensitive' }, created_at: { gte: fromDate, lte: toDate }, is_deleted: false },
-      include: { inventory_item: { select: { cost_per_unit: true } } },
-    });
-    food_cost = recipeDeductions.reduce((s, d) => s + Math.abs(Number(d.quantity)) * Number(d.inventory_item?.cost_per_unit || 0), 0);
-  } catch (_) { /* inventory may not be linked */ }
+  const { foodCost: food_cost, wasteValue: waste_value } =
+    await stockLedgerCosts(prisma, outletId, fromDate, toExclusive);
 
   const food_cost_pct = revenue > 0 ? (food_cost / revenue) * 100 : 0;
   const waste_pct = revenue > 0 ? (waste_value / revenue) * 100 : 0;
@@ -993,24 +1113,33 @@ async function getInventoryValuation(outletId) {
 async function getRevenueTrendRange(outletId, from, to, tz) {
   const prisma = getDbClient();
   const outletTz = await resolveOutletTz(prisma, outletId, tz);
-  const fromDate = new Date(from);
-  fromDate.setHours(0, 0, 0, 0);
-  const toDate = new Date(to);
-  toDate.setHours(23, 59, 59, 999);
+  const { start: fromDate, end: toExclusive } = getDateRange(from, to, outletTz);
 
   return await cached(`revenue-trend-range:${outletId}:${from}:${to}:${outletTz}`, TTL.SHORT, async () => {
-    const orders = await prisma.order.findMany({
-      where: { outlet_id: outletId, is_deleted: false, is_paid: true, status: { notIn: ['cancelled', 'voided'] }, created_at: { gte: fromDate, lte: toDate } },
-      select: { grand_total: true, created_at: true, order_type: true },
+    // Net collected per outlet-local day (payment-date basis, EOD definition)
+    // so the trend foots to EOD/daily-sales instead of gross grand totals.
+    const payments = await prisma.payment.findMany({
+      where: { outlet_id: outletId, is_deleted: false, created_at: { gte: fromDate, lt: toExclusive }, status: { in: ['success', 'completed', 'refunded', 'pending'] } },
+      include: { splits: { where: { is_deleted: false } } },
     });
-
+    const paidOrders = await prisma.order.findMany({
+      where: { outlet_id: outletId, is_deleted: false, is_paid: true, status: { notIn: ['cancelled', 'voided'] }, paid_at: { gte: fromDate, lt: toExclusive } },
+      select: { paid_at: true },
+    });
     const dailyMap = {};
-    for (const order of orders) {
-      // Outlet-local day key (was UTC via toISOString).
-      const day = dayKeyInTz(order.created_at, outletTz);
-      if (!day) continue; // skip invalid timestamps
+    const byDayPayments = {};
+    for (const pay of await dropMirroredRefunds(prisma, payments)) {
+      const day = dayKeyInTz(pay.created_at, outletTz);
+      if (!day) continue;
+      (byDayPayments[day] = byDayPayments[day] || []).push(pay);
+    }
+    for (const [day, rows] of Object.entries(byDayPayments)) {
+      dailyMap[day] = { date: day, revenue: netCollectedFromPayments(rows).total, orders: 0 };
+    }
+    for (const order of paidOrders) {
+      const day = dayKeyInTz(order.paid_at, outletTz);
+      if (!day) continue;
       if (!dailyMap[day]) dailyMap[day] = { date: day, revenue: 0, orders: 0 };
-      dailyMap[day].revenue += Number(order.grand_total);
       dailyMap[day].orders++;
     }
 
@@ -1110,28 +1239,14 @@ async function getAdvancedReport(outletId, range = 'week', tz) {
     return await cached(`advanced:${outletId}:${range}:${outletTz}`, TTL.LONG, async () => {
     const round2 = (n) => Math.round(n * 100) / 100;
 
-    // Compute date range from the range parameter
+    // Outlet-local day range (was server-local: IST mornings fell into
+    // "yesterday" on a UTC server, so Advanced disagreed with EOD).
     const now = new Date();
-    const to = new Date(now);
-    to.setHours(23, 59, 59, 999);
-    const from = new Date(now);
-    from.setHours(0, 0, 0, 0);
-
-    switch (range) {
-      case 'today':
-        break; // from is already today
-      case 'week':
-        from.setDate(from.getDate() - 7);
-        break;
-      case 'month':
-        from.setMonth(from.getMonth() - 1);
-        break;
-      case 'quarter':
-        from.setMonth(from.getMonth() - 3);
-        break;
-      default:
-        from.setDate(from.getDate() - 7);
-    }
+    const todayKey = dayKeyInTz(now, outletTz);
+    const daysBack = { today: 0, week: 7, month: 30, quarter: 90 }[range] ?? 7;
+    const fromKey = dayKeyInTz(new Date(now.getTime() - daysBack * 86400000), outletTz);
+    const { start: from, end: toExclusive } = getDateRange(fromKey, todayKey, outletTz);
+    const to = new Date(toExclusive.getTime() - 1);
 
     // 1. Fetch all valid PAID orders in the range with items and payments
     const orders = await prisma.order.findMany({
@@ -1222,32 +1337,23 @@ async function getAdvancedReport(outletId, range = 'week', tz) {
       grossRevenue += Number(order.subtotal || 0);
       totalDiscounts += Number(order.discount_amount || 0) + Number(order.loyalty_discount || 0);
       totalTax += Number(order.total_tax || 0);
-      for (const p of order.payments) {
-        totalRefunds += Number(p.refund_amount || 0);
-      }
+      // The same refund can be on the payment and as a negative row: take the
+      // larger record, never both.
+      const onPayments = order.payments.reduce((sum, p) => sum + Number(p.refund_amount || 0), 0);
+      const reversals = order.payments.reduce((sum, p) => sum + Math.max(-Number(p.amount || 0), 0), 0);
+      totalRefunds += Math.max(onPayments, reversals);
     }
-    // Add voided order amounts to refunds
-    totalRefunds += voidedOrders.reduce((s, o) => s + Number(o.grand_total || 0), 0);
+    // Cancelled/voided orders were never collected, so they are NOT refunds.
+    // (Previously added here, understating net revenue by every void.)
+    const voidedAmount = voidedOrders.reduce((s, o) => s + Number(o.grand_total || 0), 0);
 
     const netRevenue = grossRevenue - totalDiscounts - totalRefunds;
 
-    // Estimate costs from inventory data (best-effort)
-    let foodCost = 0;
+    // Food cost from the real stock ledger (consumption net of restock).
+    // The old code queried a non-existent `stockAdjustment` delegate inside
+    // a swallowed try/catch, so food cost was always 0.
+    const { foodCost, wasteValue } = await stockLedgerCosts(prisma, outletId, from, toExclusive);
     let staffCost = 0;
-    try {
-      const recipeDeductions = await prisma.stockAdjustment.findMany({
-        where: {
-          outlet_id: outletId,
-          reason: { contains: 'order', mode: 'insensitive' },
-          created_at: { gte: from, lte: to },
-          is_deleted: false,
-        },
-        include: { inventory_item: { select: { cost_per_unit: true } } },
-      });
-      foodCost = recipeDeductions.reduce(
-        (s, d) => s + Math.abs(Number(d.quantity)) * Number(d.inventory_item?.cost_per_unit || 0), 0
-      );
-    } catch (_) { /* inventory not linked yet */ }
 
     // Staff cost estimate from StaffProfile.monthly_salary
     try {
@@ -1261,8 +1367,17 @@ async function getAdvancedReport(outletId, range = 'week', tz) {
       staffCost = round2((totalMonthlySalary / 30) * rangeDays);
     } catch (_) { /* staff profile may not exist */ }
 
-    // Overheads — estimate at 15% of net revenue (standard restaurant benchmark)
-    const overheads = round2(netRevenue * 0.15);
+    // Overheads = actual recorded expenses in the period (was a fabricated
+    // 15%-of-revenue estimate that ignored the expenses table entirely).
+    let actualExpenses = 0;
+    try {
+      const expAgg = await prisma.expense.aggregate({
+        where: { outlet_id: outletId, is_deleted: false, expense_date: { gte: new Date(fromKey), lte: new Date(todayKey) } }, // expense_date is @db.Date
+        _sum: { amount: true },
+      });
+      actualExpenses = round2(Number(expAgg._sum.amount || 0));
+    } catch (_) { /* expenses table unavailable */ }
+    const overheads = actualExpenses;
     const totalExpenses = round2(foodCost + staffCost + overheads);
     const grossProfit = round2(netRevenue - foodCost);
     // Tax convention: for exclusive-tax markets (India, the default) `subtotal` is
@@ -1289,6 +1404,10 @@ async function getAdvancedReport(outletId, range = 'week', tz) {
       gross_profit: grossProfit,
       tax: round2(totalTax),
       net_profit: netProfit,
+      voided_amount: round2(voidedAmount),
+      waste_value: wasteValue,
+      expenses_actual: actualExpenses,
+      staff_cost_estimated: true,
     };
 
     // ── DAILY REVENUE (last 7 days, day-of-week labels) ──
@@ -1343,63 +1462,41 @@ async function getAdvancedReport(outletId, range = 'week', tz) {
 async function getPaymentBreakdown(outletId, from, to) {
   const prisma = getDbClient();
   try {
-    const fromDate = new Date(from);
-    fromDate.setHours(0, 0, 0, 0);
-    const toDate = new Date(to);
-    toDate.setHours(23, 59, 59, 999);
+    const outletTz = await resolveOutletTz(prisma, outletId);
+    const { start: fromDate, end: toExclusive } = getDateRange(from, to, outletTz);
+    const toDate = new Date(toExclusive.getTime() - 1);
 
     return await cached(`payment-breakdown:${outletId}:${from}:${to}`, TTL.SHORT, async () => {
-    // Try DailySummary first (pre-aggregated, faster)
-    const summaries = await prisma.dailySummary.findMany({
+    // Payments are the source of truth (net of refunds, split legs bucketed).
+    // DailySummary is only a fallback for ranges with no payment rows (e.g.
+    // migrated history) — preferring it made the breakdown change the moment
+    // an EOD draft was saved, and stale summaries hid live collections.
+    const payments = await prisma.payment.findMany({
       where: {
         outlet_id: outletId,
-        summary_date: { gte: fromDate, lte: toDate },
         is_deleted: false,
+        status: { in: ['success', 'completed', 'refunded', 'pending'] },
+        created_at: { gte: fromDate, lt: toExclusive },
       },
+      include: { splits: { where: { is_deleted: false } } },
     });
-
     let cash = 0, card = 0, upi = 0, other = 0;
-
-    if (summaries.length > 0) {
-      for (const s of summaries) {
-        cash += Number(s.cash_collected);
-        card += Number(s.card_collected);
-        upi += Number(s.upi_collected);
-        other += Number(s.other_collected);
-      }
+    if (payments.length > 0) {
+      const net = netCollectedFromPayments(await dropMirroredRefunds(prisma, payments));
+      cash = net.cash; card = net.card; upi = net.upi; other = net.other;
     } else {
-      // Fallback: aggregate from Payment table directly
-      const payments = await prisma.payment.findMany({
+      const summaries = await prisma.dailySummary.findMany({
         where: {
           outlet_id: outletId,
-          status: 'success',
+          summary_date: { gte: fromDate, lte: toDate },
           is_deleted: false,
-          created_at: { gte: fromDate, lte: toDate },
-        },
-        include: {
-          splits: { where: { is_deleted: false, status: 'success' } },
         },
       });
-
-      for (const payment of payments) {
-        if (payment.splits && payment.splits.length > 0) {
-          // Use splits for split-payment orders
-          for (const split of payment.splits) {
-            const method = split.method;
-            const amount = Number(split.amount);
-            if (method === 'cash') cash += amount;
-            else if (method.includes('card')) card += amount;
-            else if (method.includes('upi')) upi += amount;
-            else other += amount;
-          }
-        } else {
-          const method = payment.method;
-          const amount = Number(payment.amount);
-          if (method === 'cash') cash += amount;
-          else if (method.includes('card')) card += amount;
-          else if (method.includes('upi')) upi += amount;
-          else other += amount;
-        }
+      for (const sm of summaries) {
+        cash += Number(sm.cash_collected);
+        card += Number(sm.card_collected);
+        upi += Number(sm.upi_collected);
+        other += Number(sm.other_collected);
       }
     }
 
@@ -1426,4 +1523,5 @@ module.exports = {
   getTopSellingItems, getGstDetailedReport, exportGstCsv,
   getFranchiseKPIs, getInventoryValuation, getRevenueTrendRange,
   getFinancialYearRange, getBASReport, getAdvancedReport, getPaymentBreakdown,
+  netCollectedFromPayments, stockLedgerCosts,
 };

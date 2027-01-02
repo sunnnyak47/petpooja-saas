@@ -6,8 +6,8 @@
  * budgets with a count summary, then tap one to see its budget-vs-actual as a
  * set of paired bars (target vs actual) per account, with per-line + total
  * variance. Data + pure transforms live in src/hooks/useBudgets.js; every
- * request is outlet-scoped. Creating/editing budgets stays on the web app
- * (multi-line chart-of-accounts form); mobile is the on-the-go tracking view.
+ * request is outlet-scoped. Batch 8: owner/manager can create a budget here
+ * (chart-of-accounts lines); editing/deleting stays on web.
  */
 import React, { useState, useCallback, useMemo } from 'react';
 import {
@@ -22,6 +22,7 @@ import {
   Modal,
   Pressable,
   ScrollView,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { FlashList } from '@shopify/flash-list';
@@ -32,9 +33,13 @@ import { useTheme } from '../../src/context/ThemeContext';
 import { useOutlet } from '../../src/context/OutletContext';
 import { useCurrency } from '../../src/hooks/useCurrency';
 import { EmptyState } from '../../src/components/EmptyState';
+import { useAuth } from '../../src/context/AuthContext';
+import { canAccessOwner } from '../../src/lib/roles';
+import { validateBudget, cleanBudgetLines } from '../../src/lib/finance';
 import {
   useBudgets,
   useBudgetVsActual,
+  useBudgetCreate,
   filterBudgets,
   formatMoney,
   maxLineValue,
@@ -199,6 +204,19 @@ export default function BudgetsScreen() {
   const { rows, stats, isLoading, isError, isRefetching, refetch, hasOutlet } = useBudgets();
 
   const [query, setQuery] = useState('');
+  const { user } = useAuth();
+  const canManage = canAccessOwner(user?.role);
+  const [showCreate, setShowCreate] = useState(false);
+  const [form, setForm] = useState({ name: '', fy: String(new Date().getFullYear()), lines: [{ account_code: '', amount: '' }] });
+  const { accounts, chartLoading, chartError, create } = useBudgetCreate(showCreate);
+  async function submitCreate() {
+    const problem = validateBudget({ name: form.name, fyYear: form.fy, lines: form.lines });
+    if (problem) { Alert.alert('Check budget', problem); return; }
+    try { await create.mutateAsync({ name: form.name.trim(), fy_year: Number(form.fy), lines: cleanBudgetLines(form.lines) });
+      setShowCreate(false); setForm({ name: '', fy: String(new Date().getFullYear()), lines: [{ account_code: '', amount: '' }] });
+      Alert.alert('Budget created', 'Tap it to track budget vs actual.'); refetch();
+    } catch (e) { Alert.alert('Create failed', e?.message || 'Please try again.'); }
+  }
   const [selected, setSelected] = useState(null);
 
   const filtered = useMemo(() => filterBudgets(rows, query), [rows, query]);
@@ -219,6 +237,11 @@ export default function BudgetsScreen() {
           <Text style={s.summaryLabel}>Account lines</Text>
         </View>
       </View>
+      {canManage ? (
+        <TouchableOpacity style={[s.closeBtn, { marginTop: 0, marginBottom: 12, backgroundColor: colors.accent, borderColor: colors.accent }]}
+          onPress={() => setShowCreate(true)} activeOpacity={0.85}>
+          <Text style={[s.closeBtnText, { color: '#fff' }]}>+ New budget</Text>
+        </TouchableOpacity>) : null}
     </Animated.View>
   );
 
@@ -277,7 +300,7 @@ export default function BudgetsScreen() {
           keyboardShouldPersistTaps="handled"
           ListEmptyComponent={
             rows.length === 0 ? (
-              <EmptyState icon="🎯" title="No budgets yet" subtitle="Create a budget on the web app and track it here." />
+              <EmptyState icon="🎯" title="No budgets yet" subtitle="Tap + New budget to plan targets and track vs actual." />
             ) : (
               <EmptyState icon="🔍" title="No matches" subtitle="No budgets match your search." />
             )
@@ -289,6 +312,51 @@ export default function BudgetsScreen() {
           )}
         />
       )}
+
+      <Modal visible={showCreate} transparent animationType="slide" onRequestClose={() => setShowCreate(false)}>
+        <View style={s.sheetOverlay}><Pressable style={{ flex: 1 }} onPress={() => setShowCreate(false)} />
+          <View style={s.sheet}><ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+            <View style={s.sheetHandle} />
+            <Text style={s.sheetTitle}>New budget</Text>
+            <TextInput style={s.formInput} value={form.name} onChangeText={(v) => setForm({ ...form, name: v })}
+              placeholder="Budget name (e.g. FY26 operating)" placeholderTextColor={colors.textMuted} />
+            <TextInput style={s.formInput} value={form.fy} onChangeText={(v) => setForm({ ...form, fy: v })}
+              keyboardType="number-pad" placeholder="Financial year" placeholderTextColor={colors.textMuted} />
+            <Text style={[s.sheetSub, { marginTop: 14 }]}>Account lines — tap an account, enter its yearly target</Text>
+            {chartLoading ? <ActivityIndicator color={colors.accent} style={{ marginTop: 12 }} />
+              : chartError ? <Text style={[s.sheetSub, { color: colors.error, marginTop: 10 }]}>Couldn't load chart of accounts. Close and retry.</Text>
+              : accounts.length === 0 ? <Text style={[s.sheetSub, { marginTop: 10 }]}>No chart of accounts yet — seed accounting on web first.</Text>
+              : form.lines.map((line, i) => (
+                <View key={i} style={{ marginTop: 12 }}>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }}>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      {accounts.map((a) => (
+                        <TouchableOpacity key={a.code} activeOpacity={0.85}
+                          onPress={() => setForm({ ...form, lines: form.lines.map((l, j) => j === i ? { ...l, account_code: a.code } : l) })}
+                          style={[s.fyPill, { backgroundColor: line.account_code === a.code ? colors.accent : colors.accent + '14', paddingHorizontal: 10, paddingVertical: 6 }]}>
+                          <Text style={[s.fyPillText, { color: line.account_code === a.code ? '#fff' : colors.accent }]}>{a.code} {a.name}</Text>
+                        </TouchableOpacity>))}
+                    </View>
+                  </ScrollView>
+                  <TextInput style={s.formInput} value={line.amount} keyboardType="decimal-pad"
+                    onChangeText={(v) => setForm({ ...form, lines: form.lines.map((l, j) => j === i ? { ...l, amount: v } : l) })}
+                    placeholder={line.account_code ? `Target for ${line.account_code}` : 'Pick an account above first'}
+                    placeholderTextColor={colors.textMuted} />
+                </View>))}
+            <TouchableOpacity style={s.closeBtn} activeOpacity={0.85}
+              onPress={() => setForm({ ...form, lines: [...form.lines, { account_code: '', amount: '' }] })}>
+              <Text style={s.closeBtnText}>+ Add line</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[s.closeBtn, { backgroundColor: colors.accent, borderColor: colors.accent }]}
+              disabled={create.isPending} onPress={submitCreate} activeOpacity={0.85}>
+              <Text style={[s.closeBtnText, { color: '#fff' }]}>{create.isPending ? 'Creating…' : 'Create budget'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={s.closeBtn} onPress={() => setShowCreate(false)} activeOpacity={0.85}>
+              <Text style={s.closeBtnText}>Cancel</Text>
+            </TouchableOpacity>
+          </ScrollView></View>
+        </View>
+      </Modal>
 
       <DetailModal
         budget={selected}
@@ -363,5 +431,7 @@ function makeStyles(c) {
 
     closeBtn: { height: 50, alignItems: 'center', justifyContent: 'center', borderRadius: 13, borderWidth: 1, borderColor: c.border, backgroundColor: c.pillBg, marginTop: 14 },
     closeBtnText: { color: c.textSecondary, fontWeight: '700', fontSize: 14.5 },
+    formInput: { backgroundColor: c.card, borderWidth: 1, borderColor: c.border, borderRadius: 12,
+      paddingHorizontal: 14, paddingVertical: 12, color: c.text, fontSize: 14, marginTop: 10 },
   });
 }

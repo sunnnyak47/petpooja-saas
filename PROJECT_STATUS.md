@@ -173,21 +173,29 @@ SUPABASE_STORAGE_BUCKET=uploads       # the public bucket name
 RAZORPAY_KEY_ID=...
 RAZORPAY_KEY_SECRET=...
 MSG91_AUTH_KEY=...
+# CORS: exact-origin allowlist. Four first-party hosts are built in
+# (petpooja-saas/petpooja-admin .vercel.app + getmsrm.com.au/www). Add extra
+# EXACT origins comma-separated here — no wildcards, no *.vercel.app patterns.
+CORS_ORIGINS=
+# Optional Sentry error monitoring — unset = disabled (SDK not loaded).
+SENTRY_DSN=
+# Production logs go to stdout (Render captures them). LOG_TO_FILE=true forces
+# the dev-only daily-rotate file logs on in production (needs persistent disk).
+LOG_TO_FILE=false
 RESTAURANT_APP_URL=https://petpooja-saas.vercel.app
 SUPERADMIN_URL=https://petpooja-admin.vercel.app
 QR_MENU_BASE_URL=https://petpooja-saas.vercel.app
 # SuperAdmin (platform owner) login — sourced from env, never hardcoded.
-# The seed updates the owner account in place on every deploy.
+# The seed is run MANUALLY only (never on deploy) and fails if these are unset.
 SUPERADMIN_EMAIL=you@example.com
 SUPERADMIN_PASSWORD=[strong password — set in Render, not in source]
-SUPERADMIN_PHONE=9999999999   # optional
+SUPERADMIN_PHONE=change-me-placeholder  # required for seed
 ```
 
 > **SuperAdmin login:** credentials come from `SUPERADMIN_EMAIL` /
-> `SUPERADMIN_PASSWORD` (set in the backend's deploy env). `prisma/seed.js`
-> runs on each deploy and updates the single owner account in place — no
-> credentials are committed to source. If the env vars are unset, a local-only
-> fallback (`admin@petpooja.com`) is used for development.
+> `SUPERADMIN_PASSWORD` / `SUPERADMIN_PHONE` (set in the backend's deploy env).
+> `prisma/seed.js` is run manually only and **fails** if they are unset —
+> there is no fallback account. See `SECURITY_P0.md`.
 
 ### Frontend (.env on Vercel):
 ```

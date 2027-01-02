@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { useCurrency } from '../../hooks/useCurrency';
+import { orderBalance } from '../../lib/orderBalance';
 import {
   Clock, Timer, Utensils, ShoppingBag, Globe, Plus, Receipt, Printer,
   CreditCard, Ban, ChefHat, CheckCircle2, Star, StickyNote, Tag,
@@ -156,12 +157,12 @@ export default function EnhancedOrderCard({
   const loyaltyPoints = order.customer?.loyalty_points?.current_points ?? null;
   const isBilled = ['billed', 'paid'].includes(order.status);
   const isPaid = order.status === 'paid';
+  // Dine-in bills are generated from Tables. Takeaway, delivery and counter
+  // orders have no table, so this card is the only place to bill them.
+  const canBillHere = !isBilled && !order.is_paid && !order.table_id && !order.table;
 
   /* Multi-tender: how much has been tendered so far, and what's still owed. */
-  const paidAmount = payments
-    .filter(p => p.status === 'success')
-    .reduce((s, p) => s + Number(p.amount || 0), 0);
-  const balanceDue = Math.max(Number(order.grand_total || 0) - paidAmount, 0);
+  const { paid: paidAmount, due: balanceDue } = orderBalance(order);
   const isPartiallyPaid = !isPaid && paidAmount > 0.01 && balanceDue > 0.01;
 
   const kotSentItems = items.filter(i => i.is_kot_sent);
@@ -244,6 +245,15 @@ export default function EnhancedOrderCard({
           </button>
           {/* Bill generation moved to Tables (Dashboard -> Tables -> table -> Generate Bill),
               since served orders leave this list. Print stays for already-billed orders. */}
+          {canBillHere && (
+            <button
+              className="p-1 rounded text-blue-400 hover:bg-blue-500/15 transition-all duration-200"
+              title="Generate Bill"
+              onClick={() => act('generate_bill')}
+            >
+              <Receipt size={14} />
+            </button>
+          )}
           {isBilled && (
             <button
               className="p-1 rounded text-blue-400 hover:bg-blue-500/15 transition-all duration-200"
@@ -561,6 +571,16 @@ export default function EnhancedOrderCard({
           KOT
         </button>
 
+        {canBillHere && (
+          <button
+            className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-90 transition-all duration-200"
+            onClick={() => act('generate_bill')}
+          >
+            <Receipt size={13} />
+            Generate Bill
+          </button>
+        )}
+
         {isBilled && (
           <button
             className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-blue-500/15 border border-blue-500/30 text-blue-300 text-xs font-semibold hover:bg-blue-500/25 hover:text-white transition-all duration-200"
@@ -608,7 +628,7 @@ export default function EnhancedOrderCard({
             onClick={() => act('pay')}
           >
             <CreditCard size={14} />
-            Collect Payment · {format(order.grand_total)}
+            Collect Payment · {format(balanceDue)}
           </button>
         </div>
       )}

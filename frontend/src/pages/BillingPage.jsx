@@ -317,7 +317,7 @@ export default function BillingPage() {
   // Usage-based billing (Phase 4): metered overview + manual rollup trigger.
   const { data: usageOverview, refetch: refetchOverview } = useQuery({
     queryKey: ['billing-admin-overview'],
-    queryFn: () => api.get('/billing/admin/overview').then(r => r.data?.data),
+    queryFn: () => api.get('/billing/admin/overview').then(r => r.data ?? null),
     staleTime: 60_000,
   });
 
@@ -337,7 +337,7 @@ export default function BillingPage() {
     isError: plansError,
   } = useQuery({
     queryKey: ['billing-admin-plans'],
-    queryFn: () => api.get('/billing/admin/plans').then(r => r.data?.data ?? []),
+    queryFn: () => api.get('/billing/admin/plans').then(r => r.data ?? []),
     staleTime: 60_000,
   });
 
@@ -355,6 +355,12 @@ export default function BillingPage() {
     onError: (err) => toast.error(err?.response?.data?.message || 'Failed to save plan'),
   });
 
+  const deletePlanMutation = useMutation({
+    mutationFn: (id) => api.delete(`/billing/admin/plans/${id}`).then(r => r.data),
+    onSuccess: () => { toast.success('Plan deleted'); qc.invalidateQueries({ queryKey: ['billing-admin-plans'] }); },
+    onError: (err) => toast.error(err?.response?.data?.message || 'Failed to delete plan'),
+  });
+
   // ── Usage-based invoices (Phase 4) ────────────────────────────────────────
   const {
     data: invoices = [],
@@ -366,7 +372,7 @@ export default function BillingPage() {
     queryFn: () => {
       const params = {};
       if (invoiceStatus) params.status = invoiceStatus;
-      return api.get('/billing/admin/invoices', { params }).then(r => r.data?.data ?? []);
+      return api.get('/billing/admin/invoices', { params }).then(r => r.data ?? []);
     },
     staleTime: 30_000,
   });
@@ -583,6 +589,12 @@ export default function BillingPage() {
                           className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-lg transition-colors hover:bg-white/[0.06]"
                           style={{ color: 'var(--accent)' }}>
                           <Pencil className="w-3 h-3" /> Edit
+                        </button>
+                        <button disabled={deletePlanMutation.isPending}
+                          onClick={() => { if (window.confirm(`Delete plan ${p.code}? Refused if subscriptions use it — deactivate instead in that case.`)) deletePlanMutation.mutate(p.id); }}
+                          className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-lg transition-colors hover:bg-white/[0.06] disabled:opacity-50"
+                          style={{ color: '#ef4444' }}>
+                          Delete
                         </button>
                       </td>
                     </tr>

@@ -3,9 +3,11 @@
  * Route: /subscription
  */
 import React, { useState } from 'react';
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 import api from '../lib/api';
+import { errorMessage } from '../lib/errorMessage';
+import { openRazorpayCheckout } from '../lib/razorpayCheckout';
 import toast from 'react-hot-toast';
 import { useCurrency } from '../hooks/useCurrency';
 import {
@@ -49,28 +51,122 @@ export default function SubscriptionPage() {
   // Usage-based billing (Phase 4): current-period meter + real invoices.
   const { data: usage } = useQuery({
     queryKey: ['billing-usage', headOfficeId],
-    queryFn: () => api.get('/billing/me/usage').then(r => r.data?.data),
+    queryFn: () => api.get('/billing/me/usage').then(r => r.data ?? null),
     staleTime: 60_000,
   });
 
   const { data: billingInvoices, refetch: refetchInvoices } = useQuery({
     queryKey: ['billing-invoices', headOfficeId],
-    queryFn: () => api.get('/billing/me/invoices').then(r => r.data?.data || []),
+    queryFn: () => api.get('/billing/me/invoices').then(r => r.data || []),
     staleTime: 60_000,
   });
 
+  const queryClient = useQueryClient();
+  const [upgradingPlan, setUpgradingPlan] = useState(null);
+  const [notConfiguredInvoice, setNotConfiguredInvoice] = useState(null);
+  const isOwner = user?.role === 'owner';
+
+  // Real SaaS subscription (status/trial/dunning) + purchasable plans (Batch 2 APIs).
+  const { data: billingSub } = useQuery({
+    queryKey: ['billing-subscription', headOfficeId],
+    queryFn: () => api.get('/billing/me/subscription').then(r => r.data ?? null),
+    staleTime: 60_000,
+  });
+  const { data: upgradePlans, isLoading: plansLoading, isError: plansError } = useQuery({
+    queryKey: ['billing-plans', headOfficeId],
+    queryFn: () => api.get('/billing/me/plans').then(r => r.data || []),
+    staleTime: 60_000,
+  });
+
+  const refreshBilling = () => {
+    queryClient.invalidateQueries({ queryKey: ['subscription'] });
+    queryClient.invalidateQueries({ queryKey: ['billing-subscription'] });
+    queryClient.invalidateQueries({ queryKey: ['billing-plans'] });
+    queryClient.invalidateQueries({ queryKey: ['billing-invoices'] });
+    queryClient.invalidateQueries({ queryKey: ['billing-usage'] });
+  };
+
+  // Trial -> paid upgrade: server derives the amount from the plan and creates
+  // the Razorpay order; we only open checkout and verify the callback.
+  const handleUpgrade = async (plan) => {
+    if (!isOwner) { toast.error('Only the account owner can upgrade the plan.'); return; }
+    setUpgradingPlan(plan.code);
+    setNotConfiguredInvoice(null);
+    try {
+      const res = await api.post('/billing/me/upgrade', { plan_code: plan.code }).then(r => r.data ?? null);
+      const opened = await openRazorpayCheckout({
+        keyId: res.key_id,
+        orderId: res.razorpay_order_id,
+        amount: res.amount,
+        currency: res.currency,
+        name: 'MSRM',
+        description: `${plan.name} plan — monthly subscription`,
+        prefill: { name: user?.full_name || '', email: user?.email || '', contact: user?.phone || '' },
+        onSuccess: async (response) => {
+          try {
+            await api.post('/billing/me/upgrade/verify', {
+              invoice_id: res.invoice.id,
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_signature: response.razorpay_signature,
+            });
+            toast.success(`Plan upgraded to ${plan.name}. Thank you!`);
+            refreshBilling();
+          } catch (err) {
+            toast.error(errorMessage(err, 'Payment verification failed — if money was deducted, contact support with your payment id.'), { duration: 8000 });
+            refreshBilling();
+          } finally { setUpgradingPlan(null); }
+        },
+        onDismiss: () => { setUpgradingPlan(null); toast('Checkout closed — no payment was taken.'); },
+        onFailure: (e) => { setUpgradingPlan(null); toast.error(e?.description || 'Payment failed — no plan change was made.'); },
+      });
+      if (!opened) {
+        setUpgradingPlan(null);
+        toast.error('Could not load the Razorpay checkout. Check your connection and try again.');
+      }
+    } catch (err) {
+      setUpgradingPlan(null);
+      if (err?.response?.status === 503 && err?.response?.data?.code === 'PAYMENT_NOT_CONFIGURED') {
+        // Honest not-configured state: invoice exists, no checkout was faked.
+        setNotConfiguredInvoice(err.response.data.data?.invoice || null);
+        toast.error('Online payment is not configured on this server yet — your upgrade invoice was created for manual payment.', { duration: 8000 });
+        refreshBilling();
+      } else {
+        toast.error(errorMessage(err, 'Could not start the upgrade checkout.'));
+      }
+    }
+  };
+
+  const downloadInvoicePdf = async (inv) => {
+    try {
+      const res = await api.get(`/billing/me/invoices/${inv.id}/invoice.pdf`, { responseType: 'blob' });
+      const url = window.URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = url; a.download = `${inv.invoice_number || 'invoice'}.pdf`;
+      document.body.appendChild(a); a.click(); a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      toast.error(errorMessage(err, 'Could not download the invoice PDF.'));
+    }
+  };
+
   const payMutation = useMutation({
-    mutationFn: (invoiceId) => api.post(`/billing/me/invoices/${invoiceId}/pay`).then(r => r.data?.data),
+    mutationFn: (invoiceId) => api.post(`/billing/me/invoices/${invoiceId}/pay`).then(r => r.data ?? null),
     onSuccess: (res) => {
-      if (res?.payment_link_url) {
-        window.open(res.payment_link_url, '_blank', 'noopener');
+      const url = res?.payment_link_url || '';
+      // Backend issues a mock link (rzp.io/i/mock/...) when Razorpay keys are
+      // not configured — never present that as a real payment page.
+      if (res?.mock || /\/mock\//.test(url) || String(res?.razorpay_order_id || '').includes('mock')) {
+        toast.error('Online payment is not configured yet (mock payment link). Please contact support to pay this invoice.', { duration: 6000 });
+      } else if (url) {
+        window.open(url, '_blank', 'noopener');
         toast.success('Payment link opened in a new tab');
       } else {
-        toast.success('Payment link created');
+        toast.error('No payment link was returned. Please contact support to pay this invoice.');
       }
       refetchInvoices();
     },
-    onError: (err) => toast.error(err?.response?.data?.message || 'Could not start payment'),
+    onError: (err) => toast.error(errorMessage(err, 'Could not start payment')),
   });
 
   const PlanIcon = PLAN_ICONS[sub?.plan] || Zap;
@@ -84,7 +180,7 @@ export default function SubscriptionPage() {
       <div>
         <h1 className="text-2xl font-bold" style={{ color: 'var(--text-primary)' }}>Subscription & Billing</h1>
         <p className="text-sm mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-          Manage your MS-RM plan and billing history
+          Manage your MSRM plan and billing history
         </p>
       </div>
 
@@ -111,7 +207,7 @@ export default function SubscriptionPage() {
                 <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
                   Current Plan
                 </span>
-                <h2 className="text-2xl font-bold mt-0.5" style={{ color: 'var(--text-primary)' }}>{sub.plan}</h2>
+                <h2 className="text-2xl font-bold mt-0.5" style={{ color: 'var(--text-primary)' }}>{typeof sub.plan === 'object' ? (sub.plan?.name || sub.plan?.code || '—') : sub.plan}</h2>
                 <p className="text-sm mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                   {sub.plan_price === 0 ? 'Free' : `${format(sub.plan_price)}/month`}
                 </p>
@@ -131,6 +227,30 @@ export default function SubscriptionPage() {
               </p>
             </div>
           </div>
+
+          {/* Trial / dunning status from the real subscription record */}
+          {(() => {
+            const bs = billingSub?.subscription;
+            if (!bs) return null;
+            const overdue = (billingInvoices || []).filter(i => i.status === 'overdue');
+            const fmtDate = (d) => d ? new Date(d).toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric' }) : null;
+            if (bs.status === 'suspended') return (
+              <div role="alert" className="rounded-xl p-4 text-sm font-medium" style={{ background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.4)', color: 'var(--text-primary)' }}>
+                Your subscription is suspended because payment is overdue. Pay the outstanding invoice below to restore full access — reading your data stays available.
+              </div>);
+            if (bs.status === 'past_due' || bs.status === 'grace' || overdue.length > 0) return (
+              <div role="alert" className="rounded-xl p-4 text-sm font-medium" style={{ background: 'rgba(245,158,11,0.12)', border: '1px solid rgba(245,158,11,0.4)', color: 'var(--text-primary)' }}>
+                Payment is past due{overdue.length ? ` (${overdue.length} overdue invoice${overdue.length > 1 ? 's' : ''})` : ''}.
+                {bs.grace_until ? ` Please pay by ${fmtDate(bs.grace_until)} to avoid suspension.` : ' Please pay the outstanding invoice below.'}
+              </div>);
+            if (bs.status === 'trial') return (
+              <div role="status" className="rounded-xl p-4 text-sm" style={{ background: 'rgba(99,102,241,0.10)', border: '1px solid rgba(99,102,241,0.35)', color: 'var(--text-primary)' }}>
+                You are on a free trial{bs.trial_ends_at ? <> ending <strong>{fmtDate(bs.trial_ends_at)}</strong></> : ''}. Upgrade below to keep everything running after the trial.
+              </div>);
+            if (bs.status === 'active' && bs.expires_at) return (
+              <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>Current period ends {fmtDate(bs.expires_at)}.</p>);
+            return null;
+          })()}
 
           <div className="grid grid-cols-2 gap-6">
             {/* Usage */}
@@ -176,48 +296,72 @@ export default function SubscriptionPage() {
               </div>
             </div>
 
-            {/* Upgrade Options */}
+            {/* Upgrade Options — real purchasable plans (GET /billing/me/plans) */}
             <div className="space-y-3">
               <h3 className="font-semibold" style={{ color: 'var(--text-primary)' }}>Upgrade Plan</h3>
-              {(sub.next_plans || []).map(np => {
-                const NPIcon = PLAN_ICONS[np.plan] || Star;
+              {notConfiguredInvoice && (
+                <div role="alert" className="rounded-xl p-4 text-sm" style={{ background: 'rgba(245,158,11,0.12)', border: '1px solid rgba(245,158,11,0.4)', color: 'var(--text-primary)' }}>
+                  Online payment is not configured on this server yet, so checkout could not open.
+                  Your upgrade invoice <strong>{notConfiguredInvoice.invoice_number}</strong> ({notConfiguredInvoice.currency} {Number(notConfiguredInvoice.total).toLocaleString()}) has been created — contact support to pay it manually and your plan will be activated.
+                </div>
+              )}
+              {plansLoading ? (
+                <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>Loading plans…</p>
+              ) : plansError ? (
+                <div className="rounded-xl p-4 text-sm" style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)', color: 'var(--text-secondary)' }}>
+                  Could not load upgrade plans right now. Please refresh, or contact support to upgrade.
+                </div>
+              ) : (upgradePlans || []).length === 0 ? (
+                <div className="rounded-xl p-4 text-center" style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)' }}>
+                  <Crown className="w-8 h-8 mx-auto mb-2" style={{ color: 'var(--accent)' }} />
+                  <p className="font-semibold text-sm" style={{ color: 'var(--text-primary)' }}>No paid plans available online yet</p>
+                  <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>Contact support to upgrade your plan.</p>
+                </div>
+              ) : (upgradePlans || []).map(plan => {
+                const price = plan.price || {};
+                const cur = price.currency === 'AUD' ? 'A$' : '₹';
+                const isCurrent = billingSub?.plan?.code === plan.code && billingSub?.subscription?.status === 'active';
+                const busy = upgradingPlan === plan.code;
                 return (
-                  <div key={np.plan} className="rounded-xl p-4 cursor-pointer transition-colors hover:bg-white/[0.03]"
-                    onClick={() => toast('Contact support@madsundigital.com to upgrade your plan')}
+                  <div key={plan.code} className="rounded-xl p-4"
                     style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)' }}>
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-lg flex items-center justify-center"
-                          style={{ background: 'color-mix(in srgb, var(--accent) 12%, transparent)' }}>
-                          <NPIcon className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                        </div>
-                        <div>
-                          <p className="font-semibold text-sm" style={{ color: 'var(--text-primary)' }}>{np.plan}</p>
-                          <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                            {np.limits?.outlets} outlets · {np.limits?.staff} staff
-                          </p>
-                        </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-sm" style={{ color: 'var(--text-primary)' }}>{plan.name}</p>
+                        <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                          {[plan.max_outlets ? `${plan.max_outlets} outlets` : null,
+                            plan.max_users ? `${plan.max_users} staff` : null,
+                            plan.max_tables ? `${plan.max_tables} tables` : null].filter(Boolean).join(' · ') || 'See plan details'}
+                        </p>
+                        {plan.description && <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>{plan.description}</p>}
                       </div>
-                      <div className="text-right">
-                        <p className="font-bold text-sm" style={{ color: 'var(--text-primary)' }}>{format(np.price)}/mo</p>
-                        <div className="flex items-center gap-1 mt-1">
-                          <ArrowUp className="w-3 h-3" style={{ color: 'var(--accent)' }} />
-                          <span className="text-xs" style={{ color: 'var(--accent)' }}>Upgrade</span>
-                        </div>
+                      <div className="text-right shrink-0">
+                        <p className="font-bold text-sm" style={{ color: 'var(--text-primary)' }}>{cur}{Number(price.total || 0).toLocaleString()}/mo</p>
+                        <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                          {cur}{Number(price.subtotal || 0).toLocaleString()} + {price.taxPercent || 0}% {plan.tax_label || 'tax'}
+                        </p>
                       </div>
                     </div>
+                    <button
+                      type="button"
+                      aria-label={isCurrent ? `${plan.name} is your current plan` : `Upgrade to ${plan.name} for ${cur}${Number(price.total || 0).toLocaleString()} per month`}
+                      disabled={isCurrent || busy || !isOwner}
+                      onClick={() => handleUpgrade(plan)}
+                      className="mt-3 w-full inline-flex items-center justify-center gap-1.5 text-sm font-semibold px-3 py-2 rounded-lg disabled:opacity-50"
+                      style={{ background: 'var(--accent)', color: '#fff' }}>
+                      <ArrowUp className="w-4 h-4" />
+                      {isCurrent ? 'Current plan' : busy ? 'Opening checkout…' : 'Upgrade & pay'}
+                    </button>
                   </div>
                 );
               })}
-              {(!sub.next_plans || sub.next_plans.length === 0) && (
-                <div className="rounded-xl p-4 text-center" style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)' }}>
-                  <Crown className="w-8 h-8 mx-auto mb-2" style={{ color: 'var(--accent)' }} />
-                  <p className="font-semibold text-sm" style={{ color: 'var(--text-primary)' }}>You're on the highest plan!</p>
-                  <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>Enterprise — all features unlocked</p>
-                </div>
+              {!isOwner && (upgradePlans || []).length > 0 && (
+                <p className="text-xs text-center" style={{ color: 'var(--text-secondary)' }}>
+                  Only the account owner can upgrade the plan.
+                </p>
               )}
               <p className="text-xs text-center" style={{ color: 'var(--text-secondary)' }}>
-                Contact support@madsundigital.com to upgrade
+                Amount is confirmed by the server at checkout. Need help? Contact support.
               </p>
             </div>
           </div>
@@ -311,8 +455,18 @@ export default function SubscriptionPage() {
                         <p className="font-semibold text-sm tabular-nums" style={{ color: 'var(--text-primary)' }}>
                           {cur}{Number(inv.total).toLocaleString()}
                         </p>
+                        <button
+                          type="button"
+                          aria-label={`Download invoice ${inv.invoice_number} as PDF`}
+                          onClick={() => downloadInvoicePdf(inv)}
+                          className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg"
+                          style={{ background: 'var(--bg-primary)', color: 'var(--text-primary)', border: '1px solid var(--border)' }}>
+                          <FileText className="w-3 h-3" /> PDF
+                        </button>
                         {payable && (
                           <button
+                            type="button"
+                            aria-label={`Pay invoice ${inv.invoice_number}`}
                             onClick={() => payMutation.mutate(inv.id)}
                             disabled={payMutation.isPending}
                             className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg transition-colors disabled:opacity-50"

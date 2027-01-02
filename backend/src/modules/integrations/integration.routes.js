@@ -86,25 +86,25 @@ router.post('/webhook/:platform', webhookLimiter, express.raw({ type: '*/*' }), 
 });
 
 /** POST /api/integrations/online-orders/:id/accept */
-router.post('/online-orders/:id/accept', authenticate, hasPermission('MANAGE_ORDERS'), validate(acceptOnlineOrderSchema), async (req, res, next) => {
+router.post('/online-orders/:id/accept', authenticate, enforceOutletScope, hasPermission('MANAGE_ORDERS'), validate(acceptOnlineOrderSchema), async (req, res, next) => {
   try {
-    const order = await aggregatorService.acceptOnlineOrder(req.params.id);
+    const order = await aggregatorService.acceptOnlineOrder(req.params.id, undefined, req.user);
     sendSuccess(res, order, 'Online order accepted');
   } catch (error) { next(error); }
 });
 
 /** POST /api/integrations/online-orders/:id/reject */
-router.post('/online-orders/:id/reject', authenticate, hasPermission('MANAGE_ORDERS'), validate(rejectOnlineOrderSchema), async (req, res, next) => {
+router.post('/online-orders/:id/reject', authenticate, enforceOutletScope, hasPermission('MANAGE_ORDERS'), validate(rejectOnlineOrderSchema), async (req, res, next) => {
   try {
-    const order = await aggregatorService.rejectOnlineOrder(req.params.id, req.body.reason);
+    const order = await aggregatorService.rejectOnlineOrder(req.params.id, req.body.reason, req.user);
     sendSuccess(res, order, 'Online order rejected');
   } catch (error) { next(error); }
 });
 
 /** POST /api/integrations/online-orders/:id/ready */
-router.post('/online-orders/:id/ready', authenticate, hasPermission('MANAGE_ORDERS'), validate(markOrderReadySchema), async (req, res, next) => {
+router.post('/online-orders/:id/ready', authenticate, enforceOutletScope, hasPermission('MANAGE_ORDERS'), validate(markOrderReadySchema), async (req, res, next) => {
   try {
-    const order = await aggregatorService.markOrderReady(req.params.id);
+    const order = await aggregatorService.markOrderReady(req.params.id, req.user);
     sendSuccess(res, order, 'Online order marked ready');
   } catch (error) { next(error); }
 });
@@ -144,23 +144,49 @@ router.get('/online-orders/stats', authenticate, enforceOutletScope, hasPermissi
    ============================ */
 
 /** POST /api/integrations/razorpay/create-order */
-router.post('/razorpay/create-order', authenticate, validate(createRazorpayOrderSchema), async (req, res, next) => {
+router.post('/razorpay/create-order', authenticate, enforceOutletScope, validate(createRazorpayOrderSchema), async (req, res, next) => {
   try {
     const { amount, order_id, customer_name, customer_phone } = req.body;
-    const razorpayOrder = await paymentService.createRazorpayOrder(amount, order_id, customer_name, customer_phone);
+    // Amount derived from the DB order (grand_total - successful tenders);
+    // a mismatched client amount is rejected, never charged as-is.
+    const razorpayOrder = await paymentService.createRazorpayOrderForOrder({
+      orderId: order_id, clientAmount: amount,
+      customerName: customer_name, customerPhone: customer_phone, caller: req.user,
+    });
     sendSuccess(res, razorpayOrder, 'Razorpay order created');
   } catch (error) { next(error); }
 });
 
 /** POST /api/integrations/razorpay/verify */
-router.post('/razorpay/verify', authenticate, validate(verifyRazorpayPaymentSchema), async (req, res, next) => {
+router.post('/razorpay/verify', authenticate, enforceOutletScope, validate(verifyRazorpayPaymentSchema), async (req, res, next) => {
   try {
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature, order_id } = req.body;
     const isValid = paymentService.verifyRazorpayPayment(razorpay_order_id, razorpay_payment_id, razorpay_signature);
     if (!isValid) {
       return res.status(400).json({ success: false, message: 'Payment verification failed' });
     }
-    sendSuccess(res, { verified: true, payment_id: razorpay_payment_id }, 'Payment verified');
+    // Signature alone binds to nothing: fetch the payment from Razorpay and
+    // assert it is captured, INR, bound to our order (notes.order_id stamped
+    // at create-order) and for the amount still owed on that order. The POS
+    // payment call that follows re-verifies and stores the gateway ids on
+    // the Payment record (transaction_id + gateway_response).
+    const gatewayPayment = await paymentService.fetchRazorpayPayment(razorpay_payment_id);
+    const boundOrderId = order_id || gatewayPayment.notes?.order_id;
+    let expectedAmount;
+    if (boundOrderId) {
+      ({ amountOwed: expectedAmount } = await paymentService.resolveOrderAmountOwed(boundOrderId, req.user));
+    }
+    await paymentService.verifyGatewayPaymentForOrder({
+      razorpayPaymentId: razorpay_payment_id,
+      razorpayOrderId: razorpay_order_id,
+      orderId: boundOrderId,
+      expectedAmount,
+    });
+    sendSuccess(res, {
+      verified: true, payment_id: razorpay_payment_id,
+      order_id: boundOrderId || null, amount: Number(gatewayPayment.amount) / 100,
+      currency: gatewayPayment.currency,
+    }, 'Payment verified');
   } catch (error) { next(error); }
 });
 
@@ -190,26 +216,49 @@ router.post('/razorpay/webhook', webhookLimiter, async (req, res) => {
 });
 
 /** POST /api/integrations/razorpay/refund */
-router.post('/razorpay/refund', authenticate, hasPermission('MANAGE_PAYMENTS'), validate(razorpayRefundSchema), async (req, res, next) => {
+router.post('/razorpay/refund', authenticate, enforceOutletScope, hasPermission('MANAGE_PAYMENTS'), validate(razorpayRefundSchema), async (req, res, next) => {
   try {
-    const { payment_id, amount, reason } = req.body;
-    const refund = await paymentService.initiateRazorpayRefund(payment_id, amount, reason);
-    sendSuccess(res, refund, 'Refund initiated');
+    const { payment_id, amount, reason, manager_pin, idempotency_key } = req.body;
+    // Refunds must reference a real recorded gateway payment in the caller's
+    // scope. The unified refund service enforces refundable balance,
+    // manager gate, idempotency and records Refund/audit rows (previously
+    // this endpoint called Razorpay and recorded nothing locally).
+    const { getDbClient } = require('../../config/database');
+    const prisma = getDbClient();
+    const payment = await prisma.payment.findFirst({
+      where: { transaction_id: payment_id, status: 'success', is_deleted: false },
+      select: { id: true, order_id: true },
+    });
+    if (!payment) {
+      return res.status(404).json({ success: false, message: 'Recorded gateway payment not found' });
+    }
+    const { processRefund } = require('../orders/refund.service');
+    const result = await processRefund({
+      orderId: payment.order_id,
+      data: {
+        refund_amount: amount, reason, method: 'razorpay',
+        payment_id: payment.id, manager_pin, idempotency_key,
+      },
+      actor: req.user,
+    });
+    sendSuccess(res, result, 'Refund initiated');
   } catch (error) { next(error); }
 });
 
 /* ============================
    PUSH TOKEN REGISTRY
-   Stored in-memory (Map) — no DB change required.
-   A server restart clears tokens; devices re-register on next app launch.
+   Persisted in the push_tokens table (PushToken model) so tokens survive
+   server restarts. The in-memory Map remains ONLY as a same-process fallback
+   cache for when the DB is briefly unreachable (push.service falls back to it
+   — pushes are fire-and-forget and must never fail hard).
    ============================ */
 
-// userId → { token, platform, outlet_id, registered_at }
+// Fallback cache: userId → { token, platform, outlet_id, registered_at }
 const pushTokenRegistry = new Map();
 
 /**
  * POST /api/integrations/push-token
- * Body: { token, platform }
+ * Body: { token, platform, outlet_id? }
  * Requires: authenticated staff / owner
  */
 router.post('/push-token', authenticate, async (req, res, next) => {
@@ -220,29 +269,65 @@ router.post('/push-token', authenticate, async (req, res, next) => {
     }
     // Prefer the outlet the app is actively watching (owners' JWT outlet_id is
     // often null and they switch outlets) so outlet-scoped pushes reach them.
-    pushTokenRegistry.set(req.user.id, {
-      token,
+    const entry = {
+      token: String(token).trim(),
       platform: platform || 'unknown',
       outlet_id: outlet_id || req.user.outlet_id || null,
       registered_at: new Date().toISOString(),
-    });
-    logger.info('Push token registered', { userId: req.user.id, platform });
-    sendSuccess(res, { registered: true }, 'Push token registered');
+    };
+
+    // Persist (token is unique — a device re-registering under a new user or
+    // outlet simply moves its row). DB failure demotes to cache-only: the
+    // device re-registers on next app launch anyway.
+    let persisted = true;
+    try {
+      const prisma = require('../../config/database').getDbClient();
+      await prisma.pushToken.upsert({
+        where: { token: entry.token },
+        update: { user_id: req.user.id, outlet_id: entry.outlet_id, platform: entry.platform },
+        create: { token: entry.token, user_id: req.user.id, outlet_id: entry.outlet_id, platform: entry.platform },
+      });
+    } catch (dbErr) {
+      persisted = false;
+      logger.error('Push token DB persist failed — cached in-memory only', {
+        userId: req.user.id, error: dbErr.message,
+      });
+    }
+
+    pushTokenRegistry.set(req.user.id, entry);
+    logger.info('Push token registered', { userId: req.user.id, platform, persisted });
+    sendSuccess(res, { registered: true, persisted }, 'Push token registered');
   } catch (error) { next(error); }
 });
 
 /**
  * GET /api/integrations/push-token/:userId (internal / owner-only)
- * Returns the push token for a staff member.
+ * Returns the most recently refreshed push token for a staff member.
  */
-router.get('/push-token/:userId', authenticate, hasPermission('VIEW_STAFF'), (req, res) => {
-  const entry = pushTokenRegistry.get(req.params.userId);
-  if (!entry) return res.status(404).json({ success: false, message: 'Token not found' });
-  sendSuccess(res, entry);
+router.get('/push-token/:userId', authenticate, hasPermission('VIEW_STAFF'), async (req, res, next) => {
+  try {
+    let entry = null;
+    try {
+      const prisma = require('../../config/database').getDbClient();
+      const row = await prisma.pushToken.findFirst({
+        where: { user_id: req.params.userId },
+        orderBy: { updated_at: 'desc' },
+      });
+      if (row) {
+        entry = { token: row.token, platform: row.platform, outlet_id: row.outlet_id, registered_at: row.updated_at };
+      }
+    } catch (dbErr) {
+      logger.warn('Push token DB lookup failed — falling back to cache', { error: dbErr.message });
+    }
+    if (!entry) entry = pushTokenRegistry.get(req.params.userId) || null;
+    if (!entry) return res.status(404).json({ success: false, message: 'Token not found' });
+    sendSuccess(res, entry);
+  } catch (error) { next(error); }
 });
 
 /**
- * Expose registry getter for use in other services (e.g. send push to a user).
+ * Expose the fallback cache for push.service (DB is the source of truth;
+ * this Map only bridges a DB outage within the same process).
  * Usage: const registry = require('./integration.routes').getPushTokenRegistry();
  */
 router.getPushTokenRegistry = () => pushTokenRegistry;
@@ -252,7 +337,7 @@ router.getPushTokenRegistry = () => pushTokenRegistry;
    ============================ */
 
 /** POST /api/integrations/notify/sms */
-router.post('/notify/sms', authenticate, hasPermission('MANAGE_CUSTOMERS'), validate(sendSMSSchema), async (req, res, next) => {
+router.post('/notify/sms', authenticate, enforceOutletScope, hasPermission('MANAGE_CUSTOMERS'), validate(sendSMSSchema), async (req, res, next) => {
   try {
     const { phone, message, template_id } = req.body;
     const result = await notificationService.sendSMS(phone, message, template_id);
@@ -261,7 +346,7 @@ router.post('/notify/sms', authenticate, hasPermission('MANAGE_CUSTOMERS'), vali
 });
 
 /** POST /api/integrations/notify/whatsapp */
-router.post('/notify/whatsapp', authenticate, hasPermission('MANAGE_CUSTOMERS'), validate(sendWhatsAppSchema), async (req, res, next) => {
+router.post('/notify/whatsapp', authenticate, enforceOutletScope, hasPermission('MANAGE_CUSTOMERS'), validate(sendWhatsAppSchema), async (req, res, next) => {
   try {
     const { phone, template_name, parameters } = req.body;
     const result = await notificationService.sendWhatsApp(phone, template_name, parameters);
@@ -270,7 +355,7 @@ router.post('/notify/whatsapp', authenticate, hasPermission('MANAGE_CUSTOMERS'),
 });
 
 /** POST /api/integrations/notify/campaign */
-router.post('/notify/campaign', authenticate, hasPermission('MANAGE_CAMPAIGNS'), validate(sendCampaignSchema), async (req, res, next) => {
+router.post('/notify/campaign', authenticate, enforceOutletScope, hasPermission('MANAGE_CAMPAIGNS'), validate(sendCampaignSchema), async (req, res, next) => {
   try {
     const { recipients, template_name, parameters } = req.body;
     const result = await notificationService.sendCampaign(recipients, template_name, parameters);

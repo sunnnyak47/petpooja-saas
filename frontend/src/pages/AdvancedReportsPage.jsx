@@ -49,9 +49,9 @@ export default function AdvancedReportsPage() {
   const [dateRange, setDateRange] = useState('week');
   const [reportType, setReportType] = useState('overview');
 
-  const { data: reports, isLoading, refetch } = useQuery({
+  const { data: reports, isLoading, isError, refetch } = useQuery({
     queryKey: ['advanced-reports', dateRange],
-    queryFn: () => api.get('/reports/advanced', { params: { range: dateRange } }).then(r => r.data).catch(() => null),
+    queryFn: () => api.get('/reports/advanced', { params: { range: dateRange } }).then(r => r.data),
     staleTime: 120_000,
   });
 
@@ -65,30 +65,12 @@ export default function AdvancedReportsPage() {
   );
   const heatMax = Math.max(...heatMatrix.flat());
 
-  // Category data
-  const categories = reports?.category_breakdown || [
-    { name: 'Main Course',  revenue: 45000, orders: 120, pct: 42 },
-    { name: 'Starters',     revenue: 28000, orders: 89,  pct: 26 },
-    { name: 'Beverages',    revenue: 18000, orders: 210, pct: 17 },
-    { name: 'Desserts',     revenue: 9500,  orders: 55,  pct: 9  },
-    { name: 'Add-ons',      revenue: 6500,  orders: 78,  pct: 6  },
-  ];
-  const totalRevenue = categories.reduce((s, c) => s + c.revenue, 0);
-
-  // P&L data
-  const pl = reports?.profit_loss || {
-    gross_revenue: totalRevenue,
-    discounts: totalRevenue * 0.05,
-    refunds: totalRevenue * 0.02,
-    net_revenue: totalRevenue * 0.93,
-    food_cost: totalRevenue * 0.35,
-    staff_cost: totalRevenue * 0.18,
-    overheads: totalRevenue * 0.12,
-    total_expenses: totalRevenue * 0.65,
-    gross_profit: totalRevenue * 0.35,
-    tax: totalRevenue * 0.06,
-    net_profit: totalRevenue * 0.29,
-  };
+  // Category + P&L data come from the API only. On failure/empty we show an
+  // honest empty/error state below — never invented revenue or profit.
+  const categories = reports?.category_breakdown || [];
+  const totalRevenue = categories.reduce((s, c) => s + (c.revenue || 0), 0);
+  const pl = reports?.profit_loss || {};
+  const hasData = !!reports && (categories.length > 0 || Object.keys(pl).length > 0 || (reports.total_orders || 0) > 0);
 
   const TABS = [
     { id: 'overview',   label: 'Overview' },
@@ -135,23 +117,37 @@ export default function AdvancedReportsPage() {
         </div>
       </div>
 
+      {isError && (
+        <div className="rounded-xl p-4 text-sm" style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.3)', color: '#f87171' }}>
+          Couldn&apos;t load report data. Figures below are unavailable — please retry.
+          <button onClick={() => refetch()} className="ml-2 underline font-semibold">Retry</button>
+        </div>
+      )}
+      {!isLoading && !isError && !hasData && (
+        <div className="rounded-xl p-4 text-sm" style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)', color: 'var(--text-secondary)' }}>
+          No report data for this period yet.
+        </div>
+      )}
+
       {/* Summary KPIs */}
       <div className="grid grid-cols-4 gap-4">
         {[
-          { label: 'Gross Revenue',  value: format(pl.gross_revenue || 0), trend: '+12%', up: true,  color: '#22c55e', icon: TrendingUp },
-          { label: 'Net Profit',     value: format(pl.net_profit || 0),    trend: '+8%',  up: true,  color: '#4ade80', icon: DollarSign },
-          { label: 'Total Orders',   value: (reports?.total_orders || 0).toLocaleString(),                                        trend: '+5%',  up: true,  color: '#6366f1', icon: ShoppingCart },
-          { label: 'Profit Margin',  value: `${pl.gross_revenue ? Math.round((pl.net_profit / pl.gross_revenue) * 100) : 0}%`,   trend: '-1%',  up: false, color: '#f59e0b', icon: BarChart2 },
+          { label: 'Gross Revenue',  value: format(pl.gross_revenue || 0), color: '#22c55e', icon: TrendingUp },
+          { label: 'Net Profit',     value: format(pl.net_profit || 0),    color: '#4ade80', icon: DollarSign },
+          { label: 'Total Orders',   value: (reports?.total_orders || 0).toLocaleString(), color: '#6366f1', icon: ShoppingCart },
+          { label: 'Profit Margin',  value: `${pl.gross_revenue ? Math.round((pl.net_profit / pl.gross_revenue) * 100) : 0}%`, color: '#f59e0b', icon: BarChart2 },
         ].map(kpi => (
           <div key={kpi.label} className="rounded-xl p-4"
             style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)' }}>
             <div className="flex items-center justify-between mb-2">
               <kpi.icon className="w-4 h-4" style={{ color: kpi.color }} />
-              <span className="flex items-center gap-0.5 text-xs font-medium"
-                style={{ color: kpi.up ? '#4ade80' : '#f87171' }}>
-                {kpi.up ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
-                {kpi.trend}
-              </span>
+              {kpi.trend && (
+                <span className="flex items-center gap-0.5 text-xs font-medium"
+                  style={{ color: kpi.up ? '#4ade80' : '#f87171' }}>
+                  {kpi.up ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
+                  {kpi.trend}
+                </span>
+              )}
             </div>
             <p className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>{kpi.value}</p>
             <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>{kpi.label}</p>
@@ -229,6 +225,7 @@ export default function AdvancedReportsPage() {
       {reportType === 'categories' && (
         <div className="rounded-xl p-5 space-y-4" style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)' }}>
           <h3 className="font-semibold" style={{ color: 'var(--text-primary)' }}>Revenue by Category</h3>
+          {categories.length === 0 && <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>No category data for this period.</p>}
           <div className="space-y-3">
             {categories.map((cat, i) => {
               const colors = ['#6366f1','#22c55e','#f59e0b','#f87171','#a78bfa'];
@@ -287,12 +284,11 @@ export default function AdvancedReportsPage() {
           <div className="rounded-xl p-5 space-y-4" style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)' }}>
             <h3 className="font-semibold" style={{ color: 'var(--text-primary)' }}>Revenue Trend (last 7 days)</h3>
             <div className="flex items-end gap-2 h-32">
-              {(reports?.daily_revenue || [
-                { day: 'Mon', v: 12000 }, { day: 'Tue', v: 18000 }, { day: 'Wed', v: 15000 },
-                { day: 'Thu', v: 22000 }, { day: 'Fri', v: 28000 }, { day: 'Sat', v: 35000 },
-                { day: 'Sun', v: 31000 },
-              ]).map((d, i) => {
-                const max = 35000;
+              {(reports?.daily_revenue || []).length === 0 && (
+                <p className="text-sm self-center" style={{ color: 'var(--text-secondary)' }}>No daily revenue data for this period.</p>
+              )}
+              {(reports?.daily_revenue || []).map((d, i) => {
+                const max = Math.max(...(reports.daily_revenue || []).map(x => x.v || 0), 1);
                 const pct = d.v / max * 100;
                 return (
                   <div key={i} className="flex-1 flex flex-col items-center gap-1">
@@ -312,9 +308,9 @@ export default function AdvancedReportsPage() {
             <h3 className="font-semibold" style={{ color: 'var(--text-primary)' }}>Key Metrics</h3>
             {[
               { label: 'Avg Daily Revenue', value: format((pl.gross_revenue || 0) / 7), icon: TrendingUp, color: '#22c55e' },
-              { label: 'Food Cost %',        value: `${pl.gross_revenue ? Math.round((pl.food_cost / pl.gross_revenue) * 100) : 35}%`, icon: Utensils, color: '#f59e0b' },
-              { label: 'Staff Cost %',       value: `${pl.gross_revenue ? Math.round((pl.staff_cost / pl.gross_revenue) * 100) : 18}%`, icon: Users, color: '#a78bfa' },
-              { label: 'Profit Margin',      value: `${pl.gross_revenue ? Math.round((pl.net_profit / pl.gross_revenue) * 100) : 29}%`, icon: DollarSign, color: '#4ade80' },
+              { label: 'Food Cost %',        value: pl.gross_revenue ? `${Math.round((pl.food_cost / pl.gross_revenue) * 100)}%` : '—', icon: Utensils, color: '#f59e0b' },
+              { label: 'Staff Cost %',       value: pl.gross_revenue ? `${Math.round((pl.staff_cost / pl.gross_revenue) * 100)}%` : '—', icon: Users, color: '#a78bfa' },
+              { label: 'Profit Margin',      value: pl.gross_revenue ? `${Math.round((pl.net_profit / pl.gross_revenue) * 100)}%` : '—', icon: DollarSign, color: '#4ade80' },
             ].map(m => (
               <div key={m.label} className="flex items-center justify-between py-2" style={{ borderBottom: '1px solid var(--border)' }}>
                 <div className="flex items-center gap-2">

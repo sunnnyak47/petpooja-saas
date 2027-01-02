@@ -1,51 +1,18 @@
 /**
- * useOnlineStatus — Hybrid Online/Offline Detection Hook
- *
- * Works in two modes:
- * 1. Electron Desktop: Uses Electron's TCP-based connectivity check
- *    (more reliable than browser APIs — fires on actual network loss)
- * 2. Browser/Web: Falls back to navigator.onLine + window events
- *
- * @returns {boolean} isOnline — true when internet is reachable
+ * useOnlineStatus — true only when the API is actually reachable.
+ * Combines navigator.onLine, the Electron bridge probe, and real request
+ * outcomes (lib/connectivity.js): Wi-Fi up + API down now reads offline,
+ * which is what drives every POS offline branch.
  */
 import { useState, useEffect } from 'react'
+import { getConnectivity, subscribeConnectivity } from '../lib/connectivity'
 
 export const useOnlineStatus = () => {
-  const [isOnline, setIsOnline] = useState(true)
-
+  const [isOnline, setIsOnline] = useState(() => getConnectivity().online)
   useEffect(() => {
-    if (window.electron) {
-      // ── Electron Mode ──────────────────────────────────────────
-      // Get current status immediately
-      window.electron.getOnlineStatus().then((online) => {
-        setIsOnline(online)
-      })
-
-      // Subscribe to future connectivity changes
-      // Returns an unsubscribe function for cleanup
-      const unsubscribe = window.electron.onConnectivityChange(({ online }) => {
-        setIsOnline(online)
-      })
-
-      return () => {
-        if (typeof unsubscribe === 'function') unsubscribe()
-      }
-    } else {
-      // ── Browser Mode ───────────────────────────────────────────
-      setIsOnline(navigator.onLine)
-
-      const handleOnline = () => setIsOnline(true)
-      const handleOffline = () => setIsOnline(false)
-
-      window.addEventListener('online', handleOnline)
-      window.addEventListener('offline', handleOffline)
-
-      return () => {
-        window.removeEventListener('online', handleOnline)
-        window.removeEventListener('offline', handleOffline)
-      }
-    }
+    setIsOnline(getConnectivity().online)
+    return subscribeConnectivity((s) => setIsOnline(s.online))
   }, [])
-
   return isOnline
 }
+export default useOnlineStatus

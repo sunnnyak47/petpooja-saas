@@ -1,3 +1,4 @@
+import { todayKey } from '../lib/outletDate';
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
@@ -30,7 +31,7 @@ export default function AnnouncementsPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [form, setForm] = useState(emptyForm);
   const [deleteConfirm, setDeleteConfirm] = useState(null);
-  const today = new Date().toISOString().split('T')[0];
+  const today = todayKey();
 
   const { data: announcements = [], isLoading } = useQuery({
     queryKey: ['announcements'],
@@ -45,7 +46,7 @@ export default function AnnouncementsPage() {
   const createMutation = useMutation({
     mutationFn: (data) => api.post('/superadmin/announcements', data),
     onSuccess: () => {
-      queryClient.invalidateQueries(['announcements']);
+      queryClient.invalidateQueries({ queryKey: ['announcements'] });
       toast.success('Announcement created');
       setShowCreate(false);
       setForm(emptyForm);
@@ -55,14 +56,14 @@ export default function AnnouncementsPage() {
 
   const toggleMutation = useMutation({
     mutationFn: ({ id, is_active }) => api.patch(`/superadmin/announcements/${id}`, { is_active }),
-    onSuccess: () => queryClient.invalidateQueries(['announcements']),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['announcements'] }),
     onError: (e) => toast.error(e.message || 'Failed to update'),
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id) => api.delete(`/superadmin/announcements/${id}`),
     onSuccess: () => {
-      queryClient.invalidateQueries(['announcements']);
+      queryClient.invalidateQueries({ queryKey: ['announcements'] });
       toast.success('Announcement deleted');
       setDeleteConfirm(null);
     },

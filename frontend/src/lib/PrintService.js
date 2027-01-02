@@ -1,14 +1,16 @@
 /**
- * PrintService — production-ready print abstraction for MS-RM receipts and KOTs.
+ * PrintService — production-ready print abstraction for MSRM receipts and KOTs.
  *
  * Supports three output paths:
  *   1. Browser print dialog  — window.open() + window.print() (universal fallback)
  *   2. ESC/POS thermal USB  — Web USB API (Chrome/Edge on supported hardware)
- *   3. Electron IPC         — window.electron.print() when running in desktop shell
+ *   3. Electron IPC         — window.electron.printReceiptHTML() in the desktop shell
  *
  * All HTML generators use inline styles only (no external CSS dependencies).
  * Paper widths: 58mm (narrow thermal) and 80mm (wide thermal / desk printers).
  */
+import { normalizeBill, billAdjustments } from './billData';
+import { outletPrefs, receiptFooter } from './outletPrefs';
 
 // ---------------------------------------------------------------------------
 // ESC/POS byte constants
@@ -63,6 +65,30 @@ function append(buf, ...bytes) {
   for (const b of bytes.flat(Infinity)) buf.push(b);
 }
 
+/**
+ * Build the printed label for a tax component from the order's ACTUAL tax data —
+ * never a hardcoded slab. Prefers an explicit rate field on the order; otherwise
+ * backs the effective rate out of the component amount vs. the taxable base.
+ * Returns e.g. "CGST (2.5%)", "IGST (18%)", or the bare name when no rate can
+ * be derived (multi-slab orders with no base still print the honest amount).
+ *
+ * @param {string} name         — "CGST" | "SGST" | "IGST"
+ * @param {number} explicitRate — rate field from the order, if the API sent one
+ * @param {number} amount       — the tax component amount
+ * @param {number} taxBase      — order's taxable base (taxable_amount, else subtotal)
+ */
+function taxLabel(name, explicitRate, amount, taxBase) {
+  const r = Number(explicitRate);
+  let rate = Number.isFinite(r) && r > 0 ? r : null;
+  if (rate == null) {
+    const amt = Number(amount || 0);
+    const base = Number(taxBase || 0);
+    if (base > 0 && amt > 0) rate = (amt / base) * 100;
+  }
+  if (rate == null) return name;
+  return `${name} (${Number(rate.toFixed(2))}%)`;
+}
+
 // ---------------------------------------------------------------------------
 // HTML generators
 // ---------------------------------------------------------------------------
@@ -75,14 +101,16 @@ function append(buf, ...bytes) {
  * @param {object} options — { paperWidth: 58|80, region: 'IN'|'AU', currency: '₹'|'A$' }
  * @returns {string} HTML string ready for window.open + document.write
  */
-function generateBillHTML(order, outlet, options = {}) {
+function generateBillHTML(rawOrder, rawOutlet, options = {}) {
+  const order = normalizeBill(rawOrder, rawOutlet);
+  const { outlet } = order;
+  const saved = outletPrefs(order?.outlet_id || undefined);
   // Region resolution order: explicit option/outlet.region → the order's outlet currency
   // (AUD) → IN. Falling back to the order's currency means even a caller that forgets to
   // pass region still prints the right symbol.
-  const resolvedRegion = outlet?.region
-    ?? ((order?.outlet?.currency || order?.currency) === 'AUD' ? 'AU' : 'IN');
+  const resolvedRegion = order.isAU ? 'AU' : 'IN';
   const {
-    paperWidth = 58,
+    paperWidth = Number(saved.paper_width) === 80 ? 80 : 58,
     region = resolvedRegion,
     currency = region === 'AU' ? 'A$' : '₹',
   } = options;
@@ -99,7 +127,6 @@ function generateBillHTML(order, outlet, options = {}) {
 
   const items = order?.order_items ?? [];
   const subtotal   = Number(order?.subtotal   ?? 0);
-  const discount   = Number(order?.discount   ?? 0);
   const cgst       = Number(order?.cgst       ?? 0);
   const sgst       = Number(order?.sgst       ?? 0);
   const igst       = Number(order?.igst       ?? order?.gst ?? 0);
@@ -138,12 +165,20 @@ function generateBillHTML(order, outlet, options = {}) {
       </tr>`;
   }).join('');
 
-  const auGst = (Math.round(grandTotal * 100 / 11) / 100);
+  // Taxable base for deriving effective component rates on IN receipts.
+  const taxBase = Number(order?.taxable_amount ?? subtotal);
+  // AU stores its flat 10% GST in the igst field (see backend tax.service) — on an
+  // AU receipt that amount is ALWAYS labelled "GST (10%)", never "IGST". Prefer the
+  // stored amount; fall back to backing 1/11th out of the inclusive total.
+  const auGst = igst > 0 ? igst : (Math.round(grandTotal * 100 / 11) / 100);
+  const taxRow = (label, amount) =>
+    `<tr><td colspan="2" style="opacity:.7">${label}</td><td style="text-align:right;opacity:.7">${currency}${amount.toFixed(2)}</td></tr>`;
   const taxSection = isAU
-    ? (grandTotal > 0 ? `<tr><td colspan="2" style="opacity:.7">GST (10%) incl.</td><td style="text-align:right;opacity:.7">${currency}${auGst.toFixed(2)}</td></tr>` : '')
+    ? (grandTotal > 0 ? taxRow('GST (10%) incl.', auGst) : '')
     : `
-      ${cgst > 0 ? `<tr><td colspan="2" style="opacity:.7">CGST (2.5%)</td><td style="text-align:right;opacity:.7">${currency}${cgst.toFixed(2)}</td></tr>` : ''}
-      ${sgst > 0 ? `<tr><td colspan="2" style="opacity:.7">SGST (2.5%)</td><td style="text-align:right;opacity:.7">${currency}${sgst.toFixed(2)}</td></tr>` : ''}
+      ${cgst > 0 ? taxRow(taxLabel('CGST', order?.cgst_rate ?? order?.cgst_percent, cgst, taxBase), cgst) : ''}
+      ${sgst > 0 ? taxRow(taxLabel('SGST', order?.sgst_rate ?? order?.sgst_percent, sgst, taxBase), sgst) : ''}
+      ${igst > 0 ? taxRow(taxLabel('IGST', order?.igst_rate ?? order?.igst_percent, igst, taxBase), igst) : ''}
     `;
 
   const taxId = isAU
@@ -168,13 +203,13 @@ function generateBillHTML(order, outlet, options = {}) {
   <!-- Header -->
   <div style="text-align:center;margin-bottom:6px;">
     <div style="font-size:${paperWidth === 80 ? '16px' : '13px'};font-weight:bold;text-transform:uppercase;letter-spacing:1px;">${outletName}</div>
-    ${outletAddr ? `<div style="margin-top:2px;font-size:9px;">${outletAddr}</div>` : ''}
+    ${outletAddr && saved.print_address !== false ? `<div style="margin-top:2px;font-size:9px;">${outletAddr}</div>` : ''}
     ${outletPhone ? `<div style="font-size:9px;">Tel: ${outletPhone}</div>` : ''}
     ${taxId}
   </div>
 
   ${divider}
-  <div style="font-weight:bold;text-align:center;text-decoration:underline;margin-bottom:4px;">TAX INVOICE</div>
+  <div style="font-weight:bold;text-align:center;text-decoration:underline;margin-bottom:4px;">${(isAU ? outletABN : outletGSTIN) ? 'TAX INVOICE' : 'BILL'}</div>
   ${divider}
 
   <!-- Order meta -->
@@ -212,12 +247,13 @@ function generateBillHTML(order, outlet, options = {}) {
       <td colspan="2">Subtotal</td>
       <td style="text-align:right;">${currency}${subtotal.toFixed(2)}</td>
     </tr>
-    ${discount > 0 ? `<tr><td colspan="2" style="opacity:.8;">Discount</td><td style="text-align:right;opacity:.8;">-${currency}${discount.toFixed(2)}</td></tr>` : ''}
-    ${taxSection}
+    ${isAU ? '' : taxSection}
+    ${billAdjustments(order).map(([label, amount]) => `<tr><td colspan="2" style="opacity:.8;">${label}</td><td style="text-align:right;opacity:.8;">${amount < 0 ? '-' : ''}${currency}${Math.abs(amount).toFixed(2)}</td></tr>`).join('')}
     <tr style="font-weight:bold;border-top:2px solid #000;">
       <td colspan="2" style="padding-top:4px;font-size:${paperWidth === 80 ? '15px' : '13px'};">TOTAL</td>
       <td style="text-align:right;padding-top:4px;font-size:${paperWidth === 80 ? '15px' : '13px'};">${currency}${grandTotal.toFixed(2)}</td>
     </tr>
+    ${isAU ? taxSection : ''}
   </table>
 
   ${divider}
@@ -233,7 +269,7 @@ function generateBillHTML(order, outlet, options = {}) {
 
   <!-- Footer -->
   <div style="text-align:center;margin-top:6px;font-size:9px;">
-    <p style="font-weight:bold;text-transform:uppercase;letter-spacing:1px;">Thank You! Visit Again</p>
+    <p style="font-weight:bold;text-transform:uppercase;letter-spacing:1px;">${receiptFooter(saved)}</p>
     <p>Order #${order?.order_number ?? ''}</p>
   </div>
 
@@ -311,6 +347,66 @@ function generateKOTHTML(order, kotItems, kitchenStation, outlet) {
 </html>`;
 }
 
+/**
+ * generateEFTPOSReceiptHTML — wrap a raw EFTPOS receipt text block (as returned
+ * by the Tyro iClient merchantReceipt / customerReceipt) in a self-contained,
+ * print-ready HTML document. The terminal has already line-formatted the text,
+ * so we render it verbatim inside a monospace <pre> and only add a thin header.
+ *
+ * @param {string} receiptText — preformatted receipt text (newline separated)
+ * @param {object} [opts] — { paperWidth: 58|80, copy: 'customer'|'merchant', merchantName }
+ * @returns {string} HTML string ready for window.open + document.write
+ */
+function generateEFTPOSReceiptHTML(receiptText, opts = {}) {
+  const { paperWidth = 58, copy = 'customer', merchantName = '' } = opts;
+  const mmWidth  = paperWidth === 80 ? '80mm' : '58mm';
+  const fontSize = paperWidth === 80 ? '13px' : '11px';
+  const esc = (s) => String(s ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const copyLabel = copy === 'merchant' ? 'MERCHANT COPY' : 'CUSTOMER COPY';
+
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>EFTPOS Receipt${merchantName ? ' - ' + esc(merchantName) : ''}</title>
+<style>
+  @media print {
+    body { margin: 0; }
+    @page { margin: 4mm; size: ${mmWidth} auto; }
+  }
+  * { box-sizing: border-box; }
+</style>
+</head>
+<body style="font-family:'Courier New',Courier,monospace;font-size:${fontSize};width:${mmWidth};margin:0 auto;padding:4px;color:#000;background:#fff;">
+  ${merchantName ? `<div style="text-align:center;font-weight:bold;text-transform:uppercase;letter-spacing:1px;margin-bottom:2px;">${esc(merchantName)}</div>` : ''}
+  <div style="text-align:center;font-size:9px;opacity:.7;margin-bottom:4px;">${copyLabel}</div>
+  <pre style="white-space:pre-wrap;word-break:break-word;margin:0;font-family:'Courier New',Courier,monospace;font-size:${fontSize};line-height:1.35;">${esc(receiptText)}</pre>
+</body>
+</html>`;
+}
+
+/**
+ * encodeEFTPOSReceiptESCPOS — encode a raw EFTPOS receipt text block as ESC/POS
+ * bytes for a thermal printer. The terminal already formatted the lines, so we
+ * emit them verbatim, left-aligned, then feed + partial cut.
+ *
+ * @param {string} receiptText
+ * @returns {Uint8Array}
+ */
+function encodeEFTPOSReceiptESCPOS(receiptText) {
+  const buf = [];
+  append(buf, ESC, 0x40);               // ESC @ — reset to defaults
+  append(buf, ESC, 0x61, ALIGN_LEFT);   // ESC a 0 — left align
+  const lines = String(receiptText ?? '').split(/\r?\n/);
+  for (const line of lines) {
+    append(buf, ...encodeText(line), LF);
+  }
+  append(buf, LF, LF, LF);              // feed 3 lines before cut
+  append(buf, GS, 0x56, 0x42, 0x00);    // GS V — partial cut with feed
+  return new Uint8Array(buf);
+}
+
 // ---------------------------------------------------------------------------
 // ESC/POS encoder
 // ---------------------------------------------------------------------------
@@ -326,11 +422,13 @@ function generateKOTHTML(order, kotItems, kitchenStation, outlet) {
  * @param {number} paperWidth — 58 or 80 (mm)
  * @returns {Uint8Array}
  */
-function encodeBillESCPOS(order, outlet, paperWidth = 58) {
+function encodeBillESCPOS(rawOrder, rawOutlet, paperWidth = 58) {
+  const order = normalizeBill(rawOrder, rawOutlet);
+  const { outlet } = order;
   const lineWidth  = paperWidth === 80 ? 48 : 32;
   const dividerStr = '-'.repeat(lineWidth);
   // Same region resolution as the HTML bill: outlet.region → order's AUD currency → IN.
-  const auRegion   = outlet?.region === 'AU' || (order?.outlet?.currency || order?.currency) === 'AUD';
+  const auRegion   = order.isAU;
   const currency   = auRegion ? 'A$' : 'Rs';
 
   const outletName  = (outlet?.name ?? order?.outlet?.name ?? 'Restaurant').toUpperCase();
@@ -357,11 +455,14 @@ function encodeBillESCPOS(order, outlet, paperWidth = 58) {
   if (outletPhone) {
     append(buf, ...encodeText(`Tel: ${outletPhone}`), LF);
   }
+  const registration = auRegion ? outlet?.abn : outlet?.gstin;
+  if (registration) append(buf, ...encodeText(`${auRegion ? 'ABN' : 'GSTIN'}: ${registration}`), LF);
+  if (!auRegion && outlet?.fssai_number) append(buf, ...encodeText(`FSSAI: ${outlet.fssai_number}`), LF);
   append(buf, ...encodeText(dividerStr), LF);
 
   // ---- Title ----
   append(buf, ESC, 0x45, 1);                  // ESC E 1 — bold on
-  append(buf, ...encodeText('TAX INVOICE'), LF);
+  append(buf, ...encodeText(registration ? 'TAX INVOICE' : 'BILL'), LF);
   append(buf, ESC, 0x45, 0);                  // ESC E 0 — bold off
   append(buf, ...encodeText(dividerStr), LF);
 
@@ -390,7 +491,6 @@ function encodeBillESCPOS(order, outlet, paperWidth = 58) {
 
   // ---- Totals ----
   const subtotal   = Number(order?.subtotal   ?? 0);
-  const discount   = Number(order?.discount   ?? 0);
   const cgst       = Number(order?.cgst       ?? 0);
   const sgst       = Number(order?.sgst       ?? 0);
   const igst       = Number(order?.igst       ?? order?.gst ?? 0);
@@ -399,18 +499,22 @@ function encodeBillESCPOS(order, outlet, paperWidth = 58) {
 
   append(buf, ...encodeText(alignColumns('Subtotal', `${currency} ${subtotal.toFixed(2)}`, lineWidth)), LF);
 
-  if (discount > 0) {
-    append(buf, ...encodeText(alignColumns('Discount', `-${currency} ${discount.toFixed(2)}`, lineWidth)), LF);
-  }
-
   if (isAU) {
     if (grandTotal > 0) {
-      const auGst = (Math.round(grandTotal * 100 / 11) / 100);
+      // AU keeps its flat 10% GST in the igst field — label it "GST (10%)", never "IGST".
+      const auGst = igst > 0 ? igst : (Math.round(grandTotal * 100 / 11) / 100);
       append(buf, ...encodeText(alignColumns('GST (10%) incl.', `${currency} ${auGst.toFixed(2)}`, lineWidth)), LF);
     }
   } else {
-    if (cgst > 0) append(buf, ...encodeText(alignColumns('CGST (2.5%)', `${currency} ${cgst.toFixed(2)}`, lineWidth)), LF);
-    if (sgst > 0) append(buf, ...encodeText(alignColumns('SGST (2.5%)', `${currency} ${sgst.toFixed(2)}`, lineWidth)), LF);
+    // Derive each component's printed rate from the order's real tax data.
+    const taxBase = Number(order?.taxable_amount ?? subtotal);
+    if (cgst > 0) append(buf, ...encodeText(alignColumns(taxLabel('CGST', order?.cgst_rate ?? order?.cgst_percent, cgst, taxBase), `${currency} ${cgst.toFixed(2)}`, lineWidth)), LF);
+    if (sgst > 0) append(buf, ...encodeText(alignColumns(taxLabel('SGST', order?.sgst_rate ?? order?.sgst_percent, sgst, taxBase), `${currency} ${sgst.toFixed(2)}`, lineWidth)), LF);
+    if (igst > 0) append(buf, ...encodeText(alignColumns(taxLabel('IGST', order?.igst_rate ?? order?.igst_percent, igst, taxBase), `${currency} ${igst.toFixed(2)}`, lineWidth)), LF);
+  }
+
+  for (const [label, amount] of billAdjustments(order)) {
+    append(buf, ...encodeText(alignColumns(label, `${amount < 0 ? '-' : ''}${currency} ${Math.abs(amount).toFixed(2)}`, lineWidth)), LF);
   }
 
   append(buf, ...encodeText(dividerStr), LF);
@@ -454,7 +558,7 @@ function encodeBillESCPOS(order, outlet, paperWidth = 58) {
   append(buf, ESC, 0x61, ALIGN_CENTER);        // ESC a 1 — center
   append(buf, LF);
   append(buf, ESC, 0x45, 1);                  // bold on
-  append(buf, ...encodeText('Thank You! Visit Again'), LF);
+  append(buf, ...encodeText(receiptFooter(outletPrefs(order?.outlet_id || undefined))), LF);
   append(buf, ESC, 0x45, 0);                  // bold off
   append(buf, ...encodeText(`Order #${order?.order_number ?? ''}`), LF);
   append(buf, LF, LF, LF);                    // feed 3 lines before cut
@@ -547,19 +651,23 @@ async function printESCPOS(data) {
 function printBill(order, outlet, options = {}) {
   const html = generateBillHTML(order, outlet, options);
 
-  // Electron: delegate to IPC if available
-  if (typeof window !== 'undefined' && window.electron?.print) {
-    window.electron.print(html);
-    return;
+  // Electron: the preload bridge exposes printBill/printReceiptHTML — there
+  // is no window.electron.print (checking for it silently fell through to a
+  // browser iframe inside the desktop shell). Await the IPC and surface
+  // failure instead of resolving as if printed.
+  if (typeof window !== 'undefined' && window.electron?.printReceiptHTML) {
+    return window.electron.printReceiptHTML(html, `Bill ${order?.invoice_number || ''}`)
+      .then((r) => { if (r && r.success === false) throw new Error(r.error || 'Desktop print failed'); });
   }
 
-  // Web USB ESC/POS: attempt thermal print, fall back on error
-  detectUSBPrinter().then((device) => {
+  // Web USB ESC/POS: attempt thermal print, fall back to browser print.
+  // Always returns a Promise so callers can .catch() print failures.
+  return detectUSBPrinter().then((device) => {
     if (device) {
       const bytes = encodeBillESCPOS(order, outlet, options.paperWidth ?? 58);
       return printESCPOS(bytes).catch(() => _browserPrint(html));
     }
-    _browserPrint(html);
+    return _browserPrint(html);
   }).catch(() => _browserPrint(html));
 }
 
@@ -576,33 +684,89 @@ function printBill(order, outlet, options = {}) {
 function printKOT(order, kotItems, kitchenStation, outlet) {
   const html = generateKOTHTML(order, kotItems, kitchenStation, outlet);
 
-  if (typeof window !== 'undefined' && window.electron?.print) {
-    window.electron.print(html);
-    return;
+  if (typeof window !== 'undefined' && window.electron?.printReceiptHTML) {
+    return window.electron.printReceiptHTML(html, 'KOT')
+      .then((r) => { if (r && r.success === false) throw new Error(r.error || 'Desktop print failed'); });
   }
 
-  _browserPrint(html);
+  return _browserPrint(html);
 }
 
 /**
- * _browserPrint — internal helper: open a popup, write HTML, trigger print, close.
+ * printEFTPOSReceipt — print a raw EFTPOS receipt text block (the Tyro iClient
+ * merchant/customer receipt). Mirrors printBill's output strategy: Electron IPC
+ * → USB ESC/POS → browser print dialog. Graceful no-op when there is nothing to
+ * print, so callers can fire it unconditionally.
+ *
+ * @param {string} receiptText — raw receipt text from the terminal / iClient
+ * @param {object} [opts] — { paperWidth, copy: 'customer'|'merchant', merchantName }
+ */
+function printEFTPOSReceipt(receiptText, opts = {}) {
+  // Graceful: no receipt string → nothing to do (e.g. terminal returned none).
+  if (!receiptText || !String(receiptText).trim()) return Promise.resolve();
+  const html = generateEFTPOSReceiptHTML(receiptText, opts);
+
+  // Electron: the preload bridge exposes printReceiptHTML (there is no .print).
+  if (typeof window !== 'undefined' && window.electron?.printReceiptHTML) {
+    return window.electron.printReceiptHTML(html, 'EFTPOS receipt')
+      .then((r) => { if (r && r.success === false) throw new Error(r.error || 'Desktop print failed'); });
+  }
+
+  // Web USB ESC/POS: attempt thermal print, fall back to browser on any error.
+  return detectUSBPrinter().then((device) => {
+    if (device) {
+      const bytes = encodeEFTPOSReceiptESCPOS(receiptText);
+      return printESCPOS(bytes).catch(() => _browserPrint(html));
+    }
+    return _browserPrint(html);
+  }).catch(() => _browserPrint(html));
+}
+
+/**
+ * _browserPrint — print HTML via a hidden iframe (no popup, so popup
+ * blockers and post-await user-gesture loss cannot silently eat the print).
+ * Resolves once the print dialog has been invoked; rejects if printing
+ * is impossible so callers can warn the cashier instead of fake-succeeding.
  * @param {string} html
+ * @returns {Promise<void>}
  */
 function _browserPrint(html) {
-  if (typeof window === 'undefined') return; // SSR guard
-  const popup = window.open('', '_blank', 'width=400,height=600');
-  if (!popup) {
-    console.error('[PrintService] window.open() was blocked. Allow popups for this site.');
-    return;
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.reject(new Error('Printing is not available in this environment'));
   }
-  popup.document.open();
-  popup.document.write(html);
-  popup.document.close();
-  // Small delay lets the browser finish rendering before print dialog opens
-  setTimeout(() => {
-    popup.print();
-    popup.close();
-  }, 500);
+  return new Promise((resolve, reject) => {
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.setAttribute('aria-hidden', 'true');
+    let settled = false;
+    const cleanup = () => { setTimeout(() => iframe.remove(), 1000); };
+    iframe.onload = () => {
+      try {
+        const win = iframe.contentWindow;
+        if (!win) throw new Error('Print frame unavailable');
+        win.focus();
+        win.print();
+        settled = true;
+        cleanup();
+        resolve();
+      } catch (err) {
+        cleanup();
+        if (!settled) reject(err);
+      }
+    };
+    iframe.onerror = () => { cleanup(); if (!settled) reject(new Error('Print frame failed to load')); };
+    document.body.appendChild(iframe);
+    const doc = iframe.contentWindow?.document;
+    if (!doc) { cleanup(); reject(new Error('Print frame unavailable')); return; }
+    doc.open();
+    doc.write(html);
+    doc.close();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -615,6 +779,18 @@ export const PrintService = {
 
   /** Print a KOT (Kitchen Order Ticket) via browser print */
   printKOT,
+
+  /**
+   * Print a raw EFTPOS receipt text block (Tyro merchant/customer receipt).
+   * Tries ESC/POS USB then falls back to browser print; no-op if empty.
+   */
+  printEFTPOSReceipt,
+
+  /** Generate EFTPOS receipt HTML string (useful for preview/PDF) */
+  generateEFTPOSReceiptHTML,
+
+  /** Encode an EFTPOS receipt text block as ESC/POS bytes */
+  encodeEFTPOSReceiptESCPOS,
 
   /** Generate full receipt HTML string (useful for PDF or preview) */
   generateBillHTML,

@@ -60,7 +60,7 @@ describe('describeDevice — User-Agent parsing', () => {
     const d = session.describeDevice(UA_ELECTRON);
     expect(d.isApp).toBe(true);
     expect(d.type).toBe('app');
-    expect(d.label).toMatch(/MS-RM Desktop App/);
+    expect(d.label).toMatch(/MSRM Desktop App/);
   });
 
   test('empty UA → Unknown device', () => {
@@ -160,5 +160,35 @@ describe('getLoginHistory', () => {
     expect(res.items[0].action).toBe('login');
     expect(res.items[1].action).toBe('logout');
     expect(res.has_more).toBe(false);
+  });
+});
+
+describe('revokeAllSessions (Batch 2A)', () => {
+  const rows = [
+    { action: 'USER_LOGIN', ip_address: '1.1.1.1', user_agent: UA_CHROME_WIN, metadata: { sid: 'A' }, created_at: new Date() },
+    { action: 'USER_LOGIN', ip_address: '2.2.2.2', user_agent: UA_IPHONE, metadata: { sid: 'B' }, created_at: new Date() },
+  ];
+
+  test('revokes every session and audits as self/system', async () => {
+    mockPrisma.auditLog.findMany.mockResolvedValue(rows);
+    const res = await session.revokeAllSessions('user-1', { reason: 'password_reset_email' });
+    expect(res.count).toBe(2);
+    expect(mockRedis.setex).toHaveBeenCalledWith('revsid:A', expect.any(Number), 'revoked');
+    expect(mockRedis.setex).toHaveBeenCalledWith('revsid:B', expect.any(Number), 'revoked');
+    expect(mockPrisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ action: 'SESSIONS_REVOKED', entity_id: 'user-1' }),
+    }));
+  });
+
+  test('exceptSid spares current device; admin actor audited distinctly', async () => {
+    mockPrisma.auditLog.findMany.mockResolvedValue(rows);
+    const res = await session.revokeAllSessions('user-1', {
+      exceptSid: 'A', reason: 'admin_revoke', actorId: 'admin-9',
+    });
+    expect(res.count).toBe(1);
+    expect(mockRedis.setex).not.toHaveBeenCalledWith('revsid:A', expect.any(Number), 'revoked');
+    expect(mockPrisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ action: 'SESSIONS_REVOKED_BY_ADMIN', user_id: 'admin-9' }),
+    }));
   });
 });

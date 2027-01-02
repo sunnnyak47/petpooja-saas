@@ -18,7 +18,7 @@ If you are an AI agent taking over this project, please start here:
 - `/backend`: Node.js/Prisma API.
 - `/frontend`: Main POS & Dashboard (React).
 - `/desktop`: Electron Shell with SQLite Offline storage.
-- `/superadmin-frontend`: Global platform control panel.
+- SuperAdmin console: inside `/frontend` (`/superadmin-login`, platform pages) — see `docs/SUPERADMIN.md`. The old standalone `superadmin-frontend/` duplicate was removed in Batch 5.
 - `/kitchen`: Kitchen Display Screen (KDS).
 - `/shared`: Shared business logic and constants.
 - `/scripts`: Build automation.

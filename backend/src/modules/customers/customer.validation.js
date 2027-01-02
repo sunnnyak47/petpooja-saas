@@ -19,6 +19,7 @@ const createCustomerSchema = Joi.object({
   // Marketing segment chosen at signup + campaign consent.
   segment: Joi.string().valid('new', 'regular', 'vip', 'lapsed').allow(null),
   marketing_consent: Joi.boolean(),
+  outlet_id: Joi.string().uuid(),
 });
 
 const updateCustomerSchema = Joi.object({
@@ -48,7 +49,7 @@ const addAddressSchema = Joi.object({
 
 const redeemPointsSchema = Joi.object({
   outlet_id: Joi.string().uuid().required(),
-  order_id: Joi.string().uuid().required(),
+  order_id: Joi.string().uuid().allow(null),
   points: Joi.number().integer().min(1).required(),
 });
 
@@ -69,7 +70,7 @@ const createCampaignSchema = Joi.object({
 
 const birthdayCampaignSchema = Joi.object({
   outlet_id: Joi.string().uuid().required(),
-  message_template: Joi.string().max(500).required(),
+  message_template: Joi.string().max(500).allow('', null),
 });
 
 module.exports = {

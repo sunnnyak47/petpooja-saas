@@ -4,6 +4,7 @@
  * (no Redux) — mirrors CustomerOrderPage.
  * URL format: /reserve?outlet=OUTLET_ID
  */
+import { todayKey } from '../lib/outletDate';
 import { useState, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -34,7 +35,7 @@ function rankTablesByFit(tables, partySize) {
   return (tables || []).slice().sort(byCapDesc);
 }
 
-const todayStr = () => new Date().toISOString().split('T')[0];
+const todayStr = () => todayKey();
 
 export default function PublicReservationPage() {
   const [searchParams] = useSearchParams();

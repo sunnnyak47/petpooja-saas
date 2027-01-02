@@ -2,6 +2,7 @@
  * PromoCodesPage — SaaS discount promo code management
  * Route: /promo-codes
  */
+import { todayKey } from '../lib/outletDate';
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
@@ -33,7 +34,7 @@ function PromoForm({ initial, onSave, onClose, currencySymbol }) {
     applicable_plans: ['STARTER', 'PRO', 'ENTERPRISE'],
     max_uses: '', valid_until: '', description: '',
   });
-  const today = new Date().toISOString().split('T')[0];
+  const today = todayKey();
 
   const togglePlan = (plan) => {
     setForm(f => ({

@@ -18,12 +18,12 @@ const SEVERITY_STYLES = {
 };
 
 export default function AIInsightStrip({ outletId, onAction }) {
-  const { data, isLoading, refetch } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['inv-ai-insights', outletId],
     queryFn: () => api.get(`/inventory/ai/insights?outlet_id=${outletId}`).then(r => r.data),
     enabled: !!outletId,
     staleTime: 5 * 60 * 1000,   // cache 5 mins — Gemini calls are slow
-    retry: 1,
+    retry: (count, err) => err?.response?.status !== 400 && count < 1,
   });
 
   const insights = data?.data || [];
@@ -37,6 +37,21 @@ export default function AIInsightStrip({ outletId, onAction }) {
           AI is reading your stock…
         </span>
         <Loader2 className="w-4 h-4 animate-spin ml-auto" style={{ color: 'var(--text-secondary)' }} />
+      </div>
+    );
+  }
+
+  // Switched off for this installation: a permanent error banner helps nobody.
+  if (isError && error?.response?.status === 400) return null;
+  if (isError) {
+    return (
+      <div className="flex items-center gap-3 px-4 py-3 rounded-2xl" role="alert"
+        style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)' }}>
+        <Sparkles className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} />
+        <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+          AI insights unavailable{error?.message ? ` — ${error.message}` : ''}.
+        </span>
+        <button onClick={() => refetch()} className="btn-secondary btn-sm ml-auto">Retry</button>
       </div>
     );
   }

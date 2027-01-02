@@ -6,6 +6,12 @@
 
 require('dotenv').config();
 
+// Sentry (optional, env-gated on SENTRY_DSN) must initialize BEFORE express
+// and http are required so its automatic request instrumentation can hook
+// them. Complete no-op when SENTRY_DSN is unset.
+const { initSentry, setupSentryErrorHandler } = require('./config/sentry');
+initSentry();
+
 const express = require('express');
 const http = require('http');
 const cors = require('cors');
@@ -22,7 +28,7 @@ const { generalLimiter } = require('./middleware/rateLimit.middleware');
 const { errorHandler, notFoundHandler } = require('./middleware/error.middleware');
 const { initializeSocket } = require('./socket/index');
 const { disconnectDb } = require('./config/database');
-const { disconnectRedis, getRedisClient } = require('./config/redis');
+const { disconnectRedis, getRedisClient, getRedisMode } = require('./config/redis');
 
 const app = express();
 const server = http.createServer(app);
@@ -38,6 +44,7 @@ server.headersTimeout = 66_000;
 
 // Enable trust proxy for correct IP detection behind Render/Vercel load balancers
 app.set('trust proxy', 1);
+app.disable('x-powered-by');
 
 /* ------------------------------------------------------------------
    SECURITY MIDDLEWARE
@@ -47,19 +54,22 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false,
 }));
 
+/*
+ * CORS — EXACT-origin allowlist shared with Socket.io (see config/cors.js).
+ *
+ * The previous check accepted any `https://petpooja-*.vercel.app` via regex.
+ * With `credentials: true` that was a hole: anyone can register a Vercel
+ * project named `petpooja-anything` and their deployment would pass the
+ * regex, letting a hostile page make credentialed requests to this API.
+ * Extra exact origins come from the comma-separated CORS_ORIGINS env var
+ * (CORS_WHITELIST still honoured); localhost only outside production.
+ */
+const { isOriginAllowed } = require('./config/cors');
+
 app.use(cors({
   origin: function originCheck(origin, callback) {
-    // Always allow requests with no origin (mobile apps, curl, Electron)
-    if (!origin) return callback(null, true);
-
-    // Allow only this project's Vercel URLs (production + preview deploys)
-    const isVercel = /^https:\/\/petpooja[-\w]*\.vercel\.app$/.test(origin);
-    // Allow any localhost port for dev
-    const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
-    // Allow explicitly whitelisted origins
-    const isWhitelisted = appConfig.corsWhitelist.includes(origin) || appConfig.corsWhitelist.includes('*');
-
-    if (isVercel || isLocalhost || isWhitelisted) {
+    // No-origin requests (mobile apps, curl, Electron) are always allowed.
+    if (isOriginAllowed(origin)) {
       callback(null, true);
     } else {
       logger.warn(`CORS blocked origin: ${origin}`);
@@ -132,28 +142,46 @@ app.get('/public/kitchen/*', (req, res) => {
    ------------------------------------------------------------------ */
 const { getDbClient } = require('./config/database');
 
-app.get('/health', async (req, res) => {
+// /api/health is what the web and desktop apps ping through the /api base URL.
+app.get(['/health', '/api/health'], async (req, res) => {
+  // Default: DB ping (Render healthCheckPath). ?deep=1 adds ping latency,
+  // Redis mode and Sentry state for operator triage. No secrets, ever.
+  const deep = req.query.deep === '1';
   let dbStatus = 'disconnected';
+  let dbPingMs = null;
   try {
     const prisma = getDbClient();
-    await prisma.$queryRaw`SELECT 1`;
+    const started = Date.now();
+    await Promise.race([
+      prisma.$queryRaw`SELECT 1`,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('db ping timeout')), 2000)),
+    ]);
+    dbPingMs = Date.now() - started;
     dbStatus = 'healthy';
   } catch (err) {
     logger.error('Health Check DB Failure:', err.message);
     dbStatus = 'error';
   }
 
+  const data = {
+    service: appConfig.name,
+    version: '1.0.0',
+    environment: appConfig.env,
+    uptime: Math.floor(process.uptime()),
+    database: dbStatus,
+    timestamp: new Date().toISOString(),
+  };
+  if (deep) {
+    data.db_ping_ms = dbPingMs;
+    try { data.redis = getRedisMode(); } catch (_) { data.redis = 'in-process'; }
+    data.sentry = require('./config/sentry').sentryState();
+    data.memory_mb = Math.round(process.memoryUsage().rss / 1048576);
+  }
+
   res.status(dbStatus === 'healthy' ? 200 : 500).json({
     success: dbStatus === 'healthy',
-    data: {
-      service: appConfig.name,
-      version: '1.0.0',
-      environment: appConfig.env,
-      uptime: Math.floor(process.uptime()),
-      database: dbStatus,
-      timestamp: new Date().toISOString(),
-    },
-    message: dbStatus === 'healthy' ? 'MS-RM API running' : 'Database connection issues',
+    data,
+    message: dbStatus === 'healthy' ? 'MSRM API running' : 'Database connection issues',
   });
 });
 
@@ -169,7 +197,7 @@ app.get('/health/live', (req, res) => {
 
 // Readiness: can we serve traffic right now? Checks the database (a hard
 // dependency). Redis is reported but never gates readiness — the app degrades
-// to a no-op cache. 503 when the DB is unreachable so a load balancer routes
+// to an in-process store. 503 when the DB is unreachable so a load balancer routes
 // away until it recovers.
 app.get('/health/ready', async (req, res) => {
   const checks = { database: 'unknown', redis: 'unknown' };
@@ -184,10 +212,12 @@ app.get('/health/ready', async (req, res) => {
   }
 
   try {
-    const r = getRedisClient();
-    checks.redis = r && r.status && r.status !== 'mock' ? 'up' : 'mock';
+    getRedisClient();
+    // 'in-process' = revocation/lockout/OTP work on this instance only
+    // (REDIS_URL unset or Redis unreachable) — reported, not hidden as 'up'.
+    checks.redis = getRedisMode() === 'in-process' ? 'in-process' : 'up';
   } catch (_) {
-    checks.redis = 'mock';
+    checks.redis = 'in-process';
   }
 
   res.status(ready ? 200 : 503).json({
@@ -289,7 +319,7 @@ app.get('/api', (req, res) => {
         audit_logs: '/api/audit-logs',
       },
     },
-    message: 'MS-RM Restaurant Management API — Welcome',
+    message: 'MSRM Restaurant Management API — Welcome',
   });
 });
 
@@ -329,6 +359,7 @@ require('./modules/assistant/assistant.insights.cron');
 require('./modules/assistant/assistant.digest.cron');
 require('./modules/assistant/assistant.push.cron');
 require('./modules/assistant/assistant.schedule.cron');
+require('./modules/orders/refund-reconcile.cron');
 // Expense routes — /api/expenses
 app.use('/api', require('./modules/expenses/expense.routes'));
 app.use('/api/customers', customerRoutes);
@@ -368,6 +399,7 @@ app.use('/api/integrations/au', auIntegrationsRoutes);
 app.use('/api/integrations/tyro', require('./modules/integrations/tyro.routes'));
 const whatsappRoutes = require('./modules/integrations/whatsapp.routes');
 app.use('/api/whatsapp', whatsappRoutes);
+app.use('/api/analytics', require('./modules/analytics/analytics.routes'));
 const reservationRoutes = require('./modules/reservations/reservations.routes');
 app.use('/api/reservations', reservationRoutes);
 const dashboardRoutes = require('./modules/dashboard/dashboard.routes');
@@ -405,6 +437,10 @@ try {
 /* ------------------------------------------------------------------
    404 + ERROR HANDLERS
    ------------------------------------------------------------------ */
+// Sentry's error handler (no-op without SENTRY_DSN) sits after all routes and
+// before the app's own errorHandler; it reports the error, then forwards it
+// with next(err), so the JSON error response below is unchanged.
+setupSentryErrorHandler(app);
 app.use(notFoundHandler);
 app.use(errorHandler);
 
@@ -447,6 +483,20 @@ async function startApp() {
           ADD COLUMN IF NOT EXISTS setup_completed    BOOLEAN NOT NULL DEFAULT false,
           ADD COLUMN IF NOT EXISTS plan               VARCHAR(50) NOT NULL DEFAULT 'TRIAL',
           ADD COLUMN IF NOT EXISTS metadata           JSONB DEFAULT '{}';
+      `);
+      // Batch 2A: subscription invoice kind (usage vs upgrade) + widened
+      // unique so a trial->paid upgrade invoice can coexist with the same
+      // month's usage invoice. Idempotent.
+      await prisma.$executeRawUnsafe(`
+        ALTER TABLE subscription_invoices
+          ADD COLUMN IF NOT EXISTS invoice_kind VARCHAR(20) NOT NULL DEFAULT 'usage';
+      `);
+      await prisma.$executeRawUnsafe(`
+        DROP INDEX IF EXISTS subscription_invoices_head_office_id_billing_period_key;
+      `);
+      await prisma.$executeRawUnsafe(`
+        CREATE UNIQUE INDEX IF NOT EXISTS subscription_invoices_ho_period_kind_key
+          ON subscription_invoices (head_office_id, billing_period, invoice_kind);
       `);
       logger.info('Schema drift migration applied successfully.');
     } catch (migErr) {
@@ -550,6 +600,21 @@ async function startApp() {
       // customers leaked into every tenant's list (they belong to a tenant only
       // via their orders, and a fresh customer has none yet).
       ['customers', `ADD COLUMN IF NOT EXISTS head_office_id UUID`],
+      // Batch 2 money: covers/discount identity/refund tracking/split parent.
+      ['orders', `ADD COLUMN IF NOT EXISTS discount_id UUID,
+                  ADD COLUMN IF NOT EXISTS covers INTEGER NOT NULL DEFAULT 0,
+                  ADD COLUMN IF NOT EXISTS refunded_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+                  ADD COLUMN IF NOT EXISTS split_parent_id UUID`],
+      ['payments', `ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(100)`],
+      ['tables', `ADD COLUMN IF NOT EXISTS covers INTEGER NOT NULL DEFAULT 0,
+                  ADD COLUMN IF NOT EXISTS waiter_id UUID,
+                  ADD COLUMN IF NOT EXISTS merged_into_table_id UUID,
+                  ADD COLUMN IF NOT EXISTS merged_table_ids JSONB NOT NULL DEFAULT '[]'`],
+      // Batch 3A: variant/addon recipes (additive; menu_item_id becomes
+      // nullable so a recipe can hang off a variant or addon instead)
+      ['recipes', `ADD COLUMN IF NOT EXISTS variant_id UUID,
+                   ADD COLUMN IF NOT EXISTS addon_id UUID`],
+      ['recipes', `ALTER COLUMN menu_item_id DROP NOT NULL`],
     ];
     for (const [tbl, sql] of driftFixes) {
       try {
@@ -563,6 +628,49 @@ async function startApp() {
       await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS idx_customers_head_office ON customers(head_office_id)`);
     } catch (e) {
       logger.warn('customers head_office index skipped:', { error: e.message });
+    }
+
+    // ── Batch 2 money: refunds table + idempotency/coupon unique indexes ──
+    // Additive only. Unique indexes are best-effort at boot: if legacy
+    // duplicate rows exist the index creation is skipped with a warning and
+    // must be applied by the migration after de-duplication (see
+    // src/modules/orders/MONEY_BATCH2.md).
+    try {
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS refunds (
+          id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          outlet_id         UUID NOT NULL,
+          order_id          UUID NOT NULL,
+          payment_id        UUID,
+          amount            DECIMAL(12,2) NOT NULL,
+          method            VARCHAR(30) NOT NULL,
+          status            VARCHAR(20) NOT NULL DEFAULT 'processed',
+          gateway_refund_id VARCHAR(100),
+          reason            TEXT,
+          idempotency_key   VARCHAR(100),
+          processed_by      UUID,
+          authorized_by     UUID,
+          created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+          updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+          is_deleted        BOOLEAN NOT NULL DEFAULT false
+        )`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS idx_refunds_order ON refunds(order_id)`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS idx_refunds_outlet_created ON refunds(outlet_id, created_at DESC)`);
+    } catch (e) {
+      logger.warn('refunds table ensure skipped:', { error: e.message });
+    }
+    for (const [name, sql] of [
+      ['payments idempotency', `CREATE UNIQUE INDEX IF NOT EXISTS payments_outlet_id_idempotency_key_key ON payments(outlet_id, idempotency_key)`],
+      ['refunds idempotency', `CREATE UNIQUE INDEX IF NOT EXISTS refunds_outlet_id_idempotency_key_key ON refunds(outlet_id, idempotency_key)`],
+      ['discount usage per order', `CREATE UNIQUE INDEX IF NOT EXISTS discount_usages_discount_id_order_id_key ON discount_usages(discount_id, order_id)`],
+      ['recipe variant', `CREATE UNIQUE INDEX IF NOT EXISTS recipes_variant_id_key ON recipes(variant_id)`],
+      ['recipe addon', `CREATE UNIQUE INDEX IF NOT EXISTS recipes_addon_id_key ON recipes(addon_id)`],
+    ]) {
+      try {
+        await prisma.$executeRawUnsafe(sql);
+      } catch (e) {
+        logger.warn(`${name} unique index skipped (apply via migration):`, { error: e.message });
+      }
     }
 
     // ── Create procurement tables if missing ────────────────────────────────
@@ -634,6 +742,52 @@ async function startApp() {
       logger.info('Procurement tables ensured.');
     } catch (e) {
       logger.warn('Procurement table creation skipped (non-fatal):', { error: e.message });
+    }
+
+    // ── Batch 2C additive schema ensures (EOD reopen/due, deduction claims,
+    // analytics events). Additive only; see docs/batch2c-migration-notes.md.
+    try {
+      await prisma.$executeRawUnsafe(`
+        ALTER TABLE eod_reports
+          ADD COLUMN IF NOT EXISTS due_system DECIMAL(12,2) NOT NULL DEFAULT 0,
+          ADD COLUMN IF NOT EXISTS reopened_by UUID,
+          ADD COLUMN IF NOT EXISTS reopened_at TIMESTAMPTZ,
+          ADD COLUMN IF NOT EXISTS reopen_reason TEXT,
+          ADD COLUMN IF NOT EXISTS reopen_count INTEGER NOT NULL DEFAULT 0`);
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS inventory_deductions (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          outlet_id UUID NOT NULL,
+          order_id UUID NOT NULL,
+          order_item_id UUID NOT NULL UNIQUE,
+          channel VARCHAR(30) NOT NULL DEFAULT 'pos',
+          status VARCHAR(20) NOT NULL DEFAULT 'deducted',
+          deducted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          reversed_at TIMESTAMPTZ,
+          reversal_reason TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          is_deleted BOOLEAN NOT NULL DEFAULT false
+        )`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS idx_inventory_deductions_outlet_order ON inventory_deductions(outlet_id, order_id)`);
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS analytics_events (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          outlet_id UUID,
+          head_office_id UUID,
+          user_id UUID,
+          event_name VARCHAR(100) NOT NULL,
+          properties JSONB,
+          session_duration INTEGER,
+          client_timestamp TIMESTAMPTZ,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          is_deleted BOOLEAN NOT NULL DEFAULT false
+        )`);
+      await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS idx_analytics_events_outlet_created ON analytics_events(outlet_id, created_at DESC)`);
+      logger.info('Batch 2C tables ensured.');
+    } catch (e) {
+      logger.warn('Batch 2C table creation skipped (non-fatal):', { error: e.message });
     }
 
     // ── Create native accounting ledger tables if missing ───────────────────
@@ -1111,6 +1265,104 @@ async function startApp() {
     } catch (e) {
       logger.warn('customer_invoices e-invoice columns skipped:', { error: e.message.slice(0, 120) });
     }
+
+    // ── B2B buyer + HSN snapshot columns for GST invoice/GSTR-1 exports ─────
+    // Additive/nullable only; matches prisma/schema.prisma. The Prisma client
+    // is regenerated at build time (prisma generate), so these columns must
+    // exist before the new client serves order queries — hence boot-time
+    // ensures here, same pattern as customer_invoices above.
+    try {
+      for (const [tbl, col] of [
+        ['orders', 'buyer_gstin VARCHAR(20)'],
+        ['orders', 'buyer_state VARCHAR(100)'],
+        ['orders', 'place_of_supply VARCHAR(50)'],
+        ['customers', 'gstin VARCHAR(20)'],
+        ['order_items', 'hsn_code VARCHAR(10)'],
+      ]) {
+        await prisma.$executeRawUnsafe(`ALTER TABLE ${tbl} ADD COLUMN IF NOT EXISTS ${col}`);
+      }
+      logger.info('GST export buyer/HSN columns ensured.');
+    } catch (e) {
+      logger.warn('GST export columns skipped:', { error: e.message.slice(0, 120) });
+    }
+
+    // ── Batch 3B: India payroll columns + per-guest split invoices ────────
+    // Additive only; matches prisma/schema.prisma. Prisma client is
+    // regenerated at build, so columns/table must exist before the new
+    // client serves payroll/guest-invoice queries.
+    try {
+      for (const [tbl, col] of [
+        ['pay_runs', "country VARCHAR(2) NOT NULL DEFAULT 'AU'"],
+        ['pay_runs', 'config_snapshot JSONB'],
+        ['pay_runs', 'pf_employee_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['pay_runs', 'pf_employer_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['pay_runs', 'esi_employee_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['pay_runs', 'esi_employer_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['pay_runs', 'professional_tax_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['pay_runs', 'tds_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['pay_runs', 'deductions_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['pay_runs', 'employer_cost_total DECIMAL(14,2) NOT NULL DEFAULT 0'],
+        ['payslips', "country VARCHAR(2) NOT NULL DEFAULT 'AU'"],
+        ['payslips', 'breakdown JSONB'],
+      ]) {
+        await prisma.$executeRawUnsafe(`ALTER TABLE ${tbl} ADD COLUMN IF NOT EXISTS ${col}`);
+      }
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS guest_invoices (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          outlet_id UUID NOT NULL, order_id UUID NOT NULL,
+          guest_index INTEGER NOT NULL, guest_label VARCHAR(100),
+          buyer_name VARCHAR(150), buyer_gstin VARCHAR(20),
+          buyer_phone VARCHAR(15), buyer_state VARCHAR(100),
+          invoice_number VARCHAR(60) NOT NULL, mode VARCHAR(20) NOT NULL,
+          split_key VARCHAR(100) NOT NULL,
+          subtotal DECIMAL(12,2) NOT NULL DEFAULT 0,
+          discount_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+          taxable_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+          cgst DECIMAL(12,2) NOT NULL DEFAULT 0,
+          sgst DECIMAL(12,2) NOT NULL DEFAULT 0,
+          igst DECIMAL(12,2) NOT NULL DEFAULT 0,
+          total_tax DECIMAL(12,2) NOT NULL DEFAULT 0,
+          round_off DECIMAL(12,2) NOT NULL DEFAULT 0,
+          grand_total DECIMAL(12,2) NOT NULL DEFAULT 0,
+          items JSONB, created_by UUID,
+          status VARCHAR(20) NOT NULL DEFAULT 'issued',
+          generation INTEGER NOT NULL DEFAULT 1,
+          void_reason VARCHAR(500), voided_at TIMESTAMPTZ, voided_by UUID,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          is_deleted BOOLEAN NOT NULL DEFAULT false,
+          CONSTRAINT guest_invoices_outlet_invoice_key UNIQUE (outlet_id, invoice_number),
+          CONSTRAINT guest_invoices_order_guest_key UNIQUE (order_id, generation, guest_index)
+        )`);
+      // Batch 4A void/re-issue on pre-existing tables: additive columns,
+      // widen the (order, guest) unique to include generation so a voided
+      // set and its re-issue can coexist (voided rows are never deleted).
+      for (const col of [
+        "status VARCHAR(20) NOT NULL DEFAULT 'issued'",
+        'generation INTEGER NOT NULL DEFAULT 1',
+        'void_reason VARCHAR(500)',
+        'voided_at TIMESTAMPTZ',
+        'voided_by UUID',
+      ]) {
+        await prisma.$executeRawUnsafe(`ALTER TABLE guest_invoices ADD COLUMN IF NOT EXISTS ${col}`);
+      }
+      await prisma.$executeRawUnsafe(
+        'ALTER TABLE guest_invoices DROP CONSTRAINT IF EXISTS guest_invoices_order_guest_key'
+      );
+      await prisma.$executeRawUnsafe(
+        'CREATE UNIQUE INDEX IF NOT EXISTS guest_invoices_order_gen_guest_key ON guest_invoices(order_id, generation, guest_index)'
+      );
+      await prisma.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS idx_guest_invoices_order ON guest_invoices(order_id)'
+      );
+      await prisma.$executeRawUnsafe(
+        'CREATE INDEX IF NOT EXISTS idx_guest_invoices_outlet ON guest_invoices(outlet_id, created_at)'
+      );
+      logger.info('Batch 3B India payroll + guest_invoices ensured.');
+    } catch (e) {
+      logger.warn('Batch 3B payroll/guest-invoice ensures skipped:', { error: e.message });
+    }
     // ─────────────────────────────────────────────────────────────────────
   } catch (err) {
     logger.error('Failed to establish database connection during startup:', err.message);
@@ -1137,7 +1389,11 @@ async function startApp() {
     const { WebSocketServer } = require('ws');
     const jwt = require('jsonwebtoken');
 
-    const wss = new WebSocketServer({ server, path: '/ws' });
+    // noServer + explicit routing: with { server, path } the ws library answers
+    // 400 to EVERY other upgrade on this server, including /socket.io/, which
+    // corrupted Socket.io's websocket handshakes ("Invalid frame header").
+    const wss = new WebSocketServer({ noServer: true });
+    require('./socket/upgradeRouter').routeUpgrades(server, wss, '/ws');
 
     wss.on('connection', (ws, req) => {
       try {
@@ -1148,8 +1404,10 @@ async function startApp() {
         const secret = require('./config/app').jwt.secret;
         const decoded = jwt.verify(token, secret);
         ws.userId = decoded.id || decoded.sub;
-        ws.outletId = decoded.outlet_id;
-        ws.restaurantId = decoded.restaurant_id || decoded.headOfficeId;
+        ws.outletId = decoded.outlet_id || null;
+        ws.headOfficeId = decoded.head_office_id || decoded.headOfficeId || null;
+        ws.restaurantId = decoded.restaurant_id || ws.headOfficeId;
+        ws.role = decoded.role || null;
       } catch (err) {
         ws.close(4003, 'Invalid token');
         return;
@@ -1175,29 +1433,45 @@ async function startApp() {
 
     wss.on('close', () => clearInterval(heartbeat));
 
-    // Global broadcaster — available to controllers via global.broadcastOrderUpdate(order)
+    // Fail-closed tenant scoping (Batch 7): a socket receives an outlet's
+    // broadcast ONLY if its token outlet matches, or it is an owner/head-office
+    // token whose head_office owns that outlet. Previously outlet-less (owner)
+    // tokens received EVERY outlet's broadcasts — cross-tenant leak.
+    const outletHeadOfficeCache = new Map();
+    async function headOfficeOfOutlet(outletId) {
+      if (!outletId) return null;
+      if (outletHeadOfficeCache.has(outletId)) return outletHeadOfficeCache.get(outletId);
+      try {
+        const outlet = await getDbClient().outlet.findUnique({
+          where: { id: outletId }, select: { head_office_id: true },
+        });
+        const ho = outlet?.head_office_id || null;
+        outletHeadOfficeCache.set(outletId, ho);
+        return ho;
+      } catch { return null; }
+    }
+    async function socketMayReceive(ws, outletId) {
+      if (ws.outletId) return ws.outletId === outletId;
+      if (ws.headOfficeId) return (await headOfficeOfOutlet(outletId)) === ws.headOfficeId;
+      return false;
+    }
+    async function broadcastScoped(outletId, payload) {
+      for (const ws of wss.clients) {
+        if (ws.readyState === 1 && await socketMayReceive(ws, outletId)) ws.send(payload);
+      }
+    }
+
     global.broadcastOrderUpdate = (order) => {
-      const payload = JSON.stringify({ type: 'ORDER_UPDATE', data: order });
-      wss.clients.forEach((ws) => {
-        // Scope broadcast to the same outlet if possible
-        if (ws.readyState === 1 && (!ws.outletId || ws.outletId === order.outlet_id)) {
-          ws.send(payload);
-        }
-      });
+      const outletId = order?.outlet_id || order?.order?.outlet_id;
+      if (!outletId) return;
+      broadcastScoped(outletId, JSON.stringify({ type: 'ORDER_UPDATE', data: order }))
+        .catch((err) => logger.warn('WS broadcast failed:', err.message));
     };
 
-    // Generic outlet-scoped broadcaster — available to services via
-    // global.broadcastToOutlet(outletId, type, data). Mirrors the outlet-scoping
-    // used by broadcastOrderUpdate: sends to every socket whose outletId matches
-    // (or is unset). Call sites must guard with typeof === 'function' and wrap in
-    // try/catch so a broadcast failure never breaks the originating request.
     global.broadcastToOutlet = (outletId, type, data) => {
-      const payload = JSON.stringify({ type, data });
-      wss.clients.forEach((ws) => {
-        if (ws.readyState === 1 && (!ws.outletId || ws.outletId === outletId)) {
-          ws.send(payload);
-        }
-      });
+      if (!outletId) return;
+      broadcastScoped(outletId, JSON.stringify({ type, data }))
+        .catch((err) => logger.warn('WS broadcast failed:', err.message));
     };
 
     logger.info('Native WebSocket server initialised at /ws');
@@ -1217,6 +1491,7 @@ async function startApp() {
     });
     // Opt-in: if SUPERADMIN_EMAIL/PASSWORD are set, ensure the owner login on boot.
     require('./bootstrap/ensureSuperAdmin').ensureSuperAdmin().catch(() => {});
+    require('./bootstrap/ensureTenantRbac').ensureTenantRbacOnBoot().catch(() => {});
   }
 }
 

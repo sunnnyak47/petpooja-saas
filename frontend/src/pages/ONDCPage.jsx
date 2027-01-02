@@ -3,6 +3,7 @@ import { useSelector } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
 import toast from 'react-hot-toast';
+import SimulationBanner from '../components/SimulationBanner';
 import {
   ShoppingBag, CheckCircle, XCircle, Clock, Truck, RefreshCw,
   AlertCircle, BarChart2, Settings, ChevronRight, Play, Pause,
@@ -19,7 +20,7 @@ const STATUS_META = {
   docs_submitted: { label: 'Submitted',        color: 'text-blue-400',     bg: 'bg-blue-500/20',       icon: Send },
   under_review:   { label: 'Under Review',     color: 'text-yellow-400',   bg: 'bg-yellow-500/20',     icon: Clock },
   verified:       { label: 'Verified ✓',       color: 'text-green-400',    bg: 'bg-green-500/20',      icon: CheckCircle },
-  live:           { label: 'LIVE on ONDC',     color: 'text-emerald-400',  bg: 'bg-emerald-500/20',    icon: Globe },
+  live:           { label: 'Marked live (ONDC not live yet)', color: 'text-emerald-400', bg: 'bg-emerald-500/20', icon: Globe },
   suspended:      { label: 'Suspended',        color: 'text-red-400',      bg: 'bg-red-500/20',        icon: XCircle },
 };
 
@@ -87,7 +88,7 @@ function OnboardingTab({ outletId }) {
     queryFn: () => api.get(`/ondc/profile?outlet_id=${outletId}`).then(r => r.data),
   });
 
-  const profile = data?.data;
+  const profile = data;
 
   const [form, setForm] = useState({});
   useEffect(() => {
@@ -139,7 +140,7 @@ function OnboardingTab({ outletId }) {
   const toggleLiveMut = useMutation({
     mutationFn: (live) => api.post('/ondc/profile/toggle-live', { outlet_id: outletId, live }),
     onSuccess: (_, live) => {
-      toast.success(live ? '🚀 Your store is now LIVE on ONDC!' : 'Store taken offline');
+      toast.success(live ? 'Store marked live in MSRM (ONDC network integration not live yet — not discoverable on buyer apps)' : 'Store taken offline');
       qc.invalidateQueries({ queryKey: ['ondc-profile'] });
     },
     onError: (e) => toast.error(e.response?.data?.message || e.message),
@@ -630,7 +631,7 @@ function OrdersTab({ outletId }) {
     refetchInterval: 15000, // poll every 15s for new orders
   });
 
-  const orders = data?.data?.data || [];
+  const orders = Array.isArray(data) ? data : [];
   const pending = orders.filter(o => o.status === 'pending');
 
   const acceptMut = useMutation({
@@ -711,7 +712,7 @@ function AnalyticsTab({ outletId }) {
     queryFn: () => api.get(`/ondc/analytics?outlet_id=${outletId}`).then(r => r.data),
   });
 
-  const stats = data?.data || {};
+  const stats = data || {};
   const statusBreakdown = stats.status_breakdown || {};
   const bapBreakdown = stats.bap_breakdown || [];
 
@@ -828,6 +829,12 @@ export default function ONDCPage() {
 
   return (
     <div className="p-4 md:p-6 space-y-6 max-w-5xl mx-auto">
+      <SimulationBanner title="ONDC:">
+        The ONDC network integration (Beckn signing / buyer-app discovery) is not
+        live yet. Profile setup below is preparation only — your store is not
+        discoverable on ONDC buyer apps and no real ONDC orders will arrive.
+        Simulated orders are test data inside MSRM only.
+      </SimulationBanner>
       {/* Header */}
       <div className="flex items-center gap-4">
         <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-brand-500 to-purple-600 flex items-center justify-center">

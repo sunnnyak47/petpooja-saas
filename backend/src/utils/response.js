@@ -13,8 +13,34 @@
  * @param {object} [meta=null] - Optional metadata (pagination, counts)
  * @returns {void}
  */
+/**
+ * Deep-strips password_hash from any response payload (safety net — services
+ * should already omit it; T-P1-2). Only plain objects/arrays are recursed,
+ * so Dates, Decimals and other class instances pass through untouched.
+ */
+function stripSecrets(value, seen = new WeakSet()) {
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return value;
+    seen.add(value);
+    return value.map((v) => stripSecrets(v, seen));
+  }
+  if (value && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return value;
+    if (seen.has(value)) return value;
+    seen.add(value);
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (k === 'password_hash') continue;
+      out[k] = stripSecrets(v, seen);
+    }
+    return out;
+  }
+  return value;
+}
+
 function sendSuccess(res, data, message = 'Success', meta = null) {
-  const response = { success: true, data, message };
+  const response = { success: true, data: stripSecrets(data), message };
   if (meta) {
     response.meta = meta;
   }
@@ -29,7 +55,7 @@ function sendSuccess(res, data, message = 'Success', meta = null) {
  * @returns {void}
  */
 function sendCreated(res, data, message = 'Created successfully') {
-  res.status(201).json({ success: true, data, message });
+  res.status(201).json({ success: true, data: stripSecrets(data), message });
 }
 
 /**
@@ -46,7 +72,7 @@ function sendPaginated(res, data, total, page, limit, message = 'Success') {
   const totalPages = Math.ceil(total / limit);
   res.status(200).json({
     success: true,
-    data,
+    data: stripSecrets(data),
     message,
     meta: {
       total,
@@ -75,4 +101,4 @@ function sendError(res, statusCode, message, errors = null) {
   res.status(statusCode).json(response);
 }
 
-module.exports = { sendSuccess, sendCreated, sendPaginated, sendError };
+module.exports = { sendSuccess, sendCreated, sendPaginated, sendError, stripSecrets };

@@ -45,21 +45,27 @@ export default function AuditLogPage() {
   const [actionFilter, setActionFilter] = useState('all');
   const [page, setPage] = useState(1);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['audit-log', outletId, dateFilter, actionFilter, page],
-    queryFn: () => api.get(`/staff/audit-log?outlet_id=${outletId}&period=${dateFilter}&page=${page}&limit=50${actionFilter !== 'all' ? `&action=${actionFilter}` : ''}`).then(r => r.data || r),
+    // Backend route is GET /audit-logs (outlet scope comes from the token);
+    // it takes start_date/end_date, not a period name.
+    queryFn: () => {
+      const days = { today: 0, week: 7, month: 30 }[dateFilter];
+      const start = days === undefined ? '' : `&start_date=${new Date(Date.now() - days * 864e5).toISOString()}`;
+      return api.get(`/audit-logs?page=${page}&limit=50${start}${actionFilter !== 'all' ? `&action=${actionFilter}` : ''}`).then(r => r.data || r);
+    },
     enabled: !!outletId,
   });
 
   const logs = useMemo(() => {
-    let list = Array.isArray(data) ? data : (data?.logs || []);
+    let list = Array.isArray(data) ? data : (data?.data || data?.logs || []);
     if (search) {
       const q = search.toLowerCase();
       list = list.filter(l =>
         l.action?.toLowerCase().includes(q) ||
-        l.user_name?.toLowerCase().includes(q) ||
+        (l.user?.full_name || l.user_name)?.toLowerCase().includes(q) ||
         l.details?.toLowerCase().includes(q) ||
-        l.entity?.toLowerCase().includes(q)
+        (l.entity_type || l.entity)?.toLowerCase().includes(q)
       );
     }
     return list;
@@ -108,13 +114,13 @@ export default function AuditLogPage() {
         </div>
         <div className="flex bg-surface-800 rounded-xl p-1">
           {['today', 'week', 'month', 'all'].map((d) => (
-            <button key={d} onClick={() => setDateFilter(d)}
+            <button key={d} onClick={() => { setDateFilter(d); setPage(1); }}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase transition-all ${dateFilter === d ? 'tab-btn-active' : 'text-surface-400 hover:text-white'}`}>
               {d}
             </button>
           ))}
         </div>
-        <select value={actionFilter} onChange={(e) => setActionFilter(e.target.value)} className="input text-sm">
+        <select value={actionFilter} onChange={(e) => { setActionFilter(e.target.value); setPage(1); }} className="input text-sm">
           <option value="all">All Actions</option>
           <option value="login">Logins</option>
           <option value="create">Creates</option>
@@ -142,6 +148,11 @@ export default function AuditLogPage() {
           <tbody className="divide-y divide-surface-800/50">
             {isLoading ? (
               <tr><td colSpan={6} className="text-center py-12 text-surface-500">Loading audit trail...</td></tr>
+            ) : isError ? (
+              <tr><td colSpan={6} className="text-center py-12 text-surface-500">
+                <p className="mb-3">Could not load the audit trail.</p>
+                <button onClick={() => refetch()} className="btn-secondary btn-sm">Retry</button>
+              </td></tr>
             ) : logs.length === 0 ? (
               <tr><td colSpan={6} className="text-center py-12 text-surface-500">
                 <Shield className="w-12 h-12 mx-auto mb-3 opacity-30" />
@@ -157,7 +168,7 @@ export default function AuditLogPage() {
                     <div className="w-7 h-7 rounded-full bg-surface-700 flex items-center justify-center">
                       <User className="w-3.5 h-3.5 text-surface-400" />
                     </div>
-                    <span className="text-sm text-white font-medium">{log.user_name || log.changed_by || '—'}</span>
+                    <span className="text-sm text-white font-medium">{log.user?.full_name || log.user_name || log.changed_by || '—'}</span>
                   </div>
                 </td>
                 <td className="px-4 py-3">
@@ -167,7 +178,7 @@ export default function AuditLogPage() {
                   </span>
                 </td>
                 <td className="px-4 py-3">
-                  <span className="text-sm text-surface-300">{log.entity || log.module || '—'}</span>
+                  <span className="text-sm text-surface-300">{log.entity_type || log.entity || log.module || '—'}</span>
                 </td>
                 <td className="px-4 py-3">
                   <span className="text-xs text-surface-400 line-clamp-1">{log.details || log.reason || '—'}</span>
@@ -179,6 +190,13 @@ export default function AuditLogPage() {
             ))}
           </tbody>
         </table>
+      </div>
+      <div className="flex items-center justify-between">
+        <span className="text-xs text-surface-400">Page {page} · {logs.length} events shown</span>
+        <div className="flex gap-2">
+          <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page <= 1} className="btn-secondary btn-sm disabled:opacity-50">Previous</button>
+          <button onClick={() => setPage(p => p + 1)} disabled={logs.length < 50} className="btn-secondary btn-sm disabled:opacity-50">Next</button>
+        </div>
       </div>
     </div>
   );

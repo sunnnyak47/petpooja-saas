@@ -8,6 +8,7 @@ const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
 const appConfig = require('../config/app');
 const logger = require('../config/logger');
+const { isOwned } = require('../utils/tenant-scope');
 
 /** @type {Server|null} */
 let io = null;
@@ -42,40 +43,65 @@ async function attachRedisAdapter(server) {
 }
 
 /**
- * Namespace middleware: verify a JWT from the handshake when present.
- * Backward-compatible — connections WITHOUT a token (e.g. public customer QR
- * pages) are still allowed, just flagged unauthenticated. Authenticated staff
- * sockets get a server-trusted outletId that room-joins can't override.
+ * Namespace middleware: every socket must present a valid access token.
+ * These rooms carry orders, customers and payments; no public page uses them.
+ * @param {import('socket.io').Socket} socket
+ * @param {(err?: Error) => void} next
+ * @returns {void}
  */
 function socketAuth(socket, next) {
   const token = socket.handshake.auth?.token || socket.handshake.query?.token;
-  if (!token) {
-    socket.data.authed = false;
-    return next();
-  }
+  if (!token) return next(new Error('unauthorized'));
   try {
     const decoded = jwt.verify(token, appConfig.jwt.secret);
-    socket.data.authed = true;
-    socket.data.outletId = decoded.outlet_id;
-    socket.data.role = decoded.role;
-    socket.data.privileged = ['super_admin', 'owner'].includes(decoded.role);
+    if (decoded.type === 'refresh') return next(new Error('unauthorized'));
+    socket.data.actor = {
+      id: decoded.id,
+      role: decoded.role,
+      outlet_id: decoded.outlet_id || null,
+      head_office_id: decoded.head_office_id || null,
+    };
+    return next();
   } catch (_) {
-    socket.data.authed = false; // invalid token → treat as anonymous, don't hard-fail
+    return next(new Error('unauthorized'));
   }
-  next();
 }
 
 /**
- * Resolves which outlet room a socket may join. Authenticated non-privileged
- * staff are pinned to their token's outlet (ignoring client-supplied IDs, which
- * is how cross-tenant snooping was possible). Privileged and anonymous (public
- * QR) sockets fall back to the requested outlet.
+ * Resolves the outlet a socket may act on, or null when it is out of scope.
+ * Staff are pinned to their own outlet; owners may pick any outlet of their
+ * own chain; super_admin may pick any outlet.
+ * @param {import('socket.io').Socket} socket
+ * @param {string} requestedOutletId
+ * @returns {Promise<string|null>}
  */
-function resolveOutletId(socket, requestedOutletId) {
-  if (socket.data.authed && !socket.data.privileged && socket.data.outletId) {
-    return socket.data.outletId;
+async function resolveOutletId(socket, requestedOutletId) {
+  const { actor } = socket.data;
+  if (!['owner', 'super_admin'].includes(actor.role)) return actor.outlet_id;
+  if (!requestedOutletId || typeof requestedOutletId !== 'string') return actor.outlet_id;
+  try {
+    return (await isOwned({ outlet_id: requestedOutletId }, actor)) ? requestedOutletId : null;
+  } catch (err) {
+    logger.warn('Socket outlet scope check failed', { error: err.message });
+    return null;
   }
-  return requestedOutletId;
+}
+
+/**
+ * Runs `action` with the scoped outlet id, or tells the client it was denied.
+ * @param {import('socket.io').Socket} socket
+ * @param {string} requestedOutletId
+ * @param {(outletId: string) => void} action
+ * @returns {Promise<void>}
+ */
+async function withOutlet(socket, requestedOutletId, action) {
+  const scoped = await resolveOutletId(socket, requestedOutletId);
+  if (!scoped) {
+    socket.emit('join_denied', { outlet_id: requestedOutletId || null });
+    logger.warn(`Socket ${socket.id} denied outlet ${requestedOutletId}`);
+    return;
+  }
+  action(scoped);
 }
 
 /**
@@ -87,12 +113,10 @@ function resolveOutletId(socket, requestedOutletId) {
 function initializeSocket(httpServer) {
   io = new Server(httpServer, {
     cors: {
+      // Same exact-origin allowlist as the HTTP API (config/cors.js). The old
+      // check accepted ANY *.vercel.app origin with credentials — a hole.
       origin: function (origin, callback) {
-        if (!origin) return callback(null, true);
-        const isVercel = origin.includes('.vercel.app');
-        const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
-        const isWhitelisted = appConfig.corsWhitelist.includes(origin) || appConfig.corsWhitelist.includes('*');
-        callback(null, isVercel || isLocalhost || isWhitelisted);
+        callback(null, require('../config/cors').isOriginAllowed(origin));
       },
       methods: ['GET', 'POST'],
       credentials: true,
@@ -110,17 +134,16 @@ function initializeSocket(httpServer) {
   const ordersNs = io.of('/orders');
   ordersNs.use(socketAuth);
   ordersNs.on('connection', (socket) => {
-    logger.info(`Orders socket connected: ${socket.id} (authed=${socket.data.authed})`);
+    logger.info(`Orders socket connected: ${socket.id}`);
 
-    socket.on('join_outlet', (outletId) => {
-      const scoped = resolveOutletId(socket, outletId);
+    socket.on('join_outlet', (outletId) => withOutlet(socket, outletId, (scoped) => {
       socket.join(`outlet:${scoped}`);
       logger.debug(`Socket ${socket.id} joined outlet:${scoped}`);
-    });
+    }));
 
-    socket.on('leave_outlet', (outletId) => {
-      socket.leave(`outlet:${resolveOutletId(socket, outletId)}`);
-    });
+    socket.on('leave_outlet', (outletId) => withOutlet(socket, outletId, (scoped) => {
+      socket.leave(`outlet:${scoped}`);
+    }));
 
     socket.on('disconnect', (reason) => {
       logger.debug(`Orders socket disconnected: ${socket.id}, reason: ${reason}`);
@@ -131,37 +154,33 @@ function initializeSocket(httpServer) {
   const kitchenNs = io.of('/kitchen');
   kitchenNs.use(socketAuth);
   kitchenNs.on('connection', (socket) => {
-    logger.info(`Kitchen socket connected: ${socket.id} (authed=${socket.data.authed})`);
+    logger.info(`Kitchen socket connected: ${socket.id}`);
 
-    socket.on('join_outlet', (outletId) => {
-      const scoped = resolveOutletId(socket, outletId);
+    socket.on('join_outlet', (outletId) => withOutlet(socket, outletId, (scoped) => {
       socket.join(`outlet:${scoped}`);
       logger.debug(`Kitchen socket ${socket.id} joined outlet:${scoped}`);
-    });
+    }));
 
     socket.on('join_station', (data) => {
-      const parsed = typeof data === 'string' ? { outletId: data.split(':')[0], station: data.split(':')[1] } : data;
-      const scoped = resolveOutletId(socket, parsed.outletId);
-      const station = parsed.station;
-      socket.join(`outlet:${scoped}`);
-      if (station) {
-        socket.join(`station:${scoped}:${station}`);
-      }
-      logger.debug(`Kitchen socket ${socket.id} joined outlet:${scoped}, station:${station || 'ALL'}`);
+      const [outletId, station] = typeof data === 'string'
+        ? data.split(':')
+        : [data?.outletId, data?.station];
+      return withOutlet(socket, outletId, (scoped) => {
+        socket.join(`outlet:${scoped}`);
+        if (station) socket.join(`station:${scoped}:${station}`);
+        logger.debug(`Kitchen socket ${socket.id} joined outlet:${scoped}, station:${station || 'ALL'}`);
+      });
     });
 
-    socket.on('kot_item_ready', (data) => {
-      // Authenticated staff can only relay for their own outlet; spoofed outletIds ignored.
-      const scoped = resolveOutletId(socket, data.outletId);
+    socket.on('kot_item_ready', (data) => withOutlet(socket, data?.outletId, (scoped) => {
       ordersNs.to(`outlet:${scoped}`).emit('kot_item_ready', data);
-      logger.debug('KOT item ready event relayed', { kotId: data.kotId, itemId: data.itemId });
-    });
+      logger.debug('KOT item ready event relayed', { kotId: data?.kotId, itemId: data?.itemId });
+    }));
 
-    socket.on('kot_complete', (data) => {
-      const scoped = resolveOutletId(socket, data.outletId);
+    socket.on('kot_complete', (data) => withOutlet(socket, data?.outletId, (scoped) => {
       ordersNs.to(`outlet:${scoped}`).emit('order_status_change', data);
-      logger.debug('KOT complete event relayed', { kotId: data.kotId });
-    });
+      logger.debug('KOT complete event relayed', { kotId: data?.kotId });
+    }));
 
     socket.on('disconnect', (reason) => {
       logger.debug(`Kitchen socket disconnected: ${socket.id}, reason: ${reason}`);

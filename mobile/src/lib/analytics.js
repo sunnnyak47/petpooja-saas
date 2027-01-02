@@ -44,32 +44,34 @@ class Analytics {
     const events = [...this.queue];
     this.queue = [];
 
+    // POST to the real ingestion endpoint (tenant scope is stamped from
+    // the auth token server-side). On failure (offline / logged out) the
+    // events are kept on-device (capped) and retried by flushStored().
     try {
-      // Try sending to backend
       await api.post('/analytics/events', { events });
     } catch {
-      // Store locally if offline
       try {
         const existing = await AsyncStorage.getItem(EVENTS_KEY);
         const stored = existing ? JSON.parse(existing) : [];
         stored.push(...events);
-        // Keep max 500 events locally
-        const trimmed = stored.slice(-500);
-        await AsyncStorage.setItem(EVENTS_KEY, JSON.stringify(trimmed));
+        await AsyncStorage.setItem(EVENTS_KEY, JSON.stringify(stored.slice(-500)));
       } catch {}
     }
   }
 
   async flushStored() {
     try {
-      const stored = await AsyncStorage.getItem(EVENTS_KEY);
-      if (!stored) return;
-      const events = JSON.parse(stored);
-      if (events.length > 0) {
-        await api.post('/analytics/events', { events });
-        await AsyncStorage.removeItem(EVENTS_KEY);
+      const existing = await AsyncStorage.getItem(EVENTS_KEY);
+      const stored = existing ? JSON.parse(existing) : [];
+      if (!stored.length) return;
+      // Endpoint accepts max 50 per batch.
+      for (let i = 0; i < stored.length; i += 50) {
+        await api.post('/analytics/events', { events: stored.slice(i, i + 50) });
       }
-    } catch {}
+      await AsyncStorage.removeItem(EVENTS_KEY);
+    } catch {
+      // Still offline/logged out — keep the on-device queue for next time.
+    }
   }
 }
 

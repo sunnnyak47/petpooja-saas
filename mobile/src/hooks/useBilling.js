@@ -18,6 +18,7 @@
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
+import { netPaidSoFar, round2 as moneyRound2 } from '../lib/posMoney';
 
 export const BILLING_KEYS = {
   openOrders: (outletId) => ['billing', 'open-orders', outletId || 'none'],
@@ -33,6 +34,8 @@ const METHOD_MAP = {
   cash: 'cash',
   card: 'card',
   upi: 'upi',
+  // Batch 7: AU EFTPOS was missing and silently recorded as cash.
+  eftpos: 'eftpos',
 };
 
 function num(v) {
@@ -60,14 +63,13 @@ function waiterName(o) {
   return name;
 }
 
-/** Sum of already-tendered successful payments on an order (partial/split bills). */
+/**
+ * Net already-paid (partial/split tenders minus refunds), mirroring backend
+ * payment-totals: refunds recorded as negative rows OR refund_amount field,
+ * max-of-sources. Previously refund_amount was ignored, overstating balance.
+ */
 function paidSoFar(payments) {
-  if (!Array.isArray(payments)) return 0;
-  return round2(
-    payments
-      .filter((p) => p && p.status === 'success')
-      .reduce((s, p) => s + num(p.amount), 0)
-  );
+  return netPaidSoFar(payments);
 }
 
 /**
@@ -156,7 +158,7 @@ export function useOpenOrders(outletId) {
 export function useSettleOrder(outletId) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async ({ order, method }) => {
+    mutationFn: async ({ order, method, loyaltyPoints = 0 }) => {
       if (!order?.id) throw new Error('No order to settle');
       const orderId = order.id;
       const backendMethod = METHOD_MAP[method] || 'cash';
@@ -178,10 +180,14 @@ export function useSettleOrder(outletId) {
 
       // 2) Record the payment for the outstanding balance. Must equal the backend
       //    grand_total minus any prior tenders, or processPayment rejects it.
-      const amount = round2(order.balanceDue > 0 ? order.balanceDue : order.grandTotal);
+      // Batch 7: never fall back to grandTotal when balanceDue <= 0 — that
+      // double-charged a fully-tendered order whose is_paid had not flipped.
+      const amount = round2(order.balanceDue);
+      if (!(amount > 0)) throw new Error('Nothing due on this bill — it is already fully paid.');
       const res = await api.post(`/orders/${orderId}/payment`, {
         method: backendMethod,
         amount,
+        ...(loyaltyPoints > 0 ? { loyalty_points_redeem: Math.floor(loyaltyPoints) } : {}),
       });
       // res envelope: { data: { payment, order: { is_paid:true, status:'paid', ... } } }
       return res?.data ?? res;
@@ -190,4 +196,41 @@ export function useSettleOrder(outletId) {
       qc.invalidateQueries({ queryKey: BILLING_KEYS.openOrders(outletId) });
     },
   });
+}
+
+/** Partial / split tender: record part of the balance (POST /:id/tender). */
+export function useRecordTender(outletId) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ order, method, amount }) => {
+      const amt = moneyRound2(amount);
+      if (!(amt > 0)) throw new Error('Enter an amount greater than 0.');
+      if (amt > moneyRound2(order.balanceDue)) throw new Error('Amount exceeds the balance due.');
+      const res = await api.post(`/orders/${order.id}/tender`, {
+        method: METHOD_MAP[method] || 'cash', amount: amt,
+      });
+      return res?.data ?? res;
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: BILLING_KEYS.openOrders(outletId) }),
+  });
+}
+
+/** Discount (%/flat, backend role caps + manager PIN) and tip adjustments. */
+export function useBillAdjustments(outletId) {
+  const qc = useQueryClient();
+  const invalidate = () => qc.invalidateQueries({ queryKey: BILLING_KEYS.openOrders(outletId) });
+  const applyDiscount = useMutation({
+    mutationFn: ({ orderId, discountType, discountValue, managerPin }) =>
+      api.post(`/orders/${orderId}/apply-discount`, {
+        discount_type: discountType, discount_value: Number(discountValue),
+        ...(managerPin ? { manager_pin: managerPin } : {}),
+      }),
+    onSuccess: invalidate,
+  });
+  const addTip = useMutation({
+    mutationFn: ({ orderId, amount }) =>
+      api.post(`/orders/${orderId}/tip`, { amount: moneyRound2(amount) }),
+    onSuccess: invalidate,
+  });
+  return { applyDiscount, addTip };
 }

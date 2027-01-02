@@ -21,15 +21,6 @@ const logger = require('../../../config/logger');
 const { UnauthorizedError, NotFoundError, BadRequestError, ConflictError } = require('../../../utils/errors');
 
 /**
- * Hardcoded mock stats used as fallback when DB is unreachable
- */
-const MOCK_STATS = {
-  restaurants: { total: 247, active: 198, trial: 18, expired: 31 },
-  revenue: { mrr: 82400, arr: 988800, today: 4200, churned: 3 },
-  health: { api: 'online', database: 'connected', redis: 'disconnected', socket: 143 }
-};
-
-/**
  * The shared SuperAdmin service singleton. Domain modules Object.assign their
  * methods onto this object; the facade re-exports it.
  * @type {object}
@@ -47,5 +38,4 @@ module.exports = {
   NotFoundError,
   BadRequestError,
   ConflictError,
-  MOCK_STATS,
 };

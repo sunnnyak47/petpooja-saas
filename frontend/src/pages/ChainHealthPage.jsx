@@ -235,9 +235,9 @@ export default function ChainHealthPage() {
   const [planFilter, setPlanFilter]   = useState('ALL');
   const [expandedId, setExpandedId]   = useState(null);
 
-  const { data: chains = [], isLoading, refetch: refetchChains, isFetching } = useQuery({
+  const { data: chains = [], isLoading, isError, refetch: refetchChains, isFetching } = useQuery({
     queryKey: ['chain-health'],
-    queryFn: () => api.get('/superadmin/chain-health').then(r => r.data),
+    queryFn: () => api.get('/superadmin/chain-health').then(r => Array.isArray(r.data) ? r.data : (r.data?.chains || [])),
     staleTime: 60_000,
   });
 
@@ -286,6 +286,13 @@ export default function ChainHealthPage() {
           {isFetching ? 'Refreshing…' : 'Refresh'}
         </button>
       </div>
+
+      {isError && (
+        <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-sm flex items-center justify-between" role="alert">
+          <span style={{ color: 'var(--text-primary)' }}>Could not load chain health scores.</span>
+          <button onClick={() => refetch()} className="btn-secondary btn-sm">Retry</button>
+        </div>
+      )}
 
       {/* Platform Summary Cards */}
       {summary && (

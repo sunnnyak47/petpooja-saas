@@ -35,6 +35,7 @@ export function useSyncStatus() {
     isSyncing: false,
     lastSyncAt: null,
     pendingCount: 0,
+    abandonedCount: 0,
     lastError: null,
   });
   const [isOnline, setIsOnline] = useState(true);
@@ -115,6 +116,7 @@ export function useSyncStatus() {
     isSyncing: status.isSyncing,
     lastSyncAt: status.lastSyncAt,
     pendingCount: status.pendingCount,
+    abandonedCount: status.abandonedCount || 0,
     lastError: status.lastError,
     syncNow,
     isOnline,

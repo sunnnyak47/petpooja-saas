@@ -2,6 +2,7 @@
  * ReservationsPage — Table booking and reservation management
  * Route: /reservations
  */
+import { todayKey } from '../lib/outletDate';
 import React, { useState, useRef, useMemo } from 'react';
 import { useSelector } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -81,7 +82,7 @@ export default function ReservationsPage() {
   const [showShare, setShowShare] = useState(false);        // share QR/link modal
   const qrRef = useRef(null);
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = todayKey();
 
   // Public self-reservation link for this outlet (hash-routed, like the QR order link)
   const reserveUrl = outletId

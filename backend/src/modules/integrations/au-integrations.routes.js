@@ -16,6 +16,7 @@ const {
   squareConnectSchema,
   squarePaymentSchema,
   squareTerminalSchema,
+  squareRefundSchema,
   myobConnectSchema,
   myobExportSchema,
   googleReviewsConnectSchema,
@@ -53,7 +54,7 @@ async function getIntegration(outletId, type) {
 // ── XERO (OAuth2 via xero.service.js) ────────────────────────────────────
 
 // Get OAuth2 authorization URL — frontend redirects browser to this URL
-router.get('/xero/auth-url', authenticate, async (req, res, next) => {
+router.get('/xero/auth-url', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     const state = `${outletId}:${Date.now()}`;
@@ -63,7 +64,7 @@ router.get('/xero/auth-url', authenticate, async (req, res, next) => {
 });
 
 // OAuth2 callback — frontend sends code after Xero redirect
-router.post('/xero/callback', authenticate, async (req, res, next) => {
+router.post('/xero/callback', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const { code } = req.body;
@@ -72,7 +73,7 @@ router.post('/xero/callback', authenticate, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-router.get('/xero/status', authenticate, async (req, res, next) => {
+router.get('/xero/status', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     const result = await xeroService.getConnectionStatus(outletId);
@@ -81,7 +82,7 @@ router.get('/xero/status', authenticate, async (req, res, next) => {
 });
 
 // Legacy connect (saves client_id/secret directly — backward compat)
-router.post('/xero/connect', authenticate, validate(xeroConnectSchema), async (req, res, next) => {
+router.post('/xero/connect', authenticate, enforceOutletScope, validate(xeroConnectSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const { client_id, client_secret, org_name } = req.body;
@@ -94,7 +95,7 @@ router.post('/xero/connect', authenticate, validate(xeroConnectSchema), async (r
 });
 
 // Sync daily sales as Xero invoice
-router.post('/xero/export-sales', authenticate, validate(xeroExportSchema), async (req, res, next) => {
+router.post('/xero/export-sales', authenticate, enforceOutletScope, validate(xeroExportSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const { from_date, to_date } = req.body;
@@ -151,7 +152,7 @@ router.post('/xero/export-sales', authenticate, validate(xeroExportSchema), asyn
 });
 
 // Sync a purchase order as Xero Bill
-router.post('/xero/sync-po', authenticate, validate(xeroSyncPOSchema), async (req, res, next) => {
+router.post('/xero/sync-po', authenticate, enforceOutletScope, validate(xeroSyncPOSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const { po_id } = req.body;
@@ -161,7 +162,7 @@ router.post('/xero/sync-po', authenticate, validate(xeroSyncPOSchema), async (re
 });
 
 // GST / BAS summary
-router.get('/xero/gst-summary', authenticate, async (req, res, next) => {
+router.get('/xero/gst-summary', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     const { from_date, to_date } = req.query;
@@ -171,7 +172,7 @@ router.get('/xero/gst-summary', authenticate, async (req, res, next) => {
 });
 
 /** POST /api/integrations/au/xero/sync-full — Pull all data from Xero into analytics tables */
-router.post('/xero/sync-full', authenticate, async (req, res, next) => {
+router.post('/xero/sync-full', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.user.outlet_id;
     // Start in background — sync takes 10–30s; respond immediately so the UI doesn't timeout
@@ -182,7 +183,7 @@ router.post('/xero/sync-full', authenticate, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-router.delete('/xero/disconnect', authenticate, async (req, res, next) => {
+router.delete('/xero/disconnect', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const result = await xeroService.disconnect(outletId);
@@ -195,7 +196,7 @@ router.delete('/xero/disconnect', authenticate, async (req, res, next) => {
 // that outlet's account. See square.service.js for the OAuth + Payments logic.
 
 // Start OAuth — frontend opens the returned URL so the owner can authorize.
-router.get('/square/oauth/authorize', authenticate, async (req, res, next) => {
+router.get('/square/oauth/authorize', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     if (!squareService.isConfigured()) {
@@ -229,7 +230,7 @@ router.get('/square/oauth/callback', async (req, res) => {
   }
 });
 
-router.get('/square/status', authenticate, async (req, res, next) => {
+router.get('/square/status', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     sendSuccess(res, await squareService.getConnectionStatus(outletId), 'Square status');
@@ -252,10 +253,22 @@ router.post('/square/webhook', async (req, res) => {
     const type = event.type || '';
     const merchantId = event.merchant_id || null;
 
+    // ── Payment reconciliation (BEFORE the analytics debounce) ──
+    // A completed Square Terminal checkout is recorded as a Payment row and the
+    // order settled exactly like the online-card path; refund events update the
+    // originating Payment's refund fields. Both handlers are idempotent (a
+    // replayed webhook is a no-op) and never throw.
+    if (type === 'terminal.checkout.updated') {
+      await squareService.handleTerminalCheckoutEvent(event);
+    } else if (type === 'refund.created' || type === 'refund.updated') {
+      await squareService.handleRefundEvent(event);
+    }
+
     const RELEVANT = [
       // money movement (real-time payments analytics)
       'payment.created', 'payment.updated',
       'refund.created', 'refund.updated',
+      'terminal.checkout.updated',
       'payout.paid', 'payout.sent',
       'dispute.created', 'dispute.state.updated', 'dispute.state.changed',
       // operations analytics (real-time menu/stock/customer/channel data)
@@ -277,7 +290,7 @@ router.post('/square/webhook', async (req, res) => {
 });
 
 // Legacy manual-token connect (kept for backward compatibility / direct testing).
-router.post('/square/connect', authenticate, validate(squareConnectSchema), async (req, res, next) => {
+router.post('/square/connect', authenticate, enforceOutletScope, validate(squareConnectSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const { access_token, merchant_name, location_id } = req.body;
@@ -314,6 +327,19 @@ router.post('/square/terminal-checkout', authenticate, enforceOutletScope, valid
   } catch (e) { next(e); }
 });
 
+// Refund a Square payment (full or partial) via Square's Refunds API.
+// Tenant-guarded like the sibling money routes: enforceOutletScope pins non-owners
+// to their own outlet, and the service re-checks the Payment row belongs to it.
+// In mock mode (no app credentials) the refund is simulated coherently.
+router.post('/square/refund', authenticate, enforceOutletScope, validate(squareRefundSchema), async (req, res, next) => {
+  try {
+    const outletId = req.body.outlet_id || req.user.outlet_id;
+    const { payment_id, amount, reason, idempotency_key } = req.body;
+    const result = await squareService.refundSquarePayment(outletId, { payment_id, amount, reason, idempotency_key });
+    sendSuccess(res, result, result.mock ? 'Refund simulated (mock mode)' : 'Refund submitted to Square');
+  } catch (e) { next(e); }
+});
+
 // BUG FIX (cross-tenant IDOR): guard disconnect so a non-owner cannot tear down another
 // outlet's Square connection by supplying its outlet_id.
 router.delete('/square/disconnect', authenticate, enforceOutletScope, async (req, res, next) => {
@@ -324,7 +350,7 @@ router.delete('/square/disconnect', authenticate, enforceOutletScope, async (req
 });
 
 // ── MYOB (CSV export via myob.service.js) ────────────────────────────────
-router.get('/myob/status', authenticate, async (req, res, next) => {
+router.get('/myob/status', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     const cfg = await getIntegration(outletId, 'myob');
@@ -337,7 +363,7 @@ router.get('/myob/status', authenticate, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-router.post('/myob/connect', authenticate, validate(myobConnectSchema), async (req, res, next) => {
+router.post('/myob/connect', authenticate, enforceOutletScope, validate(myobConnectSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const { api_key, company_file_id, company_name } = req.body;
@@ -350,7 +376,7 @@ router.post('/myob/connect', authenticate, validate(myobConnectSchema), async (r
 });
 
 // Export sales/expenses/payroll as MYOB-compatible CSV download
-router.post('/myob/export', authenticate, validate(myobExportSchema), async (req, res, next) => {
+router.post('/myob/export', authenticate, enforceOutletScope, validate(myobExportSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const { from_date, to_date, type } = req.body;
@@ -389,7 +415,7 @@ router.post('/myob/export', authenticate, validate(myobExportSchema), async (req
 });
 
 // Export as JSON (for frontend preview before download)
-router.post('/myob/export-preview', authenticate, validate(myobExportSchema), async (req, res, next) => {
+router.post('/myob/export-preview', authenticate, enforceOutletScope, validate(myobExportSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const { from_date, to_date, type } = req.body;
@@ -416,7 +442,7 @@ router.post('/myob/export-preview', authenticate, validate(myobExportSchema), as
 });
 
 // BAS Worksheet calculation
-router.get('/myob/bas-worksheet', authenticate, async (req, res, next) => {
+router.get('/myob/bas-worksheet', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     const quarter = parseInt(req.query.quarter, 10);
@@ -429,7 +455,7 @@ router.get('/myob/bas-worksheet', authenticate, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-router.delete('/myob/disconnect', authenticate, async (req, res, next) => {
+router.delete('/myob/disconnect', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     await saveIntegration(outletId, 'myob', { connected: false });
@@ -438,62 +464,78 @@ router.delete('/myob/disconnect', authenticate, async (req, res, next) => {
 });
 
 // ── GOOGLE REVIEWS ────────────────────────────────────────────────────────
-// NOTE: Demo data — replace with Google Business Profile API when API key is configured
-const MOCK_REVIEWS = [
-  { id: 'r1', author: 'Sarah M.', rating: 5, text: 'Absolutely loved the Smashed Avo! Best in Melbourne. Service was impeccable.', date: '2026-04-20', replied: false, sentiment: 'positive' },
-  { id: 'r2', author: 'James T.', rating: 4, text: 'Great atmosphere. The barramundi was perfectly cooked. Will definitely return.', date: '2026-04-18', replied: true, sentiment: 'positive' },
-  { id: 'r3', author: 'Lisa K.', rating: 3, text: 'Food was good but waited 25 mins for our mains on a quiet Tuesday. Could improve timing.', date: '2026-04-15', replied: false, sentiment: 'neutral' },
-  { id: 'r4', author: 'Mike P.', rating: 5, text: 'Best flat white I have had outside of a specialty roaster. Pavlova was divine!', date: '2026-04-12', replied: true, sentiment: 'positive' },
-  { id: 'r5', author: 'Emma R.', rating: 2, text: 'Disappointed with the portion sizes for the price. Staff were friendly though.', date: '2026-04-10', replied: false, sentiment: 'negative' },
-  { id: 'r6', author: 'David W.', rating: 5, text: 'Took the family for Sunday brunch. Kids loved the Big Brekky. Highly recommend!', date: '2026-04-08', replied: false, sentiment: 'positive' },
-];
+// Honest not-configured state (Batch 2C): there is no Google Business
+// Profile API client yet, so reviews are an empty list and replies are
+// refused — never fabricated reviews or fake "reply posted". Saving a
+// place/business config is stored for the future GBP integration but does
+// NOT claim a live connection.
+const GOOGLE_REVIEWS_NOT_CONFIGURED =
+  'Google Reviews is not connected: the Google Business Profile integration ' +
+  'is not available yet, so no reviews can be fetched or replied to.';
 
-router.get('/google-reviews/status', authenticate, async (req, res, next) => {
+router.get('/google-reviews/status', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     const cfg = await getIntegration(outletId, 'google_reviews');
-    sendSuccess(res, { connected: !!cfg?.connected, business_name: cfg?.business_name || null, place_id: cfg?.place_id || null }, 'Google Reviews status');
+    sendSuccess(res, {
+      connected: false,
+      configured: false,
+      config_saved: Boolean(cfg?.place_id || cfg?.business_name),
+      business_name: cfg?.business_name || null,
+      place_id: cfg?.place_id || null,
+      message: GOOGLE_REVIEWS_NOT_CONFIGURED,
+    }, 'Google Reviews status');
   } catch (e) { next(e); }
 });
 
-router.post('/google-reviews/connect', authenticate, validate(googleReviewsConnectSchema), async (req, res, next) => {
+router.post('/google-reviews/connect', authenticate, enforceOutletScope, validate(googleReviewsConnectSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
-    const { api_key, place_id, business_name } = req.body;
-    await saveIntegration(outletId, 'google_reviews', { connected: true, api_key, place_id, business_name, connected_at: new Date().toISOString() });
-    sendSuccess(res, { connected: true, business_name, place_id }, 'Google Reviews connected');
+    const { place_id, business_name } = req.body;
+    // Store the config for the future GBP integration. The API key is not
+    // persisted: nothing uses it yet and secrets should not sit unused.
+    await saveIntegration(outletId, 'google_reviews', {
+      connected: false, place_id, business_name,
+      config_saved_at: new Date().toISOString(),
+    });
+    sendSuccess(res, {
+      connected: false, configured: false, config_saved: true,
+      business_name, place_id, message: GOOGLE_REVIEWS_NOT_CONFIGURED,
+    }, 'Google Reviews config saved (integration not live yet)');
   } catch (e) { next(e); }
 });
 
-router.get('/google-reviews/reviews', authenticate, async (req, res, next) => {
+router.get('/google-reviews/reviews', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
-    const avgRating = (MOCK_REVIEWS.reduce((s, r) => s + r.rating, 0) / MOCK_REVIEWS.length).toFixed(1);
-    const sentiment = {
-      positive: MOCK_REVIEWS.filter(r => r.sentiment === 'positive').length,
-      neutral: MOCK_REVIEWS.filter(r => r.sentiment === 'neutral').length,
-      negative: MOCK_REVIEWS.filter(r => r.sentiment === 'negative').length,
-    };
-    sendSuccess(res, { reviews: MOCK_REVIEWS, total: MOCK_REVIEWS.length, avg_rating: Number(avgRating), sentiment }, 'Reviews retrieved');
+    sendSuccess(res, {
+      configured: false,
+      connected: false,
+      reviews: [],
+      total: 0,
+      avg_rating: null,
+      sentiment: { positive: 0, neutral: 0, negative: 0 },
+      message: GOOGLE_REVIEWS_NOT_CONFIGURED,
+    }, 'Google Reviews not configured');
   } catch (e) { next(e); }
 });
 
-router.post('/google-reviews/reply', authenticate, validate(googleReviewReplySchema), async (req, res, next) => {
-  try {
-    const { review_id, reply_text } = req.body;
-    sendSuccess(res, { review_id, replied: true, reply_text, replied_at: new Date().toISOString() }, 'Reply posted to Google');
-  } catch (e) { next(e); }
+router.post('/google-reviews/reply', authenticate, enforceOutletScope, validate(googleReviewReplySchema), async (req, res) => {
+  res.status(501).json({
+    success: false,
+    message: 'Reply not posted: ' + GOOGLE_REVIEWS_NOT_CONFIGURED,
+  });
 });
 
-router.delete('/google-reviews/disconnect', authenticate, async (req, res, next) => {
+router.delete('/google-reviews/disconnect', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
-    await saveIntegration(outletId, 'google_reviews', { connected: false });
-    sendSuccess(res, null, 'Google Reviews disconnected');
+    await saveIntegration(outletId, 'google_reviews', { connected: false, place_id: null, business_name: null });
+    sendSuccess(res, null, 'Google Reviews config removed');
   } catch (e) { next(e); }
 });
 
 // ── PRONTO ────────────────────────────────────────────────────────────────
-router.get('/pronto/status', authenticate, async (req, res, next) => {
+router.get('/pronto/status', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     const cfg = await getIntegration(outletId, 'pronto');
@@ -501,7 +543,7 @@ router.get('/pronto/status', authenticate, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-router.post('/pronto/connect', authenticate, validate(prontoConnectSchema), async (req, res, next) => {
+router.post('/pronto/connect', authenticate, enforceOutletScope, validate(prontoConnectSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const { api_endpoint, site_id, api_key } = req.body;
@@ -510,7 +552,7 @@ router.post('/pronto/connect', authenticate, validate(prontoConnectSchema), asyn
   } catch (e) { next(e); }
 });
 
-router.post('/pronto/sync', authenticate, validate(prontoSyncSchema), async (req, res, next) => {
+router.post('/pronto/sync', authenticate, enforceOutletScope, validate(prontoSyncSchema), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const cfg = await getIntegration(outletId, 'pronto');
@@ -525,7 +567,7 @@ router.post('/pronto/sync', authenticate, validate(prontoSyncSchema), async (req
   } catch (e) { next(e); }
 });
 
-router.delete('/pronto/disconnect', authenticate, async (req, res, next) => {
+router.delete('/pronto/disconnect', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     await saveIntegration(outletId, 'pronto', { connected: false });
@@ -534,7 +576,7 @@ router.delete('/pronto/disconnect', authenticate, async (req, res, next) => {
 });
 
 // ── All integrations status overview ─────────────────────────────────────
-router.get('/au-status', authenticate, async (req, res, next) => {
+router.get('/au-status', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     const [xero, square, myob, google, pronto] = await Promise.all([
@@ -548,7 +590,7 @@ router.get('/au-status', authenticate, async (req, res, next) => {
       xero: { connected: !!xero?.connected, name: 'Xero', description: 'Accounting & invoicing', color: '#13B5EA' },
       square: { connected: !!square?.connected, name: 'Square', description: 'Payment processing', color: '#000000' },
       myob: { connected: !!myob?.connected, name: 'MYOB', description: 'Australian accounting', color: '#7B2FBE' },
-      google_reviews: { connected: !!google?.connected, name: 'Google Reviews', description: 'Customer reviews & reputation', color: '#4285F4' },
+      google_reviews: { connected: false, configured: false, config_saved: Boolean(google?.place_id || google?.business_name), name: 'Google Reviews', description: 'Customer reviews & reputation (integration not live yet)', color: '#4285F4' },
       pronto: { connected: !!pronto?.connected, name: 'Pronto', description: 'POS system sync', color: '#FF6B35' },
     }, 'AU integrations status');
   } catch (e) { next(e); }

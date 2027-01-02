@@ -1,3 +1,4 @@
+import { todayKey } from '../lib/outletDate';
 import { useState, useMemo } from 'react';
 import { useSelector } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -31,12 +32,7 @@ const MATCH_STYLES = {
   unmatched: 'bg-red-500/20 text-red-400',
 };
 
-const todayISO = () => {
-  const d = new Date();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${d.getFullYear()}-${m}-${day}`;
-};
+const todayISO = () => todayKey();
 
 /**
  * Parse a pasted CSV string into settlement line objects.

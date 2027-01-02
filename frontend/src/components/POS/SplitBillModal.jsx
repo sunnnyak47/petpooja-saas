@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import Modal from '../Modal';
 import { CreditCard, Plus, Trash2, Minus } from 'lucide-react';
@@ -49,8 +49,43 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
     { amount: '', method: 'cash' },
   ]);
   const [isProcessing, setIsProcessing] = useState(false);
+  // Items mode: assign each order item to Guest 1 or Guest 2; the server
+  // recomputes portions (discount/tax spread proportionally) on execute.
+  const [orderItems, setOrderItems] = useState([]);
+  const [itemGuest, setItemGuest] = useState({});
+  const [itemMethods, setItemMethods] = useState(['cash', 'cash']);
+  const idempotencyKey = useRef(
+    (typeof crypto !== 'undefined' && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : `split-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
+
+  useEffect(() => {
+    if (!isOpen || !orderId) { setOrderItems([]); return undefined; }
+    let cancelled = false;
+    hybridAPI.getOrder(orderId).then((order) => {
+      const items = (order?.order_items || []).filter((i) => !i.is_deleted);
+      if (!cancelled) {
+        setOrderItems(items);
+        setItemGuest(Object.fromEntries(items.map((i) => [i.id, 0])));
+      }
+    }).catch(() => { if (!cancelled) setOrderItems([]); });
+    return () => { cancelled = true; };
+  }, [isOpen, orderId]);
 
   const total = Number(orderTotal) || 0;
+
+  const itemPortions = useMemo(() => {
+    const subtotal = orderItems.reduce((sum, i) => sum + Number(i.item_total || 0), 0);
+    if (!(subtotal > 0)) return [0, 0];
+    const guestSubtotal = [0, 1].map((g) => orderItems
+      .filter((i) => (itemGuest[i.id] || 0) === g)
+      .reduce((sum, i) => sum + Number(i.item_total || 0), 0));
+    const first = Math.round(((total * guestSubtotal[0]) / subtotal) * 100) / 100;
+    return [first, Math.round((total - first) * 100) / 100];
+  }, [orderItems, itemGuest, total]);
+  const itemsValid = orderItems.length > 0
+    && [0, 1].every((g) => orderItems.some((i) => (itemGuest[i.id] || 0) === g));
 
   // ── Keep slotMethods in sync when splitCount changes ──
   useEffect(() => {
@@ -80,7 +115,7 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
     [customSplits]
   );
   const customRemaining = Math.round((total - customTotal) * 100) / 100;
-  const customValid = Math.abs(customRemaining) < 0.01;
+  const customValid = Math.round(customRemaining * 100) === 0;
 
   // ── Helpers for equal mode ──
   const handleCountInput = (val) => {
@@ -131,19 +166,64 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
       amount: parseFloat(s.amount) || 0,
     }));
 
+    if (splitMode === 'items' && !itemsValid) {
+      toast.error('Assign at least one item to each guest');
+      return;
+    }
     setIsProcessing(true);
     try {
       // The order is created ONLY now, when the split is confirmed — so opening and
       // cancelling the split never leaves a stray order in Live Orders.
-      let id = orderId;
-      if (!id && ensureOrder) id = await ensureOrder();
+      const id = ensureOrder ? await ensureOrder() : orderId;
       if (!id) { toast.error('No active order found'); setIsProcessing(false); return; }
+      if (splitMode === 'items') {
+        const groups = [0, 1].map((g) => ({
+          label: `Guest ${g + 1}`,
+          items: orderItems
+            .filter((i) => (itemGuest[i.id] || 0) === g)
+            .map((i) => ({ order_item_id: i.id, quantity: i.quantity })),
+        }));
+        if (!isOnline) {
+          // Offline item-split: record paise-exact guest portions as split
+          // tenders on the one order (no server to mint guest orders).
+          const { splitPaise: _sp, toPaise, fromPaise } = await import('../../lib/offlineStore');
+          const firstP = toPaise(itemPortions[0]);
+          const splits = [
+            { method: itemMethods[0], amount: fromPaise(firstP) },
+            { method: itemMethods[1], amount: fromPaise(toPaise(total) - firstP) },
+          ].filter((x) => x.amount > 0);
+          await hybridAPI.processPayment(id, { method: 'split', amount: total, splits });
+        } else {
+          try {
+            await api.post(`/orders/${id}/split`, {
+              mode: 'items',
+              groups,
+              tenders: itemMethods.map((method) => ({ method })),
+              idempotency_key: idempotencyKey.current,
+            });
+          } catch (err) {
+            if (!isNetworkError(err)) throw err;
+            const splits = [
+              { method: itemMethods[0], amount: itemPortions[0] },
+              { method: itemMethods[1], amount: Math.round((total - itemPortions[0]) * 100) / 100 },
+            ].filter((x) => x.amount > 0);
+            await hybridAPI.processPayment(id, { method: 'split', amount: total, splits });
+          }
+        }
+        queryClient.invalidateQueries({ queryKey: ['running-orders'] });
+        queryClient.invalidateQueries({ queryKey: ['kds-kots'] });
+        queryClient.invalidateQueries({ queryKey: ['tables'] });
+        toast.success('Split bill payment processed!');
+        onClose(true);
+        return;
+      }
       const paymentBody = {
         method: 'split',
         amount: total,
         splits: splits.map(s => ({ method: s.method, amount: s.amount })),
+        idempotency_key: idempotencyKey.current,
       };
-      if (IS_ELECTRON && !isOnline) {
+      if (!isOnline) {
         // Offline: record the split payment locally (marks paid + stores splits, synced=0).
         await hybridAPI.processPayment(id, paymentBody);
       } else {
@@ -152,7 +232,7 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
         } catch (err) {
           // Backend briefly unreachable → record the split payment in local SQLite.
           // Real HTTP errors re-throw; browser (non-Electron) is untouched.
-          if (IS_ELECTRON && isNetworkError(err)) {
+          if (isNetworkError(err)) {
             await hybridAPI.processPayment(id, paymentBody);
           } else { throw err; }
         }
@@ -169,7 +249,8 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
     }
   };
 
-  const fmt = (n) => isAU ? n.toFixed(2) : String(Math.round(n));
+  // Show exactly what each guest is charged, paise included.
+  const fmt = (n) => (isAU || !Number.isInteger(n) ? n.toFixed(2) : String(n));
 
   return (
     <Modal isOpen={isOpen} onClose={() => onClose()} title="Split Bill" size="lg">
@@ -184,14 +265,14 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
 
         {/* Mode toggle */}
         <div className="flex rounded-xl overflow-hidden" style={{ border: '1px solid var(--border)' }}>
-          {['equal', 'custom'].map(m => (
+          {['equal', 'custom', 'items'].map(m => (
             <button key={m} onClick={() => setSplitMode(m)}
               className="flex-1 py-2.5 text-sm font-semibold transition-colors"
               style={{
                 background: splitMode === m ? 'var(--accent)' : 'var(--bg-card)',
                 color: splitMode === m ? '#fff' : 'var(--text-secondary)',
               }}>
-              {m === 'equal' ? 'Split Equally' : 'Custom Amounts'}
+              {m === 'equal' ? 'Split Equally' : m === 'custom' ? 'Custom Amounts' : 'By Items'}
             </button>
           ))}
         </div>
@@ -346,11 +427,63 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
           </div>
         )}
 
+        {/* ── ITEMS MODE ── */}
+        {splitMode === 'items' && (
+          <div className="space-y-3">
+            {!orderId && (
+              <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                Split by items needs a saved order — punch the KOT first, then split the bill.
+              </p>
+            )}
+            {orderId && orderItems.length === 0 && (
+              <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>Loading items…</p>
+            )}
+            {orderItems.map((item) => (
+              <div key={item.id} className="flex items-center gap-2 p-3 rounded-xl"
+                style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)' }}>
+                <span className="flex-1 text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                  {item.quantity} × {item.name}
+                </span>
+                <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                  {symbol}{fmt(Number(item.item_total || 0))}
+                </span>
+                {[0, 1].map((g) => (
+                  <button key={g}
+                    onClick={() => setItemGuest((prev) => ({ ...prev, [item.id]: g }))}
+                    className="text-xs px-2 py-1.5 rounded-lg font-semibold"
+                    style={(itemGuest[item.id] || 0) === g
+                      ? { background: 'var(--accent)', color: '#fff' }
+                      : { background: 'rgba(99,102,241,0.12)', color: 'var(--accent)' }}>
+                    Guest {g + 1}
+                  </button>
+                ))}
+              </div>
+            ))}
+            {orderItems.length > 0 && [0, 1].map((g) => (
+              <div key={g} className="flex items-center gap-2">
+                <span className="text-sm font-semibold w-20" style={{ color: 'var(--text-secondary)' }}>
+                  Guest {g + 1}
+                </span>
+                <span className="text-lg font-black" style={{ color: 'var(--accent)' }}>
+                  {symbol}{fmt(itemPortions[g])}
+                </span>
+                <select
+                  className="text-sm rounded-lg px-2 py-2 outline-none"
+                  style={{ background: 'var(--bg-card)', color: 'var(--text-primary)', border: '1px solid var(--border)' }}
+                  value={itemMethods[g]}
+                  onChange={(e) => setItemMethods((prev) => prev.map((m, i) => (i === g ? e.target.value : m)))}>
+                  {methods.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+                </select>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Submit */}
         <div className="pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
           <button
             onClick={processSplitPayment}
-            disabled={isProcessing || (splitMode === 'custom' && !customValid)}
+            disabled={isProcessing || (splitMode === 'custom' && !customValid) || (splitMode === 'items' && !itemsValid)}
             className="w-full py-4 rounded-xl text-base font-bold flex items-center justify-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             style={{
               background: 'linear-gradient(135deg, #16a34a, #15803d)',
@@ -358,7 +491,7 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
               boxShadow: '0 6px 18px -6px rgba(22,163,74,0.5)',
             }}>
             <CreditCard className="w-5 h-5" />
-            {isProcessing ? 'Processing…' : `Process ${splitMode === 'equal' ? splitCount : customSplits.length} Bills`}
+            {isProcessing ? 'Processing…' : `Process ${splitMode === 'equal' ? splitCount : splitMode === 'items' ? 2 : customSplits.length} Bills`}
           </button>
         </div>
 

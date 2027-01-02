@@ -1,14 +1,21 @@
 /**
  * RefundModal — Process full or partial refunds on paid POS orders.
- * Supports: Full Refund · Partial Refund · Original Method · Cash Override · Loyalty Credit
+ * Supports: Full Refund · Partial Refund · Original Method · Cash Override
+ * · Refund to card via Tyro EFTPOS terminal (AU, when the original payment ran
+ *   through a paired Tyro terminal — detected via the order's approved
+ *   TerminalTransaction). The terminal refund runs FIRST (money moves at the
+ *   terminal), then the backend refund is recorded with the terminal txn linked.
  */
-import { useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useState, useRef } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useSelector } from 'react-redux';
 import api from '../../lib/api';
 import Modal from '../Modal';
 import toast from 'react-hot-toast';
 import { useCurrency } from '../../hooks/useCurrency';
-import { RotateCcw, CreditCard, Banknote, Star, AlertTriangle, Check } from 'lucide-react';
+import TyroIClient from './TyroIClient';
+import { isOfflineMode } from '../../lib/connectivity';
+import { RotateCcw, CreditCard, Banknote, AlertTriangle, Check } from 'lucide-react';
 
 const REFUND_REASONS = [
   { value: 'customer_request', label: 'Customer request' },
@@ -75,6 +82,9 @@ function StepConnector({ active }) {
 
 export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
   const { format } = useCurrency();
+  const outletId = useSelector((s) => s.auth?.user?.outlet_id);
+  // Same rule as the server: managers and owners refund on their own login.
+  const needsPin = !['super_admin', 'owner', 'manager'].includes(useSelector((s) => s.auth?.user?.role));
 
   /* wizard state */
   const [step, setStep] = useState(1);
@@ -84,34 +94,82 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
   const [customAmount, setCustomAmount] = useState('');
 
   /* step-2 */
-  const [refundMethod, setRefundMethod] = useState('original');  // 'original' | 'cash' | 'loyalty'
+  const [refundMethod, setRefundMethod] = useState('original');  // 'original' | 'tyro_terminal' | 'cash'
 
   /* step-3 */
   const [reason, setReason]   = useState('');
   const [notes,  setNotes]    = useState('');
+  const [managerPin, setManagerPin] = useState('');
+  // One idempotency key per modal session: a double-tap / retry replays the
+  // same refund server-side instead of refunding twice.
+  const idempotencyKey = useRef(
+    (typeof crypto !== 'undefined' && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : `refund-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
+
+  /* Tyro terminal refund overlay */
+  const [showTyroTerminal, setShowTyroTerminal] = useState(false);
+  const [pinChecking, setPinChecking] = useState(false);
 
   /* derived */
-  const maxAmount    = order?.grand_total ?? 0;
+  // Refundable = actually paid minus already refunded (not grand_total:
+  // a partially tendered or partially refunded bill refunds less).
+  const paidTotal = (order?.payments || [])
+    .filter((p) => p.status === 'success' && Number(p.amount) > 0)
+    .reduce((sum, p) => sum + Number(p.amount), 0);
+  const refundedTotal = Math.max(
+    Number(order?.refunded_amount) || 0,
+    (order?.payments || []).reduce((sum, p) => sum + (Number(p.amount) < 0 ? -Number(p.amount) : 0), 0),
+  );
+  const maxAmount = paidTotal > 0
+    ? Math.max(Math.round((paidTotal - refundedTotal) * 100) / 100, 0)
+    : (order?.grand_total ?? 0);
   const refundAmount = refundType === 'full'
     ? maxAmount
     : Math.min(parseFloat(customAmount || '0'), maxAmount);
 
   const primaryPayment = order?.payments?.[0];
+  // A bill split between guests has no single original method to return to.
+  const canRefundToOriginal = !!primaryPayment && primaryPayment.method !== 'split';
   const originalMethodLabel = primaryPayment
     ? methodLabel(primaryPayment.method)
     : 'Original Method';
 
+  /* Was this order paid through the Tyro terminal? An approved 'purchase'
+     TerminalTransaction on the order is the authoritative signal — it only
+     exists when the outlet was Tyro-paired and the card ran at the terminal.
+     Fails silently (no option shown) when Tyro isn't set up. */
+  const { data: tyroTxns } = useQuery({
+    queryKey: ['tyro-order-txns', order?.id],
+    queryFn: () => api.get('/integrations/tyro/transactions', {
+      params: { outlet_id: outletId, order_id: order.id },
+    }).then((r) => r.data?.data || r.data),
+    enabled: isOpen && !!order?.id && !!outletId,
+    retry: false,
+  });
+  const tyroPurchase = Array.isArray(tyroTxns)
+    ? tyroTxns.find((t) => t.type === 'purchase' && t.status === 'approved')
+    : null;
+
   /* ── mutation ─────────────────────────────────────────────────────────── */
 
   const { mutate: processRefund, isPending } = useMutation({
-    mutationFn: () => {
+    // `terminalTransactionId` is set only for the Tyro path — the approved
+    // 'refund' TerminalTransaction the terminal just completed, which the
+    // backend links to the refund Payment row it creates.
+    mutationFn: ({ terminalTransactionId } = {}) => {
+      if (isOfflineMode()) throw new Error('Refunds need internet (gateway/ledger). Reconnect to process this refund.');
       const combinedReason = notes.trim()
         ? `${reason} — ${notes.trim()}`
         : reason;
       return api.post(`/orders/${order.id}/refund`, {
-        amount:  refundAmount,
-        method:  refundMethod,
-        reason:  combinedReason,
+        refund_amount: refundAmount,
+        method: refundMethod === 'cash' ? 'cash' : 'original',
+        reason: combinedReason,
+        manager_pin: managerPin || undefined,
+        idempotency_key: idempotencyKey.current,
+        terminal_transaction_id: terminalTransactionId || undefined,
       });
     },
     onSuccess: () => {
@@ -122,7 +180,9 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
     onError: (err) => {
       const status = err?.response?.status;
       if (status === 400) {
-        toast.error('Refund amount exceeds original payment amount');
+        toast.error(err?.response?.data?.message ?? 'Refund amount exceeds original payment amount');
+      } else if (status === 403) {
+        toast.error('Invalid manager PIN');
       } else if (status === 409) {
         toast.error('This order has already been refunded');
       } else {
@@ -140,6 +200,8 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
     setRefundMethod('original');
     setReason('');
     setNotes('');
+    setManagerPin('');
+    setShowTyroTerminal(false);
     onClose();
   }
 
@@ -154,7 +216,23 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
   }
 
   function canSubmit() {
-    return !!reason && refundAmount > 0;
+    return !!reason && refundAmount > 0 && (!needsPin || /^\d{4,6}$/.test(managerPin));
+  }
+
+  /* Submit: Tyro path verifies the manager PIN FIRST (so the terminal never
+     refunds money the backend then refuses to record over a bad PIN), then
+     runs the terminal refund; the backend refund is recorded on approval. */
+  async function handleSubmit() {
+    if (refundMethod !== 'tyro_terminal') return processRefund({});
+    setPinChecking(true);
+    try {
+      if (needsPin) await api.post('/staff/verify-pin', { outlet_id: outletId, pin: managerPin });
+      setShowTyroTerminal(true);
+    } catch (err) {
+      toast.error(err?.response?.data?.message ?? 'Invalid manager PIN');
+    } finally {
+      setPinChecking(false);
+    }
   }
 
   /* ── render ───────────────────────────────────────────────────────────── */
@@ -340,7 +418,7 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
             )}
 
             <button
-              onClick={() => setStep(2)}
+              onClick={() => { if (!canRefundToOriginal) setRefundMethod('cash'); setStep(2); }}
               disabled={!canAdvanceStep1()}
               className="w-full py-3 rounded-xl text-sm font-bold transition-opacity"
               style={{
@@ -376,7 +454,7 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
             </div>
 
             {/* Option: original method */}
-            {primaryPayment && (
+            {canRefundToOriginal && (
               <MethodOption
                 id="original"
                 selected={refundMethod === 'original'}
@@ -386,6 +464,21 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
                 description={`Return funds to the original ${originalMethodLabel.toLowerCase()} payment`}
                 iconColor="var(--accent)"
                 iconBg="color-mix(in srgb, var(--accent) 15%, transparent)"
+              />
+            )}
+
+            {/* Option: Tyro EFTPOS terminal — only when the original payment ran
+                through the terminal (approved purchase TerminalTransaction). */}
+            {tyroPurchase && (
+              <MethodOption
+                id="tyro_terminal"
+                selected={refundMethod === 'tyro_terminal'}
+                onSelect={() => setRefundMethod('tyro_terminal')}
+                Icon={CreditCard}
+                label="Refund to card via terminal"
+                description="Push the refund back to the customer's card on the Tyro EFTPOS terminal"
+                iconColor="#7c3aed"
+                iconBg="color-mix(in srgb, #7c3aed 15%, transparent)"
               />
             )}
 
@@ -399,18 +492,6 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
               description="Issue cash from the register"
               iconColor="var(--success)"
               iconBg="color-mix(in srgb, var(--success) 15%, transparent)"
-            />
-
-            {/* Option: loyalty */}
-            <MethodOption
-              id="loyalty"
-              selected={refundMethod === 'loyalty'}
-              onSelect={() => setRefundMethod('loyalty')}
-              Icon={Star}
-              label="Credit to Loyalty"
-              description="Add credit to customer's loyalty account"
-              iconColor="var(--warning)"
-              iconBg="color-mix(in srgb, var(--warning) 15%, transparent)"
             />
 
             <div className="flex gap-3 mt-1">
@@ -461,9 +542,9 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
                 <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   {refundMethod === 'original'
                     ? `${originalMethodLabel} (original)`
-                    : refundMethod === 'cash'
-                    ? 'Cash'
-                    : 'Loyalty Credit'}
+                    : refundMethod === 'tyro_terminal'
+                    ? 'Card via Tyro terminal'
+                    : 'Cash'}
                 </span>
               </div>
             </div>
@@ -509,6 +590,24 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
               />
             </div>
 
+            {/* Manager PIN — only a cashier's login needs one */}
+            {needsPin && <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                Manager PIN <span style={{ color: 'var(--danger)' }}>*</span>
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                autoComplete="off"
+                value={managerPin}
+                onChange={(e) => setManagerPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="••••"
+                className="rounded-xl px-4 py-3 text-sm outline-none"
+                style={{ background: 'var(--bg-hover)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+              />
+            </div>}
+
             {/* Warning if partial */}
             {refundType === 'partial' && (
               <div
@@ -532,23 +631,47 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
                 ← Back
               </button>
               <button
-                onClick={() => processRefund()}
-                disabled={!canSubmit() || isPending}
+                onClick={handleSubmit}
+                disabled={!canSubmit() || isPending || pinChecking}
                 className="flex-[2] py-3 rounded-xl text-sm font-bold flex items-center justify-center gap-2 transition-opacity"
                 style={{
                   background: 'var(--danger)',
                   color:      '#fff',
-                  opacity:    canSubmit() && !isPending ? 1 : 0.5,
-                  cursor:     canSubmit() && !isPending ? 'pointer' : 'not-allowed',
+                  opacity:    canSubmit() && !isPending && !pinChecking ? 1 : 0.5,
+                  cursor:     canSubmit() && !isPending && !pinChecking ? 'pointer' : 'not-allowed',
                 }}
               >
-                <RotateCcw size={15} className={isPending ? 'animate-spin' : ''} />
-                {isPending ? 'Processing…' : `Refund ${format(refundAmount)}`}
+                <RotateCcw size={15} className={isPending || pinChecking ? 'animate-spin' : ''} />
+                {isPending || pinChecking
+                  ? 'Processing…'
+                  : refundMethod === 'tyro_terminal'
+                  ? `Refund ${format(refundAmount)} to card`
+                  : `Refund ${format(refundAmount)}`}
               </button>
             </div>
           </div>
         )}
       </div>
+
+      {/* Tyro EFTPOS refund overlay — money moves at the terminal FIRST; only an
+          approved terminal refund reaches the backend refund endpoint (with the
+          TerminalTransaction linked). Mock mode simulates the approval. */}
+      {showTyroTerminal && (
+        <div className="fixed inset-0 z-[70] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <TyroIClient
+            outletId={outletId}
+            orderId={order.id}
+            amountCents={Math.round(refundAmount * 100)}
+            mode="refund"
+            onSuccess={({ transaction_id }) => {
+              setShowTyroTerminal(false);
+              processRefund({ terminalTransactionId: transaction_id });
+            }}
+            onCancel={() => setShowTyroTerminal(false)}
+            onError={() => { /* TyroIClient shows its own error UI; operator closes it, wizard stays put */ }}
+          />
+        </div>
+      )}
     </Modal>
   );
 }

@@ -1,5 +1,5 @@
 /**
- * Currency / locale utilities for PetPooja mobile.
+ * Currency / locale utilities for MSRM mobile.
  *
  * The user's region is resolved from the API login response:
  *   user.head_office.region  →  'AU' | 'IN'

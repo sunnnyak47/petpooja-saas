@@ -39,13 +39,10 @@ async function _loadOrder(prisma, orderId, outletId) {
   return order;
 }
 
-/** Sum of successful, non-deleted tenders for an order. */
+/** Net tendered for an order (successful tenders minus refunds). */
 async function _sumPaid(prisma, orderId) {
-  const agg = await prisma.payment.aggregate({
-    where: { order_id: orderId, status: 'success', is_deleted: false },
-    _sum: { amount: true },
-  });
-  return round2(Number(agg._sum.amount) || 0);
+  const { getPaymentTotals } = require('./payment-totals');
+  return (await getPaymentTotals(prisma, orderId)).net;
 }
 
 /**
@@ -61,7 +58,9 @@ async function getBillSummary(orderId, outletId = null) {
   const order = await _loadOrder(prisma, orderId, outletId);
 
   const grandTotal = round2(Number(order.grand_total));
-  const amountPaid = await _sumPaid(prisma, orderId);
+  const { getPaymentTotals } = require('./payment-totals');
+  const totals = await getPaymentTotals(prisma, orderId);
+  const amountPaid = totals.net;
   const balanceDue = round2(Math.max(grandTotal - amountPaid, 0));
 
   const payments = await prisma.payment.findMany({
@@ -74,6 +73,8 @@ async function getBillSummary(orderId, outletId = null) {
     order_id: orderId,
     grand_total: grandTotal,
     amount_paid: amountPaid,
+    amount_refunded: totals.refunded,
+    refundable_remaining: round2(Math.max(totals.paid - totals.refunded, 0)),
     balance_due: balanceDue,
     is_paid: order.is_paid || balanceDue <= TOLERANCE,
     is_partially_paid: amountPaid > TOLERANCE && balanceDue > TOLERANCE,
@@ -102,12 +103,15 @@ function computeSplit(grandTotal, opts = {}) {
     if (!Number.isInteger(count) || count < 2 || count > 50) {
       throw new BadRequestError('Equal split requires a count between 2 and 50');
     }
-    // Floor each portion to 2dp; the last portion absorbs the rounding remainder
-    // so the portions always sum exactly to the total.
-    const base = Math.floor((total / count) * 100) / 100;
+    // Paise-exact equal split: distribute the remainder 1 paisa at a time to
+    // the first guests (₹839/3 = 279.67/279.67/279.66), never dump it all on
+    // the last guest (279.66/279.66/279.68). Portions sum exactly to total.
+    const totalPaise = Math.round(total * 100);
+    const basePaise = Math.floor(totalPaise / count);
+    const remainder = totalPaise - basePaise * count;
     const portions = Array.from({ length: count }, (_, i) => ({
       label: `Guest ${i + 1}`,
-      amount: i === count - 1 ? round2(total - base * (count - 1)) : base,
+      amount: (basePaise + (i < remainder ? 1 : 0)) / 100,
     }));
     return { mode, total, portions };
   }
@@ -124,6 +128,85 @@ function computeSplit(grandTotal, opts = {}) {
   }
 
   throw new BadRequestError(`Unknown split mode: ${mode}`);
+}
+
+
+/**
+ * Split-by-item portions. Each guest group claims quantities of order
+ * items; every item quantity must be claimed exactly once. A portion's
+ * amount is its share of the item subtotal applied to the amount being
+ * split (balance due), so discount/tax/round-off spread proportionally
+ * and portions sum exactly (last portion absorbs rounding).
+ *
+ * @param {Array} orderItems - DB rows { id, quantity, item_total }
+ * @param {number} amountToSplit - balance due being divided
+ * @param {Array} groups - [{ label?, items: [{ order_item_id, quantity }] }]
+ * @returns {{mode:string, total:number, portions:Array}}
+ */
+function computeItemSplit(orderItems, amountToSplit, groups) {
+  const total = round2(Number(amountToSplit) || 0);
+  if (total <= 0) throw new BadRequestError('Nothing due to split');
+  if (!Array.isArray(groups) || groups.length < 2) {
+    throw new BadRequestError('Item split requires at least 2 guest groups');
+  }
+  const byId = new Map(orderItems.map((i) => [i.id, i]));
+  const claimed = new Map();
+  const groupSubtotals = groups.map((group, gi) => {
+    if (!Array.isArray(group.items) || group.items.length === 0) {
+      throw new BadRequestError(`Guest group ${gi + 1} has no items`);
+    }
+    let subtotal = 0;
+    for (const claim of group.items) {
+      const item = byId.get(claim.order_item_id);
+      if (!item) throw new BadRequestError(`Order item not found: ${claim.order_item_id}`);
+      const qty = Number(claim.quantity);
+      if (!Number.isInteger(qty) || qty < 1) {
+        throw new BadRequestError('Split item quantity must be a positive integer');
+      }
+      claimed.set(item.id, (claimed.get(item.id) || 0) + qty);
+      if (claimed.get(item.id) > Number(item.quantity)) {
+        throw new BadRequestError(`Split claims more than the ordered quantity of '${item.name || item.id}'`);
+      }
+      subtotal += (Number(item.item_total) / Number(item.quantity)) * qty;
+    }
+    return round2(subtotal);
+  });
+  for (const item of orderItems) {
+    if ((claimed.get(item.id) || 0) !== Number(item.quantity)) {
+      throw new BadRequestError('Every item quantity must be assigned to exactly one guest');
+    }
+  }
+  const itemsSubtotal = round2(groupSubtotals.reduce((sum, v) => sum + v, 0));
+  if (!(itemsSubtotal > 0)) throw new BadRequestError('Order items total must be positive to split');
+
+  let allocated = 0;
+  const portions = groups.map((group, i) => {
+    const amount = i === groups.length - 1
+      ? round2(total - allocated)
+      : round2((total * groupSubtotals[i]) / itemsSubtotal);
+    allocated = round2(allocated + amount);
+    return {
+      label: group.label || `Guest ${i + 1}`,
+      amount,
+      items_subtotal: groupSubtotals[i],
+      items: group.items,
+    };
+  });
+  return { mode: 'items', total, portions };
+}
+
+/** Loads items + balance and computes portions for any split mode. */
+async function computeSplitForOrder(orderId, opts, outletId = null) {
+  const prisma = getDbClient();
+  const summary = await getBillSummary(orderId, outletId);
+  const amountToSplit = summary.balance_due > 0 ? summary.balance_due : summary.grand_total;
+  if ((opts.mode || 'equal') === 'items') {
+    const items = await prisma.orderItem.findMany({
+      where: { order_id: orderId, is_deleted: false },
+    });
+    return { ...computeItemSplit(items, amountToSplit, opts.groups), summary };
+  }
+  return { ...computeSplit(amountToSplit, opts), summary };
 }
 
 /**
@@ -146,13 +229,66 @@ async function recordTender(orderId, paymentData, staffId, outletId = null) {
   const prisma = getDbClient();
   const order = await _loadOrder(prisma, orderId, outletId);
 
+  const idempotencyKey = paymentData.idempotency_key
+    ? String(paymentData.idempotency_key).slice(0, 100) : null;
+  if (idempotencyKey && prisma.payment.findFirst) {
+    const existing = await prisma.payment.findFirst({
+      where: { outlet_id: order.outlet_id, idempotency_key: idempotencyKey, is_deleted: false },
+    });
+    if (existing) {
+      if (existing.order_id !== orderId
+        || round2(Number(existing.amount)) !== round2(Number(paymentData.amount))) {
+        throw new BadRequestError('Idempotency key already used for a different tender');
+      }
+      const summary = await getBillSummary(orderId, outletId);
+      return {
+        closed: summary.balance_due <= TOLERANCE,
+        idempotent_replay: true,
+        change_due: 0,
+        grand_total: summary.grand_total,
+        amount_paid: summary.amount_paid,
+        balance_due: summary.balance_due,
+        payment: existing,
+      };
+    }
+  }
+
   if (order.is_paid) throw new BadRequestError('Order is already paid');
   if (['cancelled', 'voided'].includes(order.status)) {
     throw new BadRequestError(`Cannot tender against a ${order.status} order`);
   }
+  await require('../reports/eod.service').assertBusinessDayOpen(prisma, order.outlet_id);
 
-  const method = paymentData.method;
+  // Same manual-tender guard as processPayment (M-P0-3): gateway-labelled
+  // methods need a verified gateway payment; online_prepaid/wallet/due and
+  // bare loyalty_points tenders are rejected; manual upi_razorpay (the POS
+  // UPI-QR button) normalises to 'upi'.
+  const paymentService = require('../integrations/payment.service');
+  const razorpayPaymentId = paymentData.razorpay_payment_id || null;
+  const classified = paymentService.classifyManualPayment({
+    method: paymentData.method,
+    razorpayPaymentId,
+    loyaltyPointsRedeem: paymentData.loyalty_points_redeem,
+  });
+  if (classified.due) {
+    throw new BadRequestError("Method 'due' cannot be recorded as a tender — use the full payment endpoint for a credit sale");
+  }
+  const method = classified.method;
   const amount = round2(Number(paymentData.amount));
+  let gatewayPayment = null;
+  if (classified.gateway) {
+    gatewayPayment = await paymentService.verifyGatewayPaymentForOrder({
+      razorpayPaymentId,
+      razorpayOrderId: paymentData.razorpay_order_id || null,
+      orderId,
+      expectedAmount: amount,
+    });
+    const reused = await prisma.payment.findFirst({
+      where: { transaction_id: razorpayPaymentId, status: 'success', is_deleted: false },
+      select: { id: true },
+    });
+    if (reused) throw new BadRequestError('This Razorpay payment has already been recorded');
+  }
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new BadRequestError('Tender amount must be greater than zero');
   }
@@ -179,13 +315,28 @@ async function recordTender(orderId, paymentData, staffId, outletId = null) {
     }
   }
 
+  if (Array.isArray(paymentData.splits) && paymentData.splits.length) {
+    let legSum = 0;
+    for (const leg of paymentData.splits) {
+      const c = paymentService.classifyManualPayment({
+        method: leg.method, razorpayPaymentId: null, loyaltyPointsRedeem: 0,
+      });
+      if (c.due) throw new BadRequestError("A split leg cannot use method 'due'");
+      leg.method = c.method;
+      legSum = round2(legSum + (Number(leg.amount) || 0));
+    }
+    if (Math.abs(legSum - amount) > TOLERANCE) {
+      throw new BadRequestError(`Split legs (${legSum}) must sum to the tender amount (${amount})`);
+    }
+  }
+
   const isClosing = redeemingPoints || amount >= balanceDue - TOLERANCE;
 
   if (isClosing) {
     // Delegate to the single finalisation path. For a capped cash overpayment we
     // pass the balance as the amount so processPayment's reconciliation matches.
     const orderService = require('./order.service');
-    const finalizeData = { ...paymentData, amount: redeemingPoints ? amount : closingAmount };
+    const finalizeData = { ...paymentData, method, amount: redeemingPoints ? amount : closingAmount };
     const result = await orderService.processPayment(orderId, finalizeData, staffId, outletId);
     return {
       closed: true,
@@ -198,13 +349,46 @@ async function recordTender(orderId, paymentData, staffId, outletId = null) {
   }
 
   // ── Partial tender — record and keep the order open ──
+  // Lock the order row and re-check the balance inside the transaction:
+  // two concurrent tenders serialise, so together they can never
+  // over-collect (the loser sees the winner's tender and is rejected /
+  // must retry against the new balance).
   const payment = await prisma.$transaction(async (tx) => {
+    if (typeof tx.$queryRawUnsafe === 'function') {
+      await tx.$queryRawUnsafe('SELECT id FROM orders WHERE id = $1::uuid FOR UPDATE', orderId);
+    }
+    const fresh = await tx.order.findFirst({ where: { id: orderId, is_deleted: false } });
+    if (!fresh || fresh.is_paid || ['cancelled', 'voided'].includes(fresh.status)) {
+      throw new BadRequestError('Order is no longer open for tenders');
+    }
+    const netNow = await _sumPaid(tx, orderId);
+    const balanceNow = round2(round2(Number(fresh.grand_total)) - netNow);
+    if (amount > balanceNow + TOLERANCE) {
+      throw new BadRequestError(
+        `Tender ${amount} exceeds the balance due ${balanceNow}. Refresh the bill and retry.`,
+      );
+    }
+    if (amount >= balanceNow - TOLERANCE) {
+      throw new BadRequestError('Tender now covers the full balance — retry to close the bill');
+    }
     const p = await tx.payment.create({
       data: {
         outlet_id: order.outlet_id, order_id: orderId,
         method, amount: closingAmount,
-        transaction_id: paymentData.transaction_id || null,
+        transaction_id: razorpayPaymentId || paymentData.transaction_id || null,
+        ...(gatewayPayment ? {
+          gateway_response: {
+            gateway: 'razorpay',
+            razorpay_payment_id: gatewayPayment.id,
+            razorpay_order_id: gatewayPayment.order_id,
+            status: gatewayPayment.status,
+            amount: Number(gatewayPayment.amount) / 100,
+            currency: gatewayPayment.currency,
+            method: gatewayPayment.method,
+          },
+        } : {}),
         status: 'success', processed_by: staffId, processed_at: new Date(),
+        idempotency_key: idempotencyKey,
       },
     });
     if (Array.isArray(paymentData.splits) && paymentData.splits.length) {
@@ -239,8 +423,69 @@ async function recordTender(orderId, paymentData, staffId, outletId = null) {
   };
 }
 
+
+/**
+ * Executes a split bill: computes portions (equal / amount / items) from
+ * the live balance, then records one tender per portion. Each tender
+ * carries a derived idempotency key (`<split_key>:<index>`) so retrying a
+ * half-completed split resumes instead of double-collecting. If a tender
+ * fails mid-split, earlier portions stay recorded (real money) and the
+ * error reports how many completed.
+ *
+ * @param {string} orderId
+ * @param {object} data - { mode, count?, amounts?, groups?, tenders:
+ *   [{ method, transaction_id?, razorpay_payment_id?, razorpay_order_id? }],
+ *   idempotency_key? }
+ * @param {string} staffId
+ * @param {string} [outletId]
+ */
+async function executeSplit(orderId, data, staffId, outletId = null) {
+  const { portions, summary } = await computeSplitForOrder(orderId, data, outletId);
+  if (summary.is_paid || summary.balance_due <= TOLERANCE) {
+    throw new BadRequestError('Order is already paid');
+  }
+  const tenders = Array.isArray(data.tenders) ? data.tenders : [];
+  if (tenders.length !== portions.length) {
+    throw new BadRequestError(
+      `Split has ${portions.length} portions but ${tenders.length} tenders were supplied`,
+    );
+  }
+  const splitKey = data.idempotency_key
+    ? String(data.idempotency_key).slice(0, 80)
+    : `split-${orderId}-${Date.now()}`;
+
+  const results = [];
+  for (let i = 0; i < portions.length; i += 1) {
+    try {
+      const result = await recordTender(orderId, {
+        ...tenders[i],
+        amount: portions[i].amount,
+        idempotency_key: `${splitKey}:${i}`,
+      }, staffId, outletId);
+      results.push({ label: portions[i].label, amount: portions[i].amount, ...result });
+    } catch (err) {
+      err.completedPortions = results.length;
+      err.message = `Split stopped at portion ${i + 1} of ${portions.length} `
+        + `(${results.length} recorded): ${err.message}`;
+      throw err;
+    }
+  }
+  const finalSummary = await getBillSummary(orderId, outletId);
+  return {
+    mode: data.mode || 'equal',
+    portions: results,
+    grand_total: finalSummary.grand_total,
+    amount_paid: finalSummary.amount_paid,
+    balance_due: finalSummary.balance_due,
+    closed: finalSummary.balance_due <= TOLERANCE,
+  };
+}
+
 module.exports = {
   getBillSummary,
   computeSplit,
+  computeItemSplit,
+  computeSplitForOrder,
   recordTender,
+  executeSplit,
 };

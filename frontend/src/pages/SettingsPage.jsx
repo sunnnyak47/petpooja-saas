@@ -1,3 +1,4 @@
+import { saveOutletPrefs } from '../lib/outletPrefs';
 import { useState, useEffect } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -89,6 +90,7 @@ export default function SettingsPage() {
   const [settings, setSettings] = useState({
     // General — region-aware defaults
     outlet_name: '',
+    address_line1: '', address_line2: '', city: '', state: '', pincode: '', phone: '',
     currency: isAU ? 'AUD' : 'INR',
     timezone: isAU ? 'Australia/Sydney' : 'Asia/Kolkata',
     language: 'en',
@@ -156,7 +158,7 @@ export default function SettingsPage() {
   };
 
   // Load saved settings from backend on mount
-  const { data: savedSettings } = useQuery({
+  const { data: savedSettings, isLoading: settingsLoading, isError: settingsLoadError, refetch: refetchSettings } = useQuery({
     queryKey: ['outlet-settings', outletId],
     queryFn: async () => {
       if (!outletId) return null;
@@ -223,18 +225,10 @@ export default function SettingsPage() {
       return api.put(`/ho/settings`, { outlet_id: outletId, settings: apiSettings });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries(['outlet-settings', outletId]);
-      // Persist payment settings locally for PaymentModal
-      try {
-        const saved = JSON.parse(localStorage.getItem('msrm_settings') || '{}');
-        localStorage.setItem('msrm_settings', JSON.stringify({
-          ...saved,
-          upi_vpa: settings.upi_vpa,
-          merchant_name: settings.merchant_name,
-          razorpay_key: settings.razorpay_key,
-          razorpay_enabled: settings.razorpay_enabled,
-        }));
-      } catch {}
+      queryClient.invalidateQueries({ queryKey: ['outlet-settings', outletId] });
+      // The till, printer and kitchen screens on this device use them at once.
+      const { primary_color, dark_mode, ...prefs } = settings;
+      saveOutletPrefs(outletId, prefs);
       toast.success('Settings saved successfully');
     },
     onError: (e) => toast.error(e.message || 'Failed to save settings'),
@@ -279,6 +273,23 @@ export default function SettingsPage() {
             <Field label="Restaurant Name">
               <input value={settings.outlet_name} onChange={(e) => updateSetting('outlet_name', e.target.value)} className="input" placeholder="e.g. Madsun Kitchen" />
             </Field>
+            <Field label="Address Line 1">
+              <input value={settings.address_line1 || ''} onChange={(e) => updateSetting('address_line1', e.target.value)} className="input" placeholder="e.g. Shop 12, Gill Road" />
+            </Field>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Field label="City">
+                <input value={settings.city || ''} onChange={(e) => updateSetting('city', e.target.value)} className="input" placeholder="e.g. Ludhiana" />
+              </Field>
+              <Field label="State">
+                <input value={settings.state || ''} onChange={(e) => updateSetting('state', e.target.value)} className="input" placeholder="e.g. Punjab" />
+              </Field>
+              <Field label="PIN Code">
+                <input value={settings.pincode || ''} onChange={(e) => updateSetting('pincode', e.target.value)} className="input" placeholder="e.g. 141003" maxLength={10} />
+              </Field>
+              <Field label="Outlet Phone">
+                <input value={settings.phone || ''} onChange={(e) => updateSetting('phone', e.target.value)} className="input" placeholder="e.g. 98XXXXXXXX" maxLength={15} />
+              </Field>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Field label="Currency">
                 <select value={settings.currency} onChange={(e) => updateSetting('currency', e.target.value)} className="input">
@@ -307,6 +318,7 @@ export default function SettingsPage() {
                 <option value="Australia/Perth">AWST — Perth (UTC+8)</option>
                 <option value="Australia/Adelaide">ACST — Adelaide (UTC+9:30)</option>
                 <option value="Australia/Darwin">ACST — Darwin</option>
+                <option value="Australia/Hobart">AEST — Hobart</option>
               </select>
             </Field>
 
@@ -499,6 +511,7 @@ export default function SettingsPage() {
         return (
           <div className="space-y-5">
             <SectionTitle title="Notifications" subtitle="Choose how staff and customers receive alerts" />
+            <p className="text-xs rounded-lg border p-3" style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>These preferences are saved per outlet. SMS/WhatsApp/email sending also needs the matching provider configured under Integrations — a toggle alone does not start sending.</p>
             <div className="space-y-1">
               <ToggleSwitch label="SMS" description="Send order confirmations via SMS" checked={settings.sms_enabled} onChange={(v) => updateSetting('sms_enabled', v)} />
               <ToggleSwitch label="Email" description="Send receipts and updates by email" checked={settings.email_enabled} onChange={(v) => updateSetting('email_enabled', v)} />
@@ -564,6 +577,7 @@ export default function SettingsPage() {
         return (
           <div className="space-y-5">
             <SectionTitle title="Hardware" subtitle="Connect peripherals and point-of-sale hardware" />
+            <p className="text-xs rounded-lg border p-3" style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>Hardware toggles are saved per outlet and take effect in the desktop POS app where the device is attached; the web app cannot drive serial/USB peripherals directly.</p>
             <div className="space-y-1">
               <ToggleSwitch label="Cash Drawer" description="Automatically open drawer on payment" checked={settings.cash_drawer_enabled} onChange={(v) => updateSetting('cash_drawer_enabled', v)} />
             </div>
@@ -647,12 +661,30 @@ export default function SettingsPage() {
                 </button>
               );
             })}
+            {['owner', 'manager'].includes(user?.role) && (
+              <a href="#/settings/billing" aria-label="Open subscription and billing settings"
+                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium text-left"
+                style={{ color: 'var(--text-secondary)' }}>
+                <span className="opacity-70"><CreditCard className="w-5 h-5" /></span>
+                Subscription &amp; Billing
+              </a>
+            )}
           </nav>
         </div>
 
         {/* Content panel */}
         <div className="flex-1 min-w-0">
           <div className="card p-6">
+            {settingsLoadError && (
+              <div className="mb-5 rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-sm" role="alert">
+                <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>Could not load your saved settings.</p>
+                <p className="mt-1" style={{ color: 'var(--text-secondary)' }}>The values below are defaults, not your saved settings. Saving is disabled so defaults cannot overwrite them.</p>
+                <button onClick={() => refetchSettings()} className="btn-secondary btn-sm mt-3">Retry loading</button>
+              </div>
+            )}
+            {settingsLoading && !settingsLoadError && (
+              <p className="mb-5 text-sm" style={{ color: 'var(--text-secondary)' }}>Loading saved settings…</p>
+            )}
             {renderSection()}
             <div className="flex justify-end gap-3 mt-8 pt-5 border-t" style={{ borderColor: 'var(--border)' }}>
               <button
@@ -663,8 +695,8 @@ export default function SettingsPage() {
               </button>
               <button
                 onClick={() => saveMutation.mutate()}
-                disabled={saveMutation.isPending}
-                className="btn-primary flex items-center gap-2"
+                disabled={saveMutation.isPending || settingsLoadError || settingsLoading}
+                className="btn-primary flex items-center gap-2 disabled:opacity-50"
               >
                 <Save className="w-4 h-4" />
                 {saveMutation.isPending ? 'Saving…' : 'Save Settings'}

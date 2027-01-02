@@ -74,6 +74,14 @@ export function useFraud(filter = 'all') {
     mutationFn: (id) => api.patch(`/fraud/alerts/${id}/dismiss`, { outlet_id: outletId }),
     onSuccess: invalidate,
   });
+  const detectM = useMutation({
+    mutationFn: () => api.post('/fraud/detect', { outlet_id: outletId }),
+    onSuccess: invalidate,
+  });
+  const readAllM = useMutation({
+    mutationFn: () => api.post('/fraud/alerts/read-all', { outlet_id: outletId }),
+    onSuccess: invalidate,
+  });
   const resolveM = useMutation({
     mutationFn: ({ id, note }) => api.patch(`/fraud/alerts/${id}/resolve`, { outlet_id: outletId, note: note || undefined }),
     onSuccess: invalidate,
@@ -99,5 +107,9 @@ export function useFraud(filter = 'all') {
     isDismissing: dismissM.isPending,
     resolveAlert: (id, note) => resolveM.mutateAsync({ id, note }),
     isResolving: resolveM.isPending,
+    runDetection: () => detectM.mutateAsync(),
+    isDetecting: detectM.isPending,
+    markAllRead: () => readAllM.mutateAsync(),
+    isMarkingAllRead: readAllM.isPending,
   };
 }

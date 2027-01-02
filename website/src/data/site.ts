@@ -3,7 +3,9 @@
 export const SITE = {
   name: 'MSRM',
   tagline: 'Run your whole restaurant on one platform',
-  appUrl: 'https://petpooja-admin.vercel.app', // → app login / signup
+  // Restaurant POS app login (hash-routed frontend). NOT the superadmin
+  // deployment (petpooja-admin.vercel.app) — that is platform-owner only.
+  appUrl: 'https://petpooja-saas.vercel.app/#/login',
   email: 'hello@getmsrm.com.au',
   // Where the demo form POSTs leads. Override per-env with PUBLIC_LEADS_ENDPOINT
   // (e.g. http://localhost:5001/api/leads for local dev).

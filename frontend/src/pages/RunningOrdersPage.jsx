@@ -7,16 +7,18 @@
  * All 36 operational features implemented with real backend integration.
  */
 
+import { dateKey } from '../lib/outletDate';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
-import { io } from 'socket.io-client';
-import api, { SOCKET_URL } from '../lib/api';
+import { connectOutletSocket } from '../lib/socket';
+import { orderBalance } from '../lib/orderBalance';
+import api from '../lib/api';
 import hybridAPI, { isNetworkError } from '../api/offlineAPI';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import toast from 'react-hot-toast';
-import { useCurrency } from '../hooks/useCurrency';
+import { useCurrency, trimAmount } from '../hooks/useCurrency';
 import { useMenuItems } from '../hooks/queries/useMenuItems';
 import { qk } from '../lib/queryKeys';
 
@@ -29,7 +31,8 @@ import PaymentModal from '../components/POS/PaymentModal';
 // ── New component modules ─────────────────────────────────────────────────────
 import { StatsStrip, FilterBar } from '../components/RunningOrders/StatsFilterBar';
 import EnhancedOrderCard from '../components/RunningOrders/EnhancedOrderCard';
-import { DiscountModal, TipModal, NotesModal, ReprintKOTModal, AuditLogModal } from '../components/RunningOrders/OrderFinancialModals';
+import DiscountModal from '../components/POS/DiscountModal';
+import { TipModal, NotesModal, ReprintKOTModal, AuditLogModal } from '../components/RunningOrders/OrderFinancialModals';
 import { TransferTableModal, MergeOrdersModal, EBillModal, CustomerAssignModal, WaiterAssignModal } from '../components/RunningOrders/OrderOperationsModals';
 
 import {
@@ -167,7 +170,7 @@ function AddKOTModal({ isOpen, onClose, order, outletId, onSuccess }) {
                   className="text-left p-3 border rounded-xl transition-all group" style={{ background: "var(--bg-hover)", borderColor: "var(--border)" }}
                 >
                   <p className="text-xs font-semibold text-white group-hover:text-brand-400 truncate">{item.name}</p>
-                  <p className="text-brand-400 font-bold text-sm mt-1">{symbol}{Number(item.base_price).toFixed(0)}</p>
+                  <p className="text-brand-400 font-bold text-sm mt-1">{symbol}{trimAmount(item.base_price)}</p>
                 </button>
               ))}
             </div>
@@ -184,7 +187,7 @@ function AddKOTModal({ isOpen, onClose, order, outletId, onSuccess }) {
               <div key={p.menu_item_id} className="flex items-center justify-between rounded-lg px-2 py-1.5" style={{ background: "var(--bg-hover)" }}>
                 <div className="min-w-0 flex-1">
                   <p className="text-xs text-white truncate font-medium">{p.name}</p>
-                  <p className="text-[10px] text-brand-400">x{p.quantity} · {symbol}{(p.price * p.quantity).toFixed(0)}</p>
+                  <p className="text-[10px] text-brand-400">x{p.quantity} · {symbol}{trimAmount((p.price * p.quantity))}</p>
                 </div>
                 <button onClick={() => removeItem(p.menu_item_id)} className="ml-2 text-surface-500 hover:text-red-400 transition-colors">
                   <X className="w-3.5 h-3.5" />
@@ -195,7 +198,7 @@ function AddKOTModal({ isOpen, onClose, order, outletId, onSuccess }) {
 
           {pendingItems.length > 0 && (
             <div className="py-2 border-t mt-2" style={{ borderColor: "var(--border)" }}>
-              <p className="text-xs text-surface-400 text-center">{symbol}{subtotal.toFixed(0)} subtotal</p>
+              <p className="text-xs text-surface-400 text-center">{symbol}{trimAmount(subtotal)} subtotal</p>
             </div>
           )}
 
@@ -236,7 +239,7 @@ function isInShift(order, shiftFilter) {
 function exportShiftReport(orders, format) {
   const now = new Date();
   const lines = [
-    `MS-RM — Shift Report`,
+    `MSRM — Shift Report`,
     `Generated: ${now.toLocaleString()}`,
     `Total Orders: ${orders.length}`,
     `Total Revenue: ${orders.reduce((s, o) => s + Number(o.grand_total || 0), 0).toFixed(2)}`,
@@ -250,7 +253,7 @@ function exportShiftReport(orders, format) {
   const blob = new Blob([lines.join('\n')], { type: 'text/plain' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `shift-report-${now.toISOString().slice(0, 10)}.txt`;
+  a.download = `shift-report-${dateKey(now)}.txt`;
   a.click();
   URL.revokeObjectURL(a.href);
 }
@@ -332,12 +335,17 @@ export default function RunningOrdersPage() {
   const { data: ordersRaw, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['running-orders', outletId, isOnline],
     queryFn: async () => {
-      if (IS_ELECTRON && !isOnline) {
+      if (!isOnline) {
         return hybridAPI.getOrders(outletId, { status: 'created,confirmed,held,billed,ready' });
       }
       // running=true → every active order (dine-in/takeaway/delivery, paid or not) that
       // isn't fully done yet, so prepaid takeaway/delivery show here until kitchen-served.
-      return api.get(`/orders?outlet_id=${outletId}&running=true&limit=200`).then(r => r.data);
+      try {
+        return await api.get(`/orders?outlet_id=${outletId}&running=true&limit=200`).then(r => r.data);
+      } catch (e) {
+        if (isNetworkError(e)) return hybridAPI.getOrders(outletId, { status: 'created,confirmed,held,billed,ready' });
+        throw e;
+      }
     },
     enabled: !!outletId,
     // Poll offline too (faster) so the list reflects KOT/table/order changes another
@@ -357,9 +365,8 @@ export default function RunningOrdersPage() {
 
   useEffect(() => {
     if (!outletId || !isOnline) return;
-    const socket = io(`${SOCKET_URL}/orders`, { auth: { token: localStorage.getItem('accessToken') }, transports: ['websocket'], withCredentials: true });
+    const socket = connectOutletSocket('/orders', outletId);
 
-    socket.on('connect', () => socket.emit('join_outlet', outletId));
 
     const refresh = () => queryClient.invalidateQueries({ queryKey: ['running-orders'] });
 
@@ -467,7 +474,7 @@ export default function RunningOrdersPage() {
 
   const billMutation = useMutation({
     mutationFn: async (id) => {
-      if (IS_ELECTRON && !isOnline) return hybridAPI.generateBill(id);
+      if (!isOnline) return hybridAPI.generateBill(id);
       try {
         const res = await api.post(`/orders/${id}/bill`, { outlet_id: outletId });
         return res.data?.data || res.data;
@@ -475,7 +482,7 @@ export default function RunningOrdersPage() {
         // Connectivity can drop between the ~10s probe cycles, leaving isOnline
         // stale-true. A network failure on desktop → fall back to the offline path
         // instead of hard-failing the sale.
-        if (IS_ELECTRON && isNetworkError(e)) return hybridAPI.generateBill(id);
+        if (isNetworkError(e)) return hybridAPI.generateBill(id);
         throw e;
       }
     },
@@ -489,8 +496,8 @@ export default function RunningOrdersPage() {
 
   const cancelMutation = useMutation({
     mutationFn: async ({ id, reason }) => {
-      const offlineCancel = () => window.electron.invoke('db-update-order-status', id, 'cancelled', { cancel_reason: reason });
-      if (IS_ELECTRON && !isOnline) return offlineCancel();
+      const offlineCancel = () => hybridAPI.voidOrder(id, reason);
+      if (!isOnline) return offlineCancel();
       try {
         return await api.post(`/orders/${id}/cancel`, { reason });
       } catch (e) {
@@ -498,7 +505,7 @@ export default function RunningOrdersPage() {
         // network failure on desktop falls back to the local cancel (which frees
         // the table). The backend has no "must bill before cancel" rule, so this
         // is safe. Root cause of "unable to cancel offline order in cooking state".
-        if (IS_ELECTRON && isNetworkError(e)) return offlineCancel();
+        if (isNetworkError(e)) return offlineCancel();
         throw e;
       }
     },
@@ -513,11 +520,12 @@ export default function RunningOrdersPage() {
   // Bulk cancel
   const bulkCancelMutation = useMutation({
     mutationFn: async (ids) => {
-      if (IS_ELECTRON && !isOnline) {
-        await Promise.all([...ids].map(id => window.electron.invoke('db-update-order-status', id, 'cancelled', { cancel_reason: 'Bulk cancel' })));
+      if (!isOnline) {
+        await Promise.all([...ids].map(id => hybridAPI.voidOrder(id, 'Bulk cancel')));
         return;
       }
-      await Promise.all([...ids].map(id => api.post(`/orders/${id}/cancel`, { reason: 'Bulk cancel' })));
+      try { await Promise.all([...ids].map(id => api.post(`/orders/${id}/cancel`, { reason: 'Bulk cancel' }))); }
+      catch (e) { if (!isNetworkError(e)) throw e; await Promise.all([...ids].map(id => hybridAPI.voidOrder(id, 'Bulk cancel'))); }
     },
     onSuccess: () => {
       toast.success(`${selectedIds.size} orders cancelled`);
@@ -530,11 +538,12 @@ export default function RunningOrdersPage() {
   // Bulk bill
   const bulkBillMutation = useMutation({
     mutationFn: async (ids) => {
-      if (IS_ELECTRON && !isOnline) {
+      if (!isOnline) {
         await Promise.all([...ids].map(id => hybridAPI.generateBill(id)));
         return;
       }
-      await Promise.all([...ids].map(id => api.post(`/orders/${id}/bill`, { outlet_id: outletId })));
+      try { await Promise.all([...ids].map(id => api.post(`/orders/${id}/bill`, { outlet_id: outletId }))); }
+      catch (e) { if (!isNetworkError(e)) throw e; await Promise.all([...ids].map(id => hybridAPI.generateBill(id))); }
     },
     onSuccess: () => {
       toast.success(`${selectedIds.size} orders billed`);
@@ -837,34 +846,52 @@ export default function RunningOrdersPage() {
             isOpen={activeModal === 'bill'}
             onClose={closeModal}
             order={selectedOrder}
-            onPrint={() => toast('Print sent to thermal printer')}
+            onPrint={() => { /* BillPreviewModal handles real print; no fake success */ }}
           />
 
           {activeModal === 'pay' && (
             <PaymentModal
               isOpen={true}
               onClose={closeModal}
-              amount={selectedOrder.grand_total || selectedOrder.total || 0}
+              amount={orderBalance(selectedOrder).due}
               orderId={selectedOrder.id}
               orderNumber={selectedOrder.order_number}
               customer={selectedOrder.customer || null}
-              onSuccess={async (method, paidAmount, razorpayId) => {
-                if (IS_ELECTRON && !isOnline) {
-                  await hybridAPI.processPayment(selectedOrder.id, { method, amount: paidAmount });
+              onSuccess={async (method, paidAmount, reference, meta) => {
+                const isPart = method === 'part';
+                const tender = isPart
+                  ? (meta?.partMethod || 'cash')
+                  : ({ upi: 'upi_razorpay', card: 'card_pine_labs' }[method] || method);
+                const payOffline = () => hybridAPI.processPayment(selectedOrder.id, {
+                  method: isPart ? tender : method, amount: paidAmount,
+                });
+                let result;
+                if (!isOnline) {
+                  result = await payOffline();
                 } else {
                   try {
-                    await api.post(`/orders/${selectedOrder.id}/payment`, {
-                      method,
+                    const res = await api.post(`/orders/${selectedOrder.id}/${isPart ? 'tender' : 'payment'}`, {
+                      method: tender,
                       amount: paidAmount,
-                      razorpay_payment_id: razorpayId,
+                      // Only real Razorpay ids are verified with the gateway;
+                      // terminal references are kept for reconciliation.
+                      ...(String(reference || '').startsWith('pay_')
+                        ? { razorpay_payment_id: reference }
+                        : { transaction_id: reference || undefined }),
                     });
+                    result = res?.data;
                   } catch (e) {
                     // Stale-online guard: a network failure on desktop records the
                     // payment locally instead of blocking collection.
-                    if (IS_ELECTRON && isNetworkError(e)) {
-                      await hybridAPI.processPayment(selectedOrder.id, { method, amount: paidAmount });
-                    } else { throw e; }
+                    if (!isNetworkError(e)) throw e;
+                    result = await payOffline();
                   }
+                }
+                if (isPart && result && !result.closed) {
+                  toast.success(`Part payment recorded. ${format(result.balance_due)} still due`);
+                  closeModal();
+                  invalidateOrderQueries();
+                  return;
                 }
                 toast.success('Payment recorded');
                 closeModal();
@@ -886,8 +913,19 @@ export default function RunningOrdersPage() {
           <DiscountModal
             isOpen={activeModal === 'discount'}
             onClose={closeModal}
-            order={selectedOrder}
+            orderId={selectedOrder?.id}
             outletId={outletId}
+            cartSubtotal={Number(selectedOrder?.subtotal || 0)}
+            cartItems={(selectedOrder?.order_items || []).map((i) => ({
+              name: i.name,
+              quantity: Number(i.quantity || 1),
+              price: Number(i.item_total || 0) / Number(i.quantity || 1),
+            }))}
+            currentDiscount={Number(selectedOrder?.discount_amount) > 0 ? {
+              type: selectedOrder.discount_type,
+              value: Number(selectedOrder.discount_value || 0),
+              reason: selectedOrder.discount_reason,
+            } : null}
             onSuccess={onModalSuccess}
           />
 

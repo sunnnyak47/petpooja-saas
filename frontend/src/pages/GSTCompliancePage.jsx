@@ -1,3 +1,4 @@
+import { outletNow } from '../lib/outletDate';
 import { useQuery } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 import api from '../lib/api';
@@ -15,11 +16,11 @@ import { format, subDays, startOfWeek, startOfMonth, subMonths, endOfMonth } fro
 import { useRegion } from '../hooks/useRegion';
 
 const DATE_PRESETS = [
-  { label: 'Today', getValue: () => ({ from: new Date(), to: new Date() }) },
-  { label: 'Yesterday', getValue: () => ({ from: subDays(new Date(), 1), to: subDays(new Date(), 1) }) },
-  { label: 'This Week', getValue: () => ({ from: startOfWeek(new Date(), { weekStartsOn: 1 }), to: new Date() }) },
-  { label: 'This Month', getValue: () => ({ from: startOfMonth(new Date()), to: new Date() }) },
-  { label: 'Last Month', getValue: () => ({ from: startOfMonth(subMonths(new Date(), 1)), to: endOfMonth(subMonths(new Date(), 1)) }) },
+  { label: 'Today', getValue: () => ({ from: outletNow(), to: outletNow() }) },
+  { label: 'Yesterday', getValue: () => ({ from: subDays(outletNow(), 1), to: subDays(outletNow(), 1) }) },
+  { label: 'This Week', getValue: () => ({ from: startOfWeek(outletNow(), { weekStartsOn: 1 }), to: outletNow() }) },
+  { label: 'This Month', getValue: () => ({ from: startOfMonth(outletNow()), to: outletNow() }) },
+  { label: 'Last Month', getValue: () => ({ from: startOfMonth(subMonths(outletNow(), 1)), to: endOfMonth(subMonths(outletNow(), 1)) }) },
 ];
 
 const RATE_COLORS_IN = { '0': '#64748b', '5': '#3b82f6', '12': '#10b981', '18': '#f59e0b', '28': '#ef4444' };

@@ -24,6 +24,7 @@ import {
   CreatePOSheet,
 } from '../components/Inventory/QuickActionSheet';
 import { useCurrency } from '../hooks/useCurrency';
+import VariantAddonRecipes from '../components/Inventory/VariantAddonRecipes';
 
 const UNIT_OPTIONS = ['kg','gm','ltr','ml','pcs','pkt','box','dozen'];
 const CAT_OPTIONS  = ['Vegetables','Dairy','Meat','Seafood','Groceries','Beverages','Packaging','Cleaning','Other'];
@@ -101,8 +102,8 @@ function AddMaterialModal({ outletId, editItem, onClose }) {
       const data = res.data?.data || res.data;
       setForm(f => ({ ...f, ...data }));
       toast.success('AI filled the details!');
-    } catch {
-      toast.error('AI autofill failed');
+    } catch (e) {
+      toast.error(e.response?.data?.message || 'AI autofill failed');
     } finally {
       setAILoading(false);
     }
@@ -226,7 +227,8 @@ export default function InventoryPage() {
   const { user } = useSelector(s => s.auth);
   const outletId = user?.outlet_id;
   const qc = useQueryClient();
-  const { symbol } = useCurrency();
+  const { symbol, format } = useCurrency();
+  const region = useRegion();
 
   // Sheets / modals
   const [sheet, setSheet] = useState(null);  // 'delivery' | 'wastage' | 'adjust' | 'po'
@@ -316,6 +318,7 @@ export default function InventoryPage() {
   const approvePO = useMutation({
     mutationFn: (id) => api.post(`/purchase-orders/${id}/approve`),
     onSuccess: () => { toast.success('PO approved'); qc.invalidateQueries({ queryKey: ['inv-pos'] }); },
+    onError: e => toast.error(e.response?.data?.message || 'Could not approve the purchase order'),
   });
   const receivePO = useMutation({
     mutationFn: (id) => api.post(`/purchase-orders/${id}/receive`),
@@ -325,6 +328,7 @@ export default function InventoryPage() {
       qc.invalidateQueries({ queryKey: ['inv-stock'] });
       qc.invalidateQueries({ queryKey: ['inv-ai-insights'] });
     },
+    onError: e => toast.error(e.response?.data?.message || 'Could not receive the purchase order'),
   });
 
   // Auto-order trigger
@@ -527,7 +531,7 @@ export default function InventoryPage() {
                     <div>
                       <p className="text-sm font-black" style={{ color: 'var(--text-primary)' }}>{po.po_number}</p>
                       <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                        {po.supplier?.name || 'No supplier'} · {new Date(po.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                        {po.supplier?.name || 'No supplier'} · {new Date(po.created_at).toLocaleDateString(region === 'AU' ? 'en-AU' : 'en-IN', { day: 'numeric', month: 'short' })}
                       </p>
                     </div>
                     <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${PO_STATUS_STYLES[po.status] || 'bg-gray-500/15 text-gray-400'}`}>
@@ -537,7 +541,7 @@ export default function InventoryPage() {
 
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-black" style={{ color: 'var(--text-primary)' }}>
-                      {symbol}{parseFloat(po.grand_total || 0).toLocaleString()}
+                      {format(po.grand_total || 0)}
                     </span>
                     <div className="flex gap-2">
                       {po.status === 'draft' && (
@@ -579,7 +583,7 @@ export default function InventoryPage() {
           <div className="space-y-2">
             {recipes.length === 0 ? (
               <p className="text-sm text-center py-6" style={{ color: 'var(--text-secondary)' }}>
-                No recipes linked yet. Link menu items to auto-deduct stock on sale.
+                No recipes yet. Pick a dish below and add its ingredients; stock then goes down with every sale.
               </p>
             ) : (
               recipes.map(r => (
@@ -589,15 +593,28 @@ export default function InventoryPage() {
                   <ChefHat className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                      {r.menu_item?.name || r.name}
+                      {r.variant
+                        ? `${r.variant.menu_item?.name || 'Item'} — ${r.variant.name} (variant extra)`
+                        : r.addon
+                          ? `${r.addon.menu_item?.name || 'Item'} — ${r.addon.name} (addon)`
+                          : (r.menu_item?.name || r.name)}
                     </p>
                     <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                       {r.ingredients?.length || 0} ingredients
+                      {r.ingredients?.length
+                        ? ` · ${r.ingredients.map(i => `${i.inventory_item?.name || 'item'} ${Number(i.quantity)}${i.unit}`).join(', ')}`
+                        : ''}
                     </p>
                   </div>
                 </div>
               ))
             )}
+            <div className="pt-4 mt-2" style={{ borderTop: '1px solid var(--border)' }}>
+              <p className="text-sm font-black mb-3" style={{ color: 'var(--text-primary)' }}>
+                Set what each dish uses from stock
+              </p>
+              <VariantAddonRecipes outletId={outletId} />
+            </div>
           </div>
         </Section>
 
@@ -668,7 +685,7 @@ export default function InventoryPage() {
             {[
               { key: 'name',           label: 'Supplier Name *',  placeholder: 'Fresh Farms Pvt Ltd' },
               { key: 'contact_person', label: 'Contact Person',   placeholder: 'Raju Bhai' },
-              { key: 'phone',          label: 'Phone',            placeholder: phonePlaceholder('AU') },
+              { key: 'phone',          label: 'Phone',            placeholder: phonePlaceholder(region) },
               { key: 'email',          label: 'Email',            placeholder: 'supplier@email.com' },
             ].map(({ key, label, placeholder }) => (
               <div key={key}>

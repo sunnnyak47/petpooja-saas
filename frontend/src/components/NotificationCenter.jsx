@@ -10,6 +10,7 @@
  * Read notifications are filtered out of the visible list and persisted in
  * localStorage so they stay gone across reloads.
  */
+import { dateKey } from '../lib/outletDate';
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -46,7 +47,7 @@ function timeAgo(dt) {
 function todayPlusDays(days) {
   const d = new Date();
   d.setDate(d.getDate() + days);
-  return d.toISOString().split('T')[0];
+  return dateKey(d);
 }
 
 export default function NotificationCenter() {
@@ -458,7 +459,7 @@ export default function NotificationCenter() {
                       No suppliers found.{' '}
                       <button
                         type="button"
-                        onClick={() => { setPoModal(null); setOpen(false); navigate('/suppliers'); }}
+                        onClick={() => { setPoModal(null); setOpen(false); navigate('/purchase-orders'); }}
                         className="underline font-semibold">
                         Add a supplier first →
                       </button>

@@ -72,6 +72,13 @@ class RateLimitError extends AppError {
   }
 }
 
+/** 503 Service Unavailable — dependency/provider not configured */
+class ServiceUnavailableError extends AppError {
+  constructor(message = 'Service temporarily unavailable') {
+    super(message, 503);
+  }
+}
+
 /** 500 Internal Server Error — unexpected server failure */
 class InternalError extends AppError {
   constructor(message = 'Internal server error') {
@@ -88,5 +95,6 @@ module.exports = {
   ConflictError,
   UnprocessableError,
   RateLimitError,
+  ServiceUnavailableError,
   InternalError,
 };

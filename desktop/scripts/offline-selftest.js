@@ -96,6 +96,40 @@ app.whenReady().then(() => {
     return OrderDB.getUnsyncedCount() === unsynced - 1;
   });
 
+  // ── split payment + tip persistence, comp, cancel reason ───────────────────
+  check('offline: split legs must sum to total (paise-exact)', () => {
+    const id = OrderDB.create({ outlet_id: OUT, order_type: 'takeaway', items: [{ menu_item_name: 'SplitItem', unit_price: 200, quantity: 1 }] });
+    OrderDB.addGratuity(id, 20);
+    let rejected = false;
+    try {
+      OrderDB.updateStatus(id, 'paid', { payment_method: 'split', payment_splits: JSON.stringify([{ method: 'cash', amount: 100 }]) });
+    } catch (_) { rejected = true; }
+    OrderDB.updateStatus(id, 'paid', {
+      payment_method: 'split',
+      payment_splits: JSON.stringify([{ method: 'cash', amount: 110 }, { method: 'card', amount: 110 }]),
+    });
+    const row = OrderDB.getById(id);
+    return rejected && row.status === 'paid' && JSON.parse(row.payment_splits).length === 2;
+  });
+  check('offline: comp stores percentage/100 (backend-acceptable)', () => {
+    const id = OrderDB.create({ outlet_id: OUT, order_type: 'takeaway', items: [{ menu_item_name: 'CompItem', unit_price: 50, quantity: 1 }] });
+    OrderDB.compOrder(id);
+    const row = OrderDB.getById(id);
+    return row.discount_type === 'percentage' && row.total_amount === 0;
+  });
+  check('offline: cancel_reason alias persisted', () => {
+    const id = OrderDB.create({ outlet_id: OUT, order_type: 'takeaway', items: [{ menu_item_name: 'CancelItem', unit_price: 10, quantity: 1 }] });
+    OrderDB.updateStatus(id, 'cancelled', { cancel_reason: 'guest left' });
+    return OrderDB.getById(id).cancellation_reason === 'guest left';
+  });
+  check('offline: state survives DB close/reopen (restart)', () => {
+    db.closeDB();
+    db.getDB();
+    return MenuDB.getItems(OUT).length >= 1
+      && CustomerDB.search(OUT, 'Jane').length >= 1
+      && !!OrderDB.getById(orderId);
+  });
+
   // ── report ──────────────────────────────────────────────────────────────────
   console.log('\n─── DESKTOP OFFLINE SELF-TEST ───');
   for (const [ok, name] of results) console.log(`  ${ok ? '✅' : '❌'} ${name}`);

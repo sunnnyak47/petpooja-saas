@@ -4,6 +4,7 @@
  */
 
 const express = require('express');
+const { isValidTimezone } = require('../../utils/timezone');
 const router = express.Router();
 const hoService = require('./headoffice.service');
 const { authenticate } = require('../../middleware/auth.middleware');
@@ -15,8 +16,10 @@ const logger = require('../../config/logger');
 const multer = require('multer');
 const { uploadFile } = require('../../config/storage');
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } }); // 5MB
+const { requireActiveSubscription, enforceOutletLimit } = require('../../middleware/planLimit.middleware');
 const {
   menuSyncSchema,
+  createOutletSchema,
   createIndentSchema,
   registerRestaurantSchema,
   updateBrandingSchema,
@@ -51,6 +54,21 @@ router.get('/outlets', authenticate, hasRole('super_admin', 'owner'), async (req
   try {
     const outlets = await hoService.listOutlets(req.user.id, tenantContext(req));
     sendSuccess(res, outlets, 'Outlets retrieved');
+  } catch (error) { next(error); }
+});
+
+/**
+ * POST /api/ho/outlets — Owner creates an additional outlet in their own
+ * chain. Plan limit (max_outlets) + trial/subscription state enforced;
+ * over-limit returns an honest 403 with an upgrade message.
+ */
+router.post('/outlets', authenticate, hasRole('owner'), validate(createOutletSchema), requireActiveSubscription(), enforceOutletLimit(), async (req, res, next) => {
+  try {
+    const outlet = await hoService.createOutlet(req.body, {
+      headOfficeId: req.user.head_office_id,
+      userId: req.user.id,
+    });
+    sendCreated(res, outlet, 'Outlet created');
   } catch (error) { next(error); }
 });
 
@@ -344,7 +362,7 @@ async function assertOutletOwnership(req, outletId) {
 /**
  * GET /api/ho/settings — Get all settings for an outlet.
  */
-router.get('/settings', authenticate, hasRole('super_admin', 'owner', 'manager'), async (req, res, next) => {
+router.get('/settings', authenticate, async (req, res, next) => {
   try {
     const prisma = require('../../config/database').getDbClient();
     const outlet_id = req.query.outlet_id || req.user?.outlet_id || req.user?.outlets?.[0]?.id;
@@ -374,12 +392,41 @@ router.get('/settings', authenticate, hasRole('super_admin', 'owner', 'manager')
     // Convert to a flat key-value object
     const result = {};
     rows.forEach(r => {
+      // Setup-wizard drafts hold staff PINs; only onboarding reads them.
+      if (r.setting_key.startsWith('wizard_')) return;
       result[r.setting_key] = r.data_type === 'boolean'
         ? r.setting_value === 'true'
         : r.data_type === 'number'
         ? Number(r.setting_value)
         : r.setting_value;
     });
+    // Outlet-record fields the Settings form edits: the record is the source of
+    // truth. Without this the form loaded them blank after onboarding, and the
+    // first Save wiped the outlet's ABN/GSTIN/address/timezone.
+    if (!section) {
+      const outlet = await prisma.outlet.findUnique({
+        where: { id: outlet_id },
+        select: {
+          name: true, abn: true, gstin: true, fssai_number: true, address_line1: true, address_line2: true,
+          city: true, state: true, pincode: true, phone: true, timezone: true,
+        },
+      });
+      if (outlet) {
+        const { name, ...fields } = outlet;
+        result.outlet_name = name;
+        for (const [key, value] of Object.entries(fields)) result[key] = value ?? '';
+      }
+    }
+
+    // Cashier/waiter/kitchen may read POS behaviour settings (service charge,
+    // table rules, UPI VPA) but never secrets. Before Batch 6 the whole
+    // endpoint was owner/manager-only, so the POS settings query 403'd for
+    // the cashier and service_charge_pct could never reach the till.
+    if (!['super_admin', 'owner', 'manager'].includes(req.user?.role)) {
+      for (const k of Object.keys(result)) {
+        if (k !== 'razorpay_key' && /key|secret|token|password|pin$/i.test(k)) delete result[k];
+      }
+    }
 
     sendSuccess(res, result, 'Settings retrieved');
   } catch (error) { next(error); }
@@ -415,6 +462,18 @@ router.put('/settings', authenticate, hasRole('super_admin', 'owner', 'manager')
     if ('abn'           in settings) outletPatch.abn           = settings.abn           || null;
     if ('gstin'         in settings) outletPatch.gstin         = settings.gstin         || null;
     if ('fssai_number'  in settings) outletPatch.fssai_number  = settings.fssai_number  || null;
+    // Outlet identity for bills/GST place-of-supply (Batch 6: Settings had no
+    // way to set address/state, so receipts printed no address and the outlet
+    // state stayed null after signup).
+    if ('outlet_name'   in settings && settings.outlet_name) outletPatch.name = String(settings.outlet_name).slice(0, 200);
+    if ('address_line1' in settings) outletPatch.address_line1 = settings.address_line1 || null;
+    if ('address_line2' in settings) outletPatch.address_line2 = settings.address_line2 || null;
+    if ('city'          in settings) outletPatch.city          = settings.city || null;
+    if ('state'         in settings) outletPatch.state         = settings.state || null;
+    if ('pincode'       in settings) outletPatch.pincode       = settings.pincode || null;
+    if ('phone'         in settings) outletPatch.phone         = settings.phone || null;
+    // Reports and EOD read the business day from outlet.timezone.
+    if (isValidTimezone(settings.timezone)) outletPatch.timezone = settings.timezone;
     if (Object.keys(outletPatch).length) {
       await prisma.outlet.update({ where: { id: outlet_id }, data: outletPatch });
     }

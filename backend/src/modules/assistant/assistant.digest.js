@@ -129,7 +129,7 @@ function renderText({ label, name, rangeLabel, revMoney, orders, alertList, usag
     lines.push(`Assistant: ${usage.total} question${usage.total === 1 ? '' : 's'} over the ${period === 'weekly' ? 'week' : 'day'} (${usage.miss_rate}% couldn't be answered confidently).`);
   }
   lines.push('');
-  lines.push('— Your MS-RM assistant');
+  lines.push('— Your MSRM assistant');
   return lines.join('\n');
 }
 
@@ -170,7 +170,7 @@ function renderHtml({ label, name, rangeLabel, revMoney, orders, alertList, usag
         </td></tr>
         <tr><td style="padding:18px 32px;background:#f8fafc;border-top:1px solid #e2e8f0;text-align:center;">
           <div style="font-size:11.5px;color:#94a3b8;line-height:1.6;">
-            Automated ${esc(label.toLowerCase())} digest from your MS-RM assistant.<br>© ${new Date().getFullYear()} MS-RM · Replies aren't monitored.
+            Automated ${esc(label.toLowerCase())} digest from your MSRM assistant.<br>© ${new Date().getFullYear()} MSRM · Replies aren't monitored.
           </div>
         </td></tr>
       </table>

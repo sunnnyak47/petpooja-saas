@@ -4,6 +4,7 @@
  * Route: /eod-report
  */
 
+import { todayKey } from '../lib/outletDate';
 import { useState, useMemo, useRef, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -62,16 +63,17 @@ const IS_ELECTRON = typeof window !== 'undefined' && !!window.electron;
  */
 function mapOfflineSummary(s) {
   if (!s) return s;
-  const byMethod = Array.isArray(s.by_payment_method) ? s.by_payment_method : [];
+  const byMethod = Array.isArray(s.by_payment_method) ? s.by_payment_method
+    : Object.entries(s.payment_breakdown || {}).map(([method, amount]) => ({ method, amount }));
   const sumFor = (m) => byMethod
     .filter(p => p.method === m)
     .reduce((acc, p) => acc + Number(p.amount || 0), 0);
   return {
-    total_orders:   s.order_count ?? 0,
-    total_revenue:  s.collected ?? s.gross_sales ?? 0,
-    total_tax:      s.total_tax ?? 0,
-    total_discount: s.total_discount ?? 0,
-    void_count:     s.cancelled_count ?? 0,
+    total_orders:   s.order_count ?? s.total_orders ?? 0,
+    total_revenue:  s.collected ?? s.net_sales ?? s.gross_sales ?? 0,
+    total_tax:      s.total_tax ?? s.tax_total ?? 0,
+    total_discount: s.total_discount ?? s.discount_total ?? 0,
+    void_count:     s.cancelled_count ?? s.cancelled_orders ?? 0,
     void_amount:    0,
     refund_count:   0,
     refund_amount:  0,
@@ -184,6 +186,7 @@ function PrintPreview({ report, snap, outletName, user, fmt, upiLabel = 'UPI' })
   const printRef = useRef();
   const handlePrint = () => {
     const win = window.open('', '_blank');
+    if (!win) { alert('Print popup was blocked — allow popups for this site to print the EOD report.'); return; }
     win.document.write(`<html><head><title>EOD Report</title>
     <style>
       body { font-family: monospace; padding: 20px; font-size: 12px; }
@@ -209,7 +212,7 @@ function PrintPreview({ report, snap, outletName, user, fmt, upiLabel = 'UPI' })
         <div className="text-center mb-4">
           <h2 className="text-lg font-bold">{outletName || 'Restaurant'}</h2>
           <p className="text-secondary">Close-of-Day Report</p>
-          <p className="text-secondary">{d.report_date || new Date().toISOString().slice(0, 10)}</p>
+          <p className="text-secondary">{d.report_date || todayKey()}</p>
         </div>
 
         <div className="border-t border-dashed border-border my-3"/>
@@ -292,11 +295,11 @@ export default function EODReportPage() {
 
   const [step,        setStep]        = useState(1);
   const [activeView,  setActiveView]  = useState('wizard'); // wizard | history
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().slice(0, 10));
+  const [selectedDate, setSelectedDate] = useState(todayKey());
 
   // Desktop offline mode: source the day summary from local SQLite instead of cloud.
   const isOnline = useOnlineStatus();
-  const offlineMode = IS_ELECTRON && !isOnline;
+  const offlineMode = !isOnline; // bridge SQLite or localStorage engine
 
   // Wizard state
   const [openingCash,  setOpeningCash]  = useState('');
@@ -310,9 +313,16 @@ export default function EODReportPage() {
   // left isLoading=false and the button gave no feedback — it looked broken.
   const { data: snap, isLoading: snapLoading, isFetching: snapFetching, refetch: refetchSnap } = useQuery({
     queryKey: ['eod-snapshot', outletId, selectedDate, offlineMode],
-    queryFn:  () => offlineMode
-      ? hybridAPI.eodSummary(outletId, selectedDate).then(mapOfflineSummary)
-      : api.get(`/reports/eod/preview?outlet_id=${outletId}&date=${selectedDate}`).then(r => r.data?.data || r.data),
+    queryFn:  async () => {
+      if (offlineMode) return mapOfflineSummary(await hybridAPI.eodSummary(outletId, selectedDate));
+      try {
+        const r = await api.get(`/reports/eod/preview?outlet_id=${outletId}&date=${selectedDate}`);
+        return r.data?.data || r.data;
+      } catch (err) {
+        if (err.isTransportError) return mapOfflineSummary(await hybridAPI.eodSummary(outletId, selectedDate));
+        throw err;
+      }
+    },
     enabled:  !!outletId,
     staleTime: 30_000,
   });
@@ -327,7 +337,7 @@ export default function EODReportPage() {
   const { data: savedReport, refetch: refetchSaved } = useQuery({
     queryKey: ['eod-report', outletId, selectedDate],
     queryFn:  () => api.get(`/reports/eod/${selectedDate}?outlet_id=${outletId}`).then(r => r.data?.data || r.data),
-    enabled:  !!outletId,
+    enabled:  !!outletId && !offlineMode,
   });
 
   /* Prefill wizard when saved report loads; reset when switching to an unsaved date */
@@ -353,8 +363,8 @@ export default function EODReportPage() {
   /* ── EOD History ── */
   const { data: history = [] } = useQuery({
     queryKey: ['eod-history', outletId],
-    queryFn:  () => api.get(`/reports/eod/history?outlet_id=${outletId}&limit=20`).then(r => r.data?.data || r.data || []),
-    enabled:  !!outletId && activeView === 'history',
+    queryFn:  () => api.get(`/reports/eod/history?outlet_id=${outletId}&limit=20`).then(r => { const d = r.data?.data || r.data || []; return Array.isArray(d) ? d : (d.history || []); }),
+    enabled:  !!outletId && activeView === 'history' && !offlineMode,
   });
 
   /* ── Save draft mutation ── */
@@ -363,8 +373,8 @@ export default function EODReportPage() {
     onSuccess: (res) => {
       toast.success('Draft saved successfully');
       // v5 requires the { queryKey } object form — the old positional-array form
-      // (qc.invalidateQueries([...])) silently no-ops in @tanstack/react-query v5,
-      // so saved report / history never refreshed after a save.
+      // is treated as a filter with no queryKey, so it invalidates/refetches
+      // EVERY active query instead of just these.
       qc.invalidateQueries({ queryKey: ['eod-report', outletId, selectedDate] });
       qc.invalidateQueries({ queryKey: ['eod-snapshot', outletId, selectedDate] });
       qc.invalidateQueries({ queryKey: ['eod-history', outletId] });
@@ -384,6 +394,39 @@ export default function EODReportPage() {
     onError: (e) => toast.error(e.message || 'Lock failed'),
   });
 
+  /* ── Reopen mutation (owner/manager + reason; server enforces + audits) ── */
+  const reopenMutation = useMutation({
+    mutationFn: (reason) => api.post('/reports/eod/reopen', {
+      outlet_id: outletId, report_id: savedReport?.id, reason,
+    }),
+    onSuccess: () => {
+      toast.success('Day reopened — remember to re-lock after corrections');
+      qc.invalidateQueries({ queryKey: ['eod-report', outletId, selectedDate] });
+      qc.invalidateQueries({ queryKey: ['eod-snapshot', outletId, selectedDate] });
+      qc.invalidateQueries({ queryKey: ['eod-history', outletId] });
+      qc.invalidateQueries({ queryKey: ['eod-reconcile', outletId, selectedDate] });
+    },
+    onError: (e) => toast.error(e.response?.data?.message || e.message || 'Reopen failed'),
+  });
+
+  function handleReopen() {
+    if (offlineMode) return toast.error('Reopening a locked day needs internet (audit log).');
+    const reason = window.prompt('Reason for reopening this locked day (recorded in audit log):');
+    if (!reason || reason.trim().length < 3) {
+      if (reason !== null) toast.error('A reason is required to reopen');
+      return;
+    }
+    reopenMutation.mutate(reason.trim());
+  }
+
+  /* ── Reconciliation checks ── */
+  const { data: reconcile } = useQuery({
+    queryKey: ['eod-reconcile', outletId, selectedDate],
+    queryFn: () => api.get(`/reports/eod/reconcile?outlet_id=${outletId}&date=${selectedDate}`)
+      .then(r => r.data?.data || r.data),
+    enabled: !!outletId && !offlineMode,
+  });
+
   /* ── Derived values ── */
   const cashActual   = useMemo(() => computeCashActual(denomCounts), [denomCounts]);
   const openingFloat = Number(openingCash) || 0;
@@ -399,6 +442,14 @@ export default function EODReportPage() {
   }
 
   function handleSaveDraft() {
+    if (offlineMode) {
+      // Persist the cash count locally so the work isn't lost; it is NOT a
+      // saved/locked EOD until the server accepts it after reconnect.
+      try { localStorage.setItem(`msrm_eod_draft_${outletId}_${selectedDate}`,
+        JSON.stringify({ openingCash, denomCounts, notes, discReason })); } catch { /* ignore */ }
+      toast('Offline: cash count kept on this device. Save & lock after reconnecting.', { icon: '💾', duration: 5000 });
+      return;
+    }
     const denomApi = {};
     DENOMS.forEach(d => { if (Number(denomCounts[d.value])) denomApi[d.value] = Number(denomCounts[d.value]); });
     saveMutation.mutate({
@@ -412,6 +463,7 @@ export default function EODReportPage() {
   }
 
   function handleLock() {
+    if (offlineMode) return toast.error('EOD cannot be locked offline — locking is a server audit action. Reconnect first.', { duration: 5000 });
     if (!savedReport?.id) {
       toast.error('Save the report first before locking');
       return;
@@ -446,7 +498,7 @@ export default function EODReportPage() {
         </div>
         <div className="flex items-center gap-3">
           <input type="date" value={selectedDate} onChange={e => { setSelectedDate(e.target.value); setStep(1); }}
-            className="input text-sm py-2" max={new Date().toISOString().slice(0,10)}/>
+            className="input text-sm py-2" max={todayKey()}/>
           <button onClick={() => setActiveView(v => v === 'wizard' ? 'history' : 'wizard')}
             className="btn-secondary flex items-center gap-2 text-sm">
             {activeView === 'wizard' ? <><History size={14}/> History</> : <><ClipboardList size={14}/> Today's EOD</>}
@@ -513,7 +565,27 @@ export default function EODReportPage() {
           {isLocked && (
             <div className="flex items-center gap-3 p-4 rounded-xl bg-green-50 border border-green-200 text-green-800">
               <Shield size={20}/> <strong>This report is locked and finalised.</strong>
-              <span className="text-sm">Closed by {savedReport?.closer?.full_name || 'staff'} at {savedReport?.closed_at ? new Date(savedReport.closed_at).toLocaleString() : '—'}</span>
+              <span className="text-sm">Closed by {savedReport?.closer?.full_name || 'staff'} at {savedReport?.closed_at ? new Date(savedReport.closed_at).toLocaleString() : '—'}. Further billing/edits for this day are blocked.</span>
+              <button onClick={handleReopen} disabled={reopenMutation.isPending}
+                className="ml-auto btn-secondary text-sm disabled:opacity-60">
+                {reopenMutation.isPending ? 'Reopening…' : 'Reopen day'}
+              </button>
+            </div>
+          )}
+
+          {reconcile && !reconcile.reconciled && (
+            <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800">
+              <strong className="flex items-center gap-2"><AlertTriangle size={18}/> Reconciliation mismatches</strong>
+              <ul className="text-sm mt-2 space-y-1">
+                {(reconcile.mismatches || []).map(m => (
+                  <li key={m.code}>{m.message}: expected {fmt(m.expected)}, actual {fmt(m.actual)} (difference {fmt(m.difference)})</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {reconcile?.reconciled && (
+            <div className="flex items-center gap-2 p-3 rounded-xl bg-green-50 border border-green-200 text-green-800 text-sm">
+              <CheckCircle2 size={16}/> Day reconciles: payments, refunds, due, discounts and tax match order totals.
             </div>
           )}
 
@@ -540,6 +612,7 @@ export default function EODReportPage() {
                     <StatRow label="Total Discounts"value={`-${fmt(snap?.total_discount)}`}/>
                     <StatRow label="Voids"          value={`${snap?.void_count ?? 0} orders · -${fmt(snap?.void_amount)}`}/>
                     <StatRow label="Refunds"        value={`${snap?.refund_count ?? 0} · -${fmt(snap?.refund_amount)}`}/>
+                    <StatRow label="Due (receivable)" value={fmt(snap?.due_system)}/>
                   </>
                 )}
               </div>

@@ -2,6 +2,7 @@ import { useState, useCallback, useRef } from 'react';
 import NetInfo from '@react-native-community/netinfo';
 import { getDb } from '../db/sqlite';
 import api from '../lib/api';
+import { shouldQueueOffline } from '../lib/offlinePolicy';
 import { updateTableStatus as updateCachedTableStatus } from '../db/tablesCache';
 
 // Lazy import — SyncEngine may not be initialized yet
@@ -60,6 +61,7 @@ export function useCreateOfflineOrder() {
   const [lastOrder, setLastOrder] = useState(null);
   const [error, setError] = useState(null);
   const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
 
   /**
    * Create an order — online fast-path (punch-kot) or offline queue fallback.
@@ -75,6 +77,18 @@ export function useCreateOfflineOrder() {
    *          server (carries `order_number`/`kots`), `_online:false` when queued offline.
    */
   const createOrder = useCallback(async (orderData) => {
+    // Double-tap guard: isCreating state flips async, a fast second tap
+    // would punch/queue the same cart twice.
+    if (inFlightRef.current) throw new Error('Order already being placed');
+    inFlightRef.current = true;
+    try {
+      return await createOrderInner(orderData);
+    } finally {
+      inFlightRef.current = false;
+    }
+  }, []);
+
+  const createOrderInner = useCallback(async (orderData) => {
     if (mountedRef.current) {
       setIsCreating(true);
       setError(null);
@@ -101,6 +115,17 @@ export function useCreateOfflineOrder() {
         }
         return placed;
       } catch (err) {
+        // A 4xx is the server rejecting THIS order (validation/permission/
+        // subscription). Queueing it makes a poison order that fails every
+        // sync and is abandoned while the operator thinks it saved — surface
+        // it instead. Transport/5xx failures fall through to the queue.
+        if (!shouldQueueOffline(err)) {
+          if (mountedRef.current) {
+            setError(err.message || 'Order rejected');
+            setIsCreating(false);
+          }
+          throw err;
+        }
         // The punch failed — fall through to the offline queue so the order is
         // never lost. (If the server actually committed but the response was lost,
         // this is the one inherent duplication window; without a server-side

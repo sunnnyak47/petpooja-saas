@@ -1,6 +1,6 @@
 /**
  * Profile & Security — Owner App
- * Account info, mode switch, logout, app version
+ * Account info, POS entry, logout, app version
  */
 import React from 'react';
 import {
@@ -17,9 +17,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { TYPE } from '../../src/constants/typography';
 import { useAuth } from '../../src/context/AuthContext';
-import { useAppMode } from '../../src/context/AppModeContext';
 import { useBiometric } from '../../src/hooks/useBiometric';
 import { useTheme } from '../../src/context/ThemeContext';
+import Constants from 'expo-constants';
 
 const ROLE_COLORS = {
   owner: '#2563eb',
@@ -43,12 +43,10 @@ function SettingsRow({ icon, label, value, onPress, danger, chevron = true, colo
 
 export default function ProfileScreen() {
   const { user, logout } = useAuth();
-  const { mode, setMode } = useAppMode();
   const { isAvailable, isEnabled, toggleBiometric } = useBiometric();
   const { isDark, colors, preference, setTheme } = useTheme();
 
-  const handleSwitchToPOS = () => {
-    setMode('pos');
+  const handleOpenPOS = () => {
     router.replace('/(tabs)/dashboard');
   };
 
@@ -80,10 +78,10 @@ export default function ProfileScreen() {
             </Text>
           </View>
           <Text style={[s.userName, { color: colors.text }]}>{user?.full_name || 'Owner'}</Text>
-          <Text style={[s.userEmail, { color: colors.textMuted }]}>{user?.email || 'owner@ms-rm.com'}</Text>
+          <Text style={[s.userEmail, { color: colors.textMuted }]}>{user?.email || user?.phone || '—'}</Text>
           <View style={[s.roleBadge, { backgroundColor: roleColor + '15' }]}>
             <Text style={[s.roleText, { color: roleColor }]}>
-              {(user?.role || 'owner').replace('_', ' ').toUpperCase()}
+              {(user?.role || 'owner').replace(/_/g, ' ').toUpperCase()}
             </Text>
           </View>
         </View>
@@ -101,14 +99,8 @@ export default function ProfileScreen() {
         <View style={[s.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <SettingsRow
             icon="tablet-landscape"
-            label="Switch to POS Mode"
-            onPress={handleSwitchToPOS}
-            colors={colors}
-          />
-          <SettingsRow
-            icon="swap-horizontal"
-            label="Mode Picker"
-            onPress={() => { setMode(null); router.replace('/mode-select'); }}
+            label="Open POS"
+            onPress={handleOpenPOS}
             colors={colors}
           />
           <SettingsRow icon="notifications" label="Notifications" onPress={() => router.push('/(owner)/alert-settings')} colors={colors} />
@@ -155,8 +147,9 @@ export default function ProfileScreen() {
         {/* Info Section */}
         <Text style={[s.sectionLabel, { color: colors.textMuted }]}>INFO</Text>
         <View style={[s.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
-          <SettingsRow icon="information-circle" label="App Version" value="1.0.0" chevron={false} colors={colors} />
+          <SettingsRow icon="information-circle" label="App Version" value={Constants.expoConfig?.version || '—'} chevron={false} colors={colors} />
           <SettingsRow icon="help-circle" label="Help & Support" onPress={() => router.push('/(owner)/support')} colors={colors} />
+          <SettingsRow icon="shield-checkmark" label="Privacy & Permissions" onPress={() => router.push('/(owner)/policy')} colors={colors} />
         </View>
 
         {/* Danger Zone */}

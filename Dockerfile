@@ -14,15 +14,7 @@ RUN npm ci --production=false
 COPY kitchen/ ./
 RUN npm run build
 
-# Stage 3: Build SuperAdmin Dashboard
-FROM node:20-alpine AS superadmin-build
-WORKDIR /app/superadmin
-COPY superadmin-frontend/package.json superadmin-frontend/package-lock.json* ./
-RUN npm ci --production=false
-COPY superadmin-frontend/ ./
-RUN npm run build
-
-# Stage 4: Backend production
+# Stage 3: Backend production
 FROM node:20-alpine AS production
 WORKDIR /app
 
@@ -46,7 +38,6 @@ RUN npx prisma generate
 # Copy built frontends
 COPY --from=frontend-build /app/frontend/dist ./public/dashboard
 COPY --from=kitchen-build /app/kitchen/dist ./public/kitchen
-COPY --from=superadmin-build /app/superadmin/dist ./public/admin
 
 # Create required directories
 RUN mkdir -p uploads logs && chown -R petpooja:petpooja /app

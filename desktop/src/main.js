@@ -1,5 +1,5 @@
 /**
- * Petpooja ERP — Electron Main Process
+ * MSRM — Electron Main Process
  * 
  * Bootstraps the desktop shell, wraps the React POS frontend,
  * handles IPC, thermal printing, tray, and auto-updates.
@@ -33,6 +33,7 @@ protocol.registerSchemesAsPrivileged([
   },
 ])
 const path = require('path')
+const { buildBillPrint } = require('./printing/billPrint')
 const { autoUpdater } = require('electron-updater')
 const Store = require('electron-store')
 const syncEngine = require('./sync/syncEngine')
@@ -54,6 +55,20 @@ const store = new Store({
     printerPort: 9100,
     offlineMode: false,
   },
+})
+
+// Single instance: a second copy would open the same SQLite DB, fight over
+// the stable frontend port, and double-replay the offline outbox.
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+  return // second instance: do not open DB / window / sync at all
+}
+app.on('second-instance', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+  }
 })
 
 // ─────────────────────────────────────
@@ -79,7 +94,7 @@ const isDev = !app.isPackaged
  * Serving from http://127.0.0.1:<port> fixes that and also makes getUserMedia,
  * service workers, and other secure-context APIs behave identically to Chrome.
  *
- * Port 0 → OS picks a free ephemeral port; no hard-coded port conflicts.
+ * A stable port keeps the origin (and thus cached login) across restarts.
  */
 function startLocalFrontendServer(frontendDir) {
   return new Promise((resolve, reject) => {
@@ -107,9 +122,20 @@ function startLocalFrontendServer(frontendDir) {
     localServer = http.createServer((req, res) => {
       let urlPath = req.url.split('?')[0].split('#')[0]
       if (urlPath === '/') urlPath = '/index.html'
-      urlPath = decodeURIComponent(urlPath)
+      try {
+        urlPath = decodeURIComponent(urlPath)
+      } catch (_) {
+        res.writeHead(400); res.end(); return
+      }
 
-      const fullPath = path.join(frontendDir, urlPath)
+      // Containment: '/../../...' must never escape the frontend bundle —
+      // this server would otherwise hand arbitrary local files to anything
+      // that can reach 127.0.0.1.
+      const root = path.resolve(frontendDir)
+      const fullPath = path.resolve(root, `.${urlPath}`)
+      if (fullPath !== root && !fullPath.startsWith(root + path.sep)) {
+        res.writeHead(403); res.end(); return
+      }
       const ext      = path.extname(fullPath).toLowerCase()
 
       if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
@@ -123,17 +149,39 @@ function startLocalFrontendServer(frontendDir) {
       }
     })
 
-    localServer.on('error', (err) => {
-      console.error('[LocalServer] Failed to start:', err.message)
-      reject(err)
-    })
+    // STABLE port, not ephemeral: localStorage (cached login/session,
+    // persisted queries) is scoped to the origin INCLUDING the port. Port 0
+    // gave a new origin every launch, so the operator was logged out and
+    // every cache was cold on every restart. Try the last-used port, then a
+    // small fixed range, and only fall back to ephemeral if all are taken.
+    const preferred = []
+    const savedPort = Number(store.get('frontendPort'))
+    if (savedPort > 1024 && savedPort < 65536) preferred.push(savedPort)
+    for (let port = 47831; port <= 47840; port++) {
+      if (!preferred.includes(port)) preferred.push(port)
+    }
+    preferred.push(0)
 
-    // Port 0 = OS assigns a random free port
-    localServer.listen(0, '127.0.0.1', () => {
-      localServerPort = localServer.address().port
-      console.log(`[LocalServer] Serving frontend at http://127.0.0.1:${localServerPort}`)
-      resolve(localServerPort)
-    })
+    const tryListen = (index) => {
+      const port = preferred[index]
+      const onError = (err) => {
+        if (err.code === 'EADDRINUSE' && index < preferred.length - 1) {
+          tryListen(index + 1)
+        } else {
+          console.error('[LocalServer] Failed to start:', err.message)
+          reject(err)
+        }
+      }
+      localServer.once('error', onError)
+      localServer.listen(port, '127.0.0.1', () => {
+        localServer.removeListener('error', onError)
+        localServerPort = localServer.address().port
+        if (localServerPort !== savedPort) store.set('frontendPort', localServerPort)
+        console.log(`[LocalServer] Serving frontend at http://127.0.0.1:${localServerPort}`)
+        resolve(localServerPort)
+      })
+    }
+    tryListen(0)
   })
 }
 
@@ -192,7 +240,7 @@ function createWindow() {
     height,
     minWidth: 1024,
     minHeight: 768,
-    title: 'MS-RM System',
+    title: 'MSRM',
     icon: path.join(__dirname, '../assets/icon.png'),
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     // Position traffic lights inside the 52px sidebar header area,
@@ -287,7 +335,7 @@ function createWindow() {
       type: 'question',
       buttons: ['Yes, Exit', 'Cancel'],
       defaultId: 1,
-      title: 'Exit Petpooja ERP',
+      title: 'Exit MSRM',
       message: 'Are you sure you want to exit?',
       detail: 'Make sure all orders are processed before exiting.',
       icon: path.join(__dirname, '../assets/icon.png'),
@@ -315,7 +363,7 @@ function createTray() {
 
   const contextMenu = Menu.buildFromTemplate([
     {
-      label: 'Open Petpooja ERP',
+      label: 'Open MSRM',
       click: () => {
         if (mainWindow) {
           mainWindow.show()
@@ -345,7 +393,7 @@ function createTray() {
     },
   ])
 
-  tray.setToolTip('Petpooja ERP')
+  tray.setToolTip('MSRM')
   tray.setContextMenu(contextMenu)
 
   tray.on('double-click', () => {
@@ -388,8 +436,13 @@ function applyConnectivity(online) {
  * blocked-port problem and makes "online" mean what the app actually cares
  * about: the cloud API is reachable.
  */
+let connProbeInFlight = false
 function checkConnectivity() {
-  const https = require('https')
+  // One probe at a time: focus + interval used to overlap, and a timeout
+  // followed by the socket error double-counted a single miss into the
+  // offline threshold.
+  if (connProbeInFlight) return
+  connProbeInFlight = true
   const TIMEOUT_MS = 4000
 
   let base = store.get('apiUrl') || 'https://petpooja-saas.onrender.com'
@@ -399,39 +452,42 @@ function checkConnectivity() {
   } catch {
     healthUrl = new URL('https://petpooja-saas.onrender.com/health')
   }
+  const transport = healthUrl.protocol === 'http:'
+    ? require('http') : require('https')
 
-  const req = https.request(
+  let settled = false
+  const settle = (online) => {
+    if (settled) return
+    settled = true
+    connProbeInFlight = false
+    if (online) {
+      connFailStreak = 0
+      applyConnectivity(true)
+    } else {
+      connFailStreak += 1
+      if (connFailStreak >= CONN_FAIL_THRESHOLD) applyConnectivity(false)
+    }
+  }
+
+  const req = transport.request(
     {
       hostname: healthUrl.hostname,
-      port: healthUrl.port || 443,
+      port: healthUrl.port || (healthUrl.protocol === 'http:' ? 80 : 443),
       path: healthUrl.pathname,
       method: 'GET',
       timeout: TIMEOUT_MS,
     },
     (res) => {
       // Any HTTP response (even 4xx/5xx) proves the network path is open.
-      res.resume() // drain so the socket can free
-      connFailStreak = 0
-      applyConnectivity(true)
+      res.resume()
+      settle(true)
     }
   )
-
-  // A single miss can be a cold-start or a dropped packet — only flip to
-  // offline after CONN_FAIL_THRESHOLD consecutive failures.
-  const registerFailure = () => {
-    connFailStreak += 1
-    if (connFailStreak >= CONN_FAIL_THRESHOLD) applyConnectivity(false)
-  }
-
   req.on('timeout', () => {
     req.destroy()
-    registerFailure()
+    settle(false)
   })
-
-  req.on('error', () => {
-    registerFailure()
-  })
-
+  req.on('error', () => settle(false))
   req.end()
 }
 
@@ -442,12 +498,12 @@ function checkConnectivity() {
  */
 function updateTrayStatus(online) {
   if (!tray) return
-  tray.setToolTip(`Petpooja ERP — ${online ? '🟢 Online' : '🔴 Offline'}`)
+  tray.setToolTip(`MSRM — ${online ? '🟢 Online' : '🔴 Offline'}`)
 
   // Rebuild context menu with updated status label
   const contextMenu = Menu.buildFromTemplate([
     {
-      label: 'Open Petpooja ERP',
+      label: 'Open MSRM',
       click: () => {
         if (mainWindow) {
           mainWindow.show()
@@ -505,16 +561,32 @@ function setupIPC() {
     nextOfflineInvoiceNumber, getDeviceId,
   } = require('./database/localDB')
 
+  // The sync engine reads its server from SettingsDB. Mirror the shell config
+  // on every start: it used to be copied only when set-config ran, so a shell
+  // configured for another server still synced against production.
+  try {
+    SettingsDB.set('api_url', store.get('apiUrl') || null)
+  } catch (err) {
+    console.error('[main] could not mirror apiUrl for sync:', err.message)
+  }
+
   // Return full config store
   ipcMain.handle('get-config', () => store.store)
 
   // Persist a single config key
+  const CONFIG_KEYS = new Set([
+    'windowBounds', 'outletId', 'outlet_id', 'apiUrl', 'theme',
+    'printerIp', 'printer_ip', 'printerPort', 'offlineMode', 'frontendPort',
+  ])
   ipcMain.handle('set-config', (_, key, value) => {
+    if (!CONFIG_KEYS.has(key)) return false
     store.set(key, value)
-    // Mirror the outlet id into the SQLite settings cache too — the sync engine
-    // reads SettingsDB.get('outlet_id') for downloadFromCloud (background sync
-    // without args), which electron-store alone doesn't feed.
-    if (key === 'outlet_id') SettingsDB.set('outlet_id', value)
+    // Mirror into the SQLite settings cache too — the sync engine reads
+    // SettingsDB for outlet_id (background sync) and api_url (backend base),
+    // which electron-store alone doesn't feed.
+    if (key === 'outlet_id' || key === 'outletId') SettingsDB.set('outlet_id', value)
+    if (key === 'apiUrl') SettingsDB.set('api_url', value)
+    if (key === 'printer_ip') store.set('printerIp', value)
     return true
   })
 
@@ -552,6 +624,8 @@ function setupIPC() {
     return true
   })
 
+  ipcMain.handle('sync-live-orders', (_, outletId) => syncEngine.refreshLive(outletId))
+
   ipcMain.handle('sync-status', () => {
     return {
       lastSync: syncEngine.lastSync,
@@ -579,7 +653,17 @@ function setupIPC() {
   })
 
   // Open URLs in the default system browser
-  ipcMain.handle('open-external', (_, url) => shell.openExternal(url))
+  ipcMain.handle('open-external', (_, url) => {
+    // Only web URLs: shell.openExternal on file:// or a custom scheme can
+    // launch local programs from renderer-supplied input.
+    try {
+      const parsed = new URL(String(url))
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return shell.openExternal(parsed.toString())
+      }
+    } catch (_) { /* invalid URL */ }
+    return false
+  })
 
   // ── MICROPHONE PERMISSION ─────────────────────────────────────
   ipcMain.handle('request-microphone-access', async () => {
@@ -702,6 +786,11 @@ function setupIPC() {
     return true
   })
 
+  /** Record a full, split or part payment; returns the remaining balance. */
+  ipcMain.handle('db-record-payment', (_, orderId, payment) => {
+    return OrderDB.recordPayment(orderId, payment)
+  })
+
   // ── LOCAL DB: OFFLINE POS ACTIONS ─────────────────────────────
   // Whole-order-state mutations. Each writes the order's FINAL local state and
   // sets synced = 0 so syncEngine re-sends the full order via POST /orders/sync
@@ -822,8 +911,8 @@ function setupIPC() {
   /**
    * Bulk-saves customers from a cloud sync payload (lookup cache).
    */
-  ipcMain.handle('db-save-customers-sync', (_, customers) => {
-    CustomerDB.saveFromSync(customers)
+  ipcMain.handle('db-save-customers-sync', (_, customers, outletId) => {
+    CustomerDB.saveFromSync(customers, outletId)
     return true
   })
 
@@ -841,9 +930,8 @@ function setupIPC() {
    * Creates a KOT with its items and marks order items as sent to kitchen.
    */
   ipcMain.handle('db-create-kot', (_, data, items) => {
-    const kotId = KotDB.create(data, items)
-    OrderDB.markItemsKOTSent(data.order_id)
-    return kotId
+    // KotDB.create marks items sent in the same transaction.
+    return KotDB.create(data, items)
   })
 
   /**
@@ -1034,7 +1122,7 @@ function setupAutoUpdater() {
           message: `Version ${info.version} is available!`,
           detail:
             `You're running v${app.getVersion()}. Click "Download Update" to get the new installer, ` +
-            `then drag "MS-RM System" into Applications (replace the old copy) and reopen it.`,
+            `then drag "MSRM" into Applications (replace the old copy) and reopen it.`,
           buttons: ['Download Update', 'Later'],
           defaultId: 0,
           cancelId: 1,
@@ -1209,99 +1297,6 @@ async function buildKOTPrint(printer, kot) {
   printer.cut()
 }
 
-/**
- * Builds the customer bill layout on the thermal printer object.
- * Includes GST breakdown, outlet GSTIN, and FSSAI.
- * @param {object} printer - node-thermal-printer instance
- * @param {object} bill - Full bill data from backend
- */
-async function buildBillPrint(printer, bill) {
-  // Region + amount normalisation. The OFFLINE biller passes a local order row
-  // (total_amount / cgst_amount / sgst_amount / tax_amount) which may be an AU
-  // outlet, while the cloud bill uses grand_total / cgst / sgst. Read both, and
-  // detect AU so we print a single 'GST (10%)' line in A$ instead of Indian
-  // CGST/SGST in ₹.
-  const o = bill.outlet || {}
-  const isAU = o.country_code === 'AU' || o.region === 'AU'
-    || o.currency === 'AUD' || bill.currency === 'AUD'
-  const sym = isAU ? 'A$' : 'Rs'
-  const subtotalAmt = bill.subtotal ?? 0
-  const cgstAmt = bill.cgst ?? bill.cgst_amount ?? 0
-  const sgstAmt = bill.sgst ?? bill.sgst_amount ?? 0
-  const taxAmt = bill.tax_amount ?? bill.igst ?? (cgstAmt + sgstAmt)
-  const grandTotal = bill.grand_total ?? bill.total_amount ?? 0
-
-  printer.alignCenter()
-  printer.bold(true)
-  printer.setTextSize(1, 1)
-  printer.println(bill.outlet?.name || 'Restaurant')
-  printer.bold(false)
-  if (bill.outlet?.address) printer.println(bill.outlet.address)
-  if (bill.outlet?.city) printer.println(bill.outlet.city)
-  if (bill.outlet?.phone) printer.println(`Ph: ${bill.outlet.phone}`)
-  if (bill.outlet?.gstin) printer.println(`GSTIN: ${bill.outlet.gstin}`)
-  printer.drawLine()
-
-  printer.alignLeft()
-  printer.println(`Invoice : ${bill.invoice_number}`)
-  printer.println(`Date    : ${new Date().toLocaleDateString('en-IN')}`)
-  printer.println(`Table   : ${bill.table_number || 'Takeaway'}`)
-  if (bill.customer?.full_name) printer.println(`Customer: ${bill.customer.full_name}`)
-  printer.drawLine()
-
-  ;(bill.items || []).forEach((item) => {
-    // Use the stored line_total (already includes addons) rather than
-    // unit_price × qty, which drops addon money from the printed amount.
-    const lineTotal = (item.line_total ?? item.total_price
-      ?? ((item.unit_price || 0) * (item.quantity || 1))).toFixed(2)
-    printer.tableCustom([
-      { text: item.name, align: 'LEFT', width: 0.55 },
-      { text: `${item.quantity}x`, align: 'CENTER', width: 0.1 },
-      { text: `${sym}${lineTotal}`, align: 'RIGHT', width: 0.35 },
-    ])
-  })
-
-  printer.drawLine()
-  printer.tableCustom([
-    { text: 'Subtotal', align: 'LEFT', width: 0.6 },
-    { text: `${sym}${(subtotalAmt || 0).toFixed(2)}`, align: 'RIGHT', width: 0.4 },
-  ])
-  if (isAU) {
-    // AU: single inclusive GST line, no CGST/SGST split.
-    printer.tableCustom([
-      { text: 'GST (10%)', align: 'LEFT', width: 0.6 },
-      { text: `${sym}${(taxAmt || 0).toFixed(2)}`, align: 'RIGHT', width: 0.4 },
-    ])
-  } else {
-    printer.tableCustom([
-      { text: 'CGST', align: 'LEFT', width: 0.6 },
-      { text: `${sym}${(cgstAmt || 0).toFixed(2)}`, align: 'RIGHT', width: 0.4 },
-    ])
-    printer.tableCustom([
-      { text: 'SGST', align: 'LEFT', width: 0.6 },
-      { text: `${sym}${(sgstAmt || 0).toFixed(2)}`, align: 'RIGHT', width: 0.4 },
-    ])
-  }
-  if (bill.service_charge) {
-    printer.tableCustom([
-      { text: 'Service Charge', align: 'LEFT', width: 0.6 },
-      { text: `${sym}${(bill.service_charge || 0).toFixed(2)}`, align: 'RIGHT', width: 0.4 },
-    ])
-  }
-  printer.bold(true)
-  printer.tableCustom([
-    { text: 'TOTAL', align: 'LEFT', width: 0.6 },
-    { text: `${sym}${(grandTotal || 0).toFixed(2)}`, align: 'RIGHT', width: 0.4 },
-  ])
-  printer.bold(false)
-  printer.drawLine()
-
-  printer.alignCenter()
-  if (bill.outlet?.fssai) printer.println(`FSSAI: ${bill.outlet.fssai}`)
-  printer.println('Thank you! Visit Again 🙏')
-  printer.cut()
-}
-
 // ─────────────────────────────────────
 // THERMAL PRINTER DISCOVERY
 // ─────────────────────────────────────
@@ -1444,9 +1439,9 @@ async function openCashDrawer() {
 function createAppMenu() {
   const template = [
     {
-      label: 'Petpooja ERP',
+      label: 'MSRM',
       submenu: [
-        { label: 'About Petpooja ERP', role: 'about' },
+        { label: 'About MSRM', role: 'about' },
         { type: 'separator' },
         {
           label: 'Check for Updates',
@@ -1456,7 +1451,7 @@ function createAppMenu() {
         { label: 'Hide', role: 'hide' },
         { role: 'hideOthers' },
         { type: 'separator' },
-        { label: 'Quit Petpooja ERP', role: 'quit' },
+        { label: 'Quit MSRM', role: 'quit' },
       ],
     },
     {
@@ -1516,9 +1511,13 @@ app.whenReady().then(async () => {
       protocol.registerFileProtocol('app', (request, callback) => {
         const fs = require('fs')
         let filePath = request.url.replace('app://index/', '')
-        filePath = decodeURIComponent(filePath.split('?')[0].split('#')[0])
-        const fullPath = path.join(frontendDir, filePath)
-        if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+        try {
+          filePath = decodeURIComponent(filePath.split('?')[0].split('#')[0])
+        } catch (_) { filePath = 'index.html' }
+        const root = path.resolve(frontendDir)
+        const fullPath = path.resolve(root, `.${path.sep}${filePath}`)
+        const inside = fullPath === root || fullPath.startsWith(root + path.sep)
+        if (!inside || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
           callback({ path: path.join(frontendDir, 'index.html') })
         } else {
           callback({ path: fullPath })
@@ -1528,10 +1527,12 @@ app.whenReady().then(async () => {
   }
 
   setupMediaPermissions()
+  // IPC first: the renderer may invoke db-* channels as soon as it loads;
+  // registering handlers after createWindow raced that first invoke.
+  setupIPC()
   createWindow()
   createTray()
   createAppMenu()
-  setupIPC()
   setupAutoUpdater()
 
   // Run initial connectivity check immediately
@@ -1564,9 +1565,12 @@ app.on('window-all-closed', () => {
 
 // Clean up local HTTP server on exit
 app.on('before-quit', () => {
+  try { syncEngine.stopAutoSync() } catch (_) { /* best effort */ }
   if (localServer) {
     localServer.close(() => console.log('[LocalServer] Stopped'))
   }
+  // Checkpoint + close SQLite so the next launch reopens identical state.
+  try { require('./database/localDB').closeDB() } catch (_) { /* best effort */ }
 })
 
 // Security: prevent any new window from opening (open in browser instead)

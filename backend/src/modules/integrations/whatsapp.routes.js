@@ -1,114 +1,81 @@
 /**
- * @fileoverview WhatsApp Web routes — send PO PDFs directly from a connected WhatsApp number.
- * Uses Baileys (WhatsApp Web) — no Meta Business API approval required.
+ * @fileoverview WhatsApp PO sending — official Meta Cloud API when
+ * configured, otherwise an honest wa.me link for manual sending.
  *
- * Endpoints:
- *   GET  /api/whatsapp/status      → connection status + QR code if pending
- *   POST /api/whatsapp/connect     → trigger connection / return QR
- *   POST /api/whatsapp/disconnect  → logout
- *   POST /api/whatsapp/send-po     → { po_id, phone } → generate PDF and send via WhatsApp
+ * The legacy unofficial Baileys/WhatsApp-Web path (QR-linked personal
+ * number, credentials in wa-auth/) was REMOVED in Batch 2C: it violated
+ * WhatsApp ToS, risked number bans, and used a single global number for
+ * every tenant. There is no QR connect flow anymore.
+ *
+ * Endpoints (kept for client compatibility):
+ *   GET  /api/whatsapp/status      → {configured, channel, message}
+ *   POST /api/whatsapp/connect     → 410 Gone (removed)
+ *   POST /api/whatsapp/disconnect  → 410 Gone (removed)
+ *   POST /api/whatsapp/send-po     → Meta send or wa.me link (never fake-sent)
  *
  * @module modules/integrations/whatsapp.routes
  */
 
-const express  = require('express');
-const router   = express.Router();
+const express = require('express');
+const router = express.Router();
 const { authenticate } = require('../../middleware/auth.middleware');
-const { sendSuccess }  = require('../../utils/response');
-const logger           = require('../../config/logger');
+const { enforceOutletScope } = require('../../middleware/rbac.middleware');
+const { sendSuccess } = require('../../utils/response');
+const logger = require('../../config/logger');
+const { isConfigured } = require('./whatsapp-bill.service');
+const procurementService = require('../inventory/procurement.service');
 
-const waService  = require('./whatsapp.service');
-const { getPurchaseOrder } = require('../inventory/procurement.service');
-const { generatePOPdfBuffer } = require('../inventory/po-pdf.service');
+const REMOVED_MESSAGE =
+  'WhatsApp QR linking (unofficial WhatsApp Web) has been removed. ' +
+  'POs are sent via the official WhatsApp Business API when configured, ' +
+  'or via a wa.me link you tap to send manually.';
 
-// ─── GET /api/whatsapp/status ─────────────────────────────────────────────────
-router.get('/status', authenticate, async (req, res, next) => {
-  try {
-    const status = await waService.getConnectionStatus();
-    sendSuccess(res, status, 'WhatsApp connection status');
-  } catch (err) {
-    next(err);
-  }
+router.get('/status', authenticate, enforceOutletScope, async (req, res) => {
+  const configured = isConfigured();
+  sendSuccess(res, {
+    connected: false,
+    configured,
+    channel: configured ? 'meta_whatsapp_api' : 'wa_me_fallback',
+    message: configured
+      ? 'WhatsApp Business API is configured on this server.'
+      : 'WhatsApp Business API is not configured (WHATSAPP_META_TOKEN / WHATSAPP_PHONE_NUMBER_ID). PO sends return a wa.me link to send manually.',
+  }, 'WhatsApp status');
 });
 
-// ─── POST /api/whatsapp/connect ───────────────────────────────────────────────
-router.post('/connect', authenticate, async (req, res, next) => {
-  try {
-    const status = await waService.initConnect();
-    const message = status.connected
-      ? 'WhatsApp already connected'
-      : status.status === 'qr_pending'
-        ? 'Scan the QR code to connect WhatsApp'
-        : 'WhatsApp connection initiated — retry in a moment for QR code';
-    sendSuccess(res, status, message);
-  } catch (err) {
-    next(err);
-  }
+router.post('/connect', authenticate, enforceOutletScope, async (req, res) => {
+  res.status(410).json({ success: false, message: REMOVED_MESSAGE });
 });
 
-// ─── POST /api/whatsapp/disconnect ────────────────────────────────────────────
-router.post('/disconnect', authenticate, async (req, res, next) => {
-  try {
-    await waService.disconnect();
-    sendSuccess(res, { status: 'disconnected' }, 'WhatsApp disconnected');
-  } catch (err) {
-    next(err);
-  }
+router.post('/disconnect', authenticate, enforceOutletScope, async (req, res) => {
+  res.status(410).json({ success: false, message: REMOVED_MESSAGE });
 });
 
-// ─── POST /api/whatsapp/send-po ───────────────────────────────────────────────
 /**
  * Body: { po_id: string, phone: string }
- * Fetches the PO from DB, generates a PDF buffer in memory, and sends it via WhatsApp.
+ * Delegates to the procurement PO sender: Meta document message when
+ * configured, otherwise {status:'link_generated', waLink} — sent is only
+ * claimed when Meta accepted the message.
  */
-router.post('/send-po', authenticate, async (req, res, next) => {
+router.post('/send-po', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
-    const { po_id, phone } = req.body;
+    const { po_id, phone } = req.body || {};
+    if (!po_id) return res.status(400).json({ success: false, message: 'po_id is required' });
+    if (!phone) return res.status(400).json({ success: false, message: 'phone is required' });
 
-    if (!po_id) {
-      return res.status(400).json({ success: false, message: 'po_id is required' });
-    }
-    if (!phone) {
-      return res.status(400).json({ success: false, message: 'phone is required' });
-    }
-
-    // 1. Check WhatsApp is connected
-    const { connected } = await waService.getConnectionStatus();
-    if (!connected) {
-      return res.status(503).json({
-        success: false,
-        message: 'WhatsApp is not connected. Call POST /api/whatsapp/connect first and scan the QR code.',
-      });
-    }
-
-    // 2. Fetch PO from database
     const outletId = req.user?.outlet_id;
-    const po = await getPurchaseOrder(po_id, outletId);
-    if (!po) {
-      return res.status(404).json({ success: false, message: 'Purchase order not found' });
-    }
-
-    // 3. Generate PDF as in-memory buffer
-    const pdfBuffer = await generatePOPdfBuffer(po);
-
-    // 4. Format phone number and send
-    const digits = String(phone).replace(/\D/g, '');
-    const normalizedPhone = digits.startsWith('91') ? digits : `91${digits}`;
-    const filename = `PO_${(po.po_number || po_id).replace(/[^a-zA-Z0-9-]/g, '_')}.pdf`;
-    const caption  = `Purchase Order ${po.po_number || po_id}\nSupplier: ${po.supplier?.name || ''}\nTotal: ₹${po.grand_total || po.total_amount || 0}`;
-
-    await waService.sendPdfToWhatsApp(normalizedPhone, pdfBuffer, filename, caption);
-
-    logger.info('WhatsApp PO sent', { po_id, phone: normalizedPhone });
-
+    const result = await procurementService.sendPOWhatsApp(po_id, outletId, phone);
+    logger.info('WhatsApp PO send attempted', { po_id, status: result.status });
     sendSuccess(res, {
       po_id,
-      po_number: po.po_number,
-      sent_to: normalizedPhone,
-      filename,
-    }, `Purchase order sent to WhatsApp: ${normalizedPhone}`);
+      status: result.status,
+      sent: result.status === 'sent',
+      configured: isConfigured(),
+      wa_link: result.waLink || null,
+      message_id: result.waMessageId || null,
+    }, result.status === 'sent'
+      ? 'Purchase order sent via WhatsApp Business API'
+      : 'WhatsApp is not configured — open the wa.me link to send the PO manually');
   } catch (err) {
-    logger.error('WhatsApp send-po error', { error: err.message });
     next(err);
   }
 });

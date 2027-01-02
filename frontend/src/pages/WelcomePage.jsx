@@ -1,5 +1,5 @@
 /**
- * WelcomePage — Professional landing page for MS-RM System.
+ * WelcomePage — Professional landing page for MSRM.
  * Route: /welcome  (public, no auth required)
  * Buttons → /login  (ProtectedRoute guards handle post-login redirect)
  */
@@ -85,9 +85,9 @@ const FEATURE_CATEGORIES = [
 
 const STATS = [
   { value: '12+',  label: 'Integrated modules' },
-  { value: '<1 s', label: 'POS load time'       },
-  { value: '99.9%',label: 'Uptime SLA'           },
-  { value: '4.9★', label: 'Operator rating'      },
+  { value: 'POS',  label: 'Billing & KOT'       },
+  { value: 'KDS',  label: 'Kitchen display'     },
+  { value: 'QR',   label: 'Table ordering'      },
 ];
 
 /* ─── small reusable components ─── */
@@ -139,7 +139,10 @@ function HeroMockUI({ currencySymbol = '$' }) {
         <div style={{ width: 10, height: 10, borderRadius: '50%', background: '#f59e0b' }} />
         <div style={{ width: 10, height: 10, borderRadius: '50%', background: '#22c55e' }} />
         <span style={{ fontSize: 11, color: 'rgba(255,255,255,0.4)', marginLeft: 8, fontWeight: 600, letterSpacing: '0.04em' }}>
-          MS-RM System — Restaurant Dashboard
+          MSRM — Restaurant Dashboard
+        </span>
+        <span style={{ fontSize: 9, fontWeight: 800, background: '#fef3c7', color: '#92400e', padding: '2px 7px', borderRadius: 99, marginLeft: 'auto', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+          Sample data
         </span>
       </div>
 
@@ -341,7 +344,7 @@ export default function WelcomePage() {
             <ChefHat size={17} color="#fff" />
           </div>
           <span style={{ fontWeight: 800, fontSize: 15, letterSpacing: '-0.02em', color: '#0f172a' }}>
-            MS-RM System
+            MSRM
           </span>
         </div>
 
@@ -435,8 +438,8 @@ export default function WelcomePage() {
           <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
             {[
               { icon: Shield, text: 'Secure & offline-ready' },
-              { icon: Zap,    text: 'Under 1s load time'    },
-              { icon: Star,   text: '4.9 operator rating'   },
+              { icon: Zap,    text: 'Fast counter billing'  },
+              { icon: Star,   text: 'Reports & GST exports' },
             ].map(({ icon: Icon, text }) => (
               <div key={text} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Icon size={14} color="#6366f1" />
@@ -487,7 +490,7 @@ export default function WelcomePage() {
               Everything your restaurant needs,<br />built in.
             </h2>
             <p style={{ fontSize: 16, color: '#64748b', maxWidth: 520, margin: '0 auto', lineHeight: 1.7 }}>
-              No patchwork of third-party apps. MS-RM handles the full operation —
+              No patchwork of third-party apps. MSRM handles the full operation —
               from first order to end-of-day close — across every market.
             </p>
           </div>
@@ -585,7 +588,7 @@ export default function WelcomePage() {
           display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 64, alignItems: 'center',
         }}>
           <div>
-            <Tag color="#f59e0b">Why operators choose MS-RM</Tag>
+            <Tag color="#f59e0b">Why operators choose MSRM</Tag>
             <h2 style={{
               fontSize: 'clamp(22px, 3vw, 32px)', fontWeight: 800,
               letterSpacing: '-0.02em', margin: '16px 0 20px', color: '#0f172a',
@@ -656,7 +659,7 @@ export default function WelcomePage() {
             boxShadow: '0 8px 32px rgba(0,0,0,0.2)',
           }}
         >
-          Launch MS-RM System <ArrowRight size={17} />
+          Launch MSRM <ArrowRight size={17} />
         </button>
       </section>
 
@@ -676,7 +679,7 @@ export default function WelcomePage() {
             <ChefHat size={13} color="#fff" />
           </div>
           <span style={{ fontSize: 12, fontWeight: 700, color: 'rgba(255,255,255,0.5)', letterSpacing: '0.04em' }}>
-            MS-RM SYSTEM
+            MSRM SYSTEM
           </span>
         </div>
         <span style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.3)' }}>

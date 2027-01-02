@@ -13,6 +13,7 @@ import { useAlertBadges } from '../../src/hooks/useOwnerApi';
 import { useOutlet } from '../../src/context/OutletContext';
 import { OfflineBanner } from '../../src/components/OfflineBanner';
 import { analytics } from '../../src/lib/analytics';
+import { canAccessOwner, landingRouteForRole } from '../../src/lib/roles';
 
 // Safe haptics import — gracefully degrades when expo-haptics is absent
 let Haptics = null;
@@ -98,6 +99,11 @@ export default function OwnerLayout() {
 
   useEffect(() => {
     if (!loading && !user) router.replace('/login');
+    // Owner surface is for owner/manager roles only; floor roles who deep-
+    // link here go to their own landing screen instead.
+    else if (!loading && user && !canAccessOwner(user.role)) {
+      router.replace(landingRouteForRole(user.role));
+    }
   }, [user, loading]);
 
   // Flush any locally-stored analytics events on mount
@@ -266,6 +272,10 @@ export default function OwnerLayout() {
         <Tabs.Screen
           name="support"
           options={{ title: 'SUPPORT', href: null }}
+        />
+        <Tabs.Screen
+          name="policy"
+          options={{ title: 'PRIVACY', href: null }}
         />
         <Tabs.Screen
           name="profile"

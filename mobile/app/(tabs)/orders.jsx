@@ -30,6 +30,14 @@ import { moduleScale as s } from '../../src/lib/responsive';
 import { PressCard } from '../../src/components/PressCard';
 import { EmptyState } from '../../src/components/EmptyState';
 import SkeletonBox from '../../src/components/SkeletonBox';
+import { Alert, Modal } from 'react-native';
+import api from '../../src/lib/api';
+import { printKot } from '../../src/lib/printer';
+import { useAuth } from '../../src/context/AuthContext';
+import { normalizeRole } from '../../src/lib/roles';
+import {
+  useOrderActions, canTransferOrder, canAssignOrder, availableTables, tableLabel,
+} from '../../src/hooks/useOrderActions';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -323,13 +331,13 @@ function ActionMenu({ visible, status, onMarkReady, onCancel, onPrintKOT, onDism
 
 // ─── Order Card ───────────────────────────────────────────────────────────────
 
-const OrderCard = React.memo(function OrderCard({ item: order, onAdvance, onLongAction, index, expanded, onToggle }) {
+const OrderCard = React.memo(function OrderCard({ item: order, onAdvance, onLongAction, index, expanded, onToggle, canManage, onRefund, onManagerAction }) {
   const { symbol }  = useCurrency();
   const status     = (order.status || 'pending').toLowerCase();
   const meta       = STATUS_META[status] || STATUS_META.delivered;
   // Phase 3 — contextual CTA (null for billed/completed)
   const ctaConfig  = STATUS_CTA[status] || null;
-  const canAdvance = !!ctaConfig;
+  const canAdvance = !!ctaConfig && canManage; // kitchen/delivery: VIEW_ORDERS only (backend preset)
 
   const [menuVisible, setMenuVisible] = useState(false);
   const [errorMsg,    setErrorMsg]    = useState('');
@@ -372,7 +380,7 @@ const OrderCard = React.memo(function OrderCard({ item: order, onAdvance, onLong
   return (
     <Animated.View style={entryStyle}>
       <Pressable
-        onLongPress={() => setMenuVisible(true)}
+        onLongPress={() => { if (canManage) setMenuVisible(true); }}
         delayLongPress={420}
         style={[styles.card]}
       >
@@ -401,7 +409,7 @@ const OrderCard = React.memo(function OrderCard({ item: order, onAdvance, onLong
           </View>
           {/* Phase 4 — amount typography */}
           <Text style={styles.amount}>
-            {symbol}{Number(order.grand_total ?? order.total_amount ?? order.total ?? 0).toFixed(0)}
+            {symbol}{Number(order.grand_total ?? order.total_amount ?? order.total ?? 0).toFixed(2)}
 </Text>
           <Text style={[styles.chevron, expanded && styles.chevronUp]}>›</Text>
         </PressCard>
@@ -425,7 +433,7 @@ const OrderCard = React.memo(function OrderCard({ item: order, onAdvance, onLong
                   </Text>
                   {(item.item_total ?? item.unit_price ?? item.price) != null && (
                     <Text style={styles.itemPrice}>
-                      {symbol}{Number(item.item_total ?? item.unit_price ?? item.price).toFixed(0)}
+                      {symbol}{Number(item.item_total ?? item.unit_price ?? item.price).toFixed(2)}
                     </Text>
                   )}
                 </View>
@@ -435,7 +443,7 @@ const OrderCard = React.memo(function OrderCard({ item: order, onAdvance, onLong
             {/* Footer: total + advance button */}
             <View style={styles.cardFooter}>
               <Text style={styles.totalLabel}>
-                Total: <Text style={styles.amount}>{symbol}{Number(order.grand_total ?? order.total_amount ?? order.total ?? 0).toFixed(0)}</Text>
+                Total: <Text style={styles.amount}>{symbol}{Number(order.grand_total ?? order.total_amount ?? order.total ?? 0).toFixed(2)}</Text>
               </Text>
               {/* Phase 2 + 3: PressCard on advance button, contextual CTA label */}
               {canAdvance && (
@@ -449,6 +457,25 @@ const OrderCard = React.memo(function OrderCard({ item: order, onAdvance, onLong
               )}
             </View>
 
+            {canManage && (canTransferOrder(order) || canAssignOrder(order)) && (
+              <View style={{ flexDirection: 'row', gap: 16, marginTop: 10 }}>
+                {canTransferOrder(order) && (
+                  <TouchableOpacity onPress={() => onManagerAction(order, 'transfer')} activeOpacity={0.8}>
+                    <Text style={{ color: C.accent, fontWeight: '700', fontSize: 13 }}>Transfer table…</Text>
+                  </TouchableOpacity>
+                )}
+                {canAssignOrder(order) && (
+                  <TouchableOpacity onPress={() => onManagerAction(order, 'assign')} activeOpacity={0.8}>
+                    <Text style={{ color: C.accent, fontWeight: '700', fontSize: 13 }}>Assign waiter…</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
+            {canManage && (status === 'paid' || order.is_paid) && (
+              <TouchableOpacity onPress={() => onRefund(order)} activeOpacity={0.8} style={{ marginTop: 8 }}>
+                <Text style={{ color: C.cancelled, fontWeight: '700', fontSize: 13 }}>Refund…</Text>
+              </TouchableOpacity>
+            )}
             {!!errorMsg && (
               <TouchableOpacity onPress={handleAdvance} activeOpacity={0.8}>
                 <Text style={styles.errorMsg}>{errorMsg}</Text>
@@ -481,12 +508,18 @@ export default function Orders() {
   const [localOrders, setLocalOrders] = useState(null);
   const [expandedId,  setExpandedId]  = useState(null);
 
-  // Phase 3 — skeleton loading state, auto-resolves after 700ms
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    const t = setTimeout(() => setLoading(false), 700);
-    return () => clearTimeout(t);
-  }, []);
+  const { user } = useAuth();
+  const role = normalizeRole(user?.role);
+  const canManage = ['super_admin', 'owner', 'manager', 'cashier', 'waiter'].includes(role);
+  const canRefund = ['super_admin', 'owner', 'manager', 'cashier'].includes(role);
+  const [refundOrder, setRefundOrder] = useState(null);
+  const [refundAmt, setRefundAmt] = useState('');
+  const [refundReason, setRefundReason] = useState('');
+  const [refundPin, setRefundPin] = useState('');
+  const [refundBusy, setRefundBusy] = useState(false);
+  // Running-order manager actions (Batch 8): transfer table / assign waiter
+  const [managerAction, setManagerAction] = useState(null); // { order, kind }
+  const orderActions = useOrderActions(!!managerAction);
 
   // Resolve the active tab to its backend status group so 'created'/'confirmed'
   // orders surface under Pending/Preparing. listOrders splits a comma-separated
@@ -550,7 +583,36 @@ export default function Orders() {
 
   const handleLongAction = useCallback(
     (orderId, action) => {
-      if (action === 'print_kot') return;
+      if (action === 'print_kot') {
+        const order = baseOrders.find((o) => (o.id || o._id) === orderId);
+        const items = (order?.order_items || order?.items || []).map((i) => ({
+          name: i.name || i.item_name || 'Item', qty: i.quantity || i.qty || 1,
+        }));
+        printKot({
+          table: order?.table?.table_number ? `Table ${order.table.table_number}` : null,
+          orderType: order?.order_type, items, notes: order?.notes || null,
+          outletName: null, orderId,
+        }).then((r) => {
+          if (r && r.success === false) Alert.alert('KOT did not print', r.error || 'Nothing was printed.');
+        }).catch((e) => Alert.alert('KOT did not print', e?.message || 'Nothing was printed.'));
+        return;
+      }
+      if (action === 'cancelled') {
+        // Batch 7: was a bare status PATCH (no reason, no table-free/void
+        // logic) fired by one long-press tap. Use the real cancel endpoint.
+        Alert.alert('Cancel this order?', 'The table will be freed and the kitchen notified.', [
+          { text: 'Keep order', style: 'cancel' },
+          { text: 'Cancel order', style: 'destructive', onPress: async () => {
+            try {
+              await api.post(`/orders/${orderId}/cancel`, { reason: 'Cancelled from mobile orders' });
+              refetch();
+            } catch (e) {
+              Alert.alert('Cancel failed', e?.message || 'Please try again.');
+            }
+          } },
+        ]);
+        return;
+      }
       const snapshot = localOrders !== null ? [...localOrders] : [...baseOrders];
       setLocalOrders(snapshot.map((o) =>
         (o.id || o._id) === orderId ? { ...o, status: action } : o
@@ -602,11 +664,14 @@ export default function Orders() {
           onLongAction={handleLongAction}
           index={index}
           expanded={expandedId === id}
+          canManage={canManage}
+          onRefund={(o) => { if (canRefund) { setRefundOrder(o); setRefundAmt(''); setRefundReason(''); setRefundPin(''); } }}
+          onManagerAction={(o, kind) => { if (canManage) setManagerAction({ order: o, kind }); }}
           onToggle={() => setExpandedId((prev) => (prev === id ? null : id))}
         />
       );
     },
-    [handleAdvance, handleLongAction, expandedId]
+    [handleAdvance, handleLongAction, expandedId, canManage, canRefund]
   );
 
   const keyExtractor = useCallback(
@@ -661,7 +726,7 @@ export default function Orders() {
         </View>
 
         {/* Stats */}
-        {!loading && !isLoading && displayOrders.length > 0 && (
+        {!isLoading && displayOrders.length > 0 && (
           <StatsBar orders={displayOrders} />
         )}
 
@@ -707,6 +772,145 @@ export default function Orders() {
           }
         />
       )}
+
+      {/* Transfer table / assign waiter (Batch 8 — POST /orders/:id/transfer-table,
+          PATCH /orders/:id/assign-staff; both MANAGE_ORDERS server-side) */}
+      <Modal visible={!!managerAction} transparent animationType="slide" onRequestClose={() => setManagerAction(null)}>
+        <Pressable style={styles.menuOverlay} onPress={() => setManagerAction(null)}>
+          <Pressable style={[styles.menuBox, { padding: 18, gap: 8, width: '88%', maxHeight: '80%' }]} onPress={(e) => e.stopPropagation()}>
+            <Text style={{ fontWeight: '800', fontSize: 16 }}>
+              {managerAction?.kind === 'transfer' ? 'Transfer to table' : 'Assign waiter'}
+              {managerAction?.order?.order_number ? ` · ${managerAction.order.order_number}` : ''}
+            </Text>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              {managerAction?.kind === 'transfer' ? (
+                orderActions.tablesLoading ? (
+                  <Text style={{ color: C.text2, paddingVertical: 10 }}>Loading tables…</Text>
+                ) : orderActions.tablesError ? (
+                  <Text style={{ color: C.cancelled, paddingVertical: 10 }}>Couldn't load tables. Close and retry.</Text>
+                ) : availableTables(orderActions.tables, managerAction.order.table_id || managerAction.order.table?.id).length === 0 ? (
+                  <Text style={{ color: C.text2, paddingVertical: 10 }}>No free tables to transfer to.</Text>
+                ) : availableTables(orderActions.tables, managerAction.order.table_id || managerAction.order.table?.id).map((t) => (
+                  <TouchableOpacity
+                    key={t.id}
+                    disabled={orderActions.isActing}
+                    style={{ paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.cardBorder, opacity: orderActions.isActing ? 0.6 : 1 }}
+                    onPress={async () => {
+                      try {
+                        await orderActions.transferTable(managerAction.order.id, t.id);
+                        setManagerAction(null);
+                        Alert.alert('Table transferred', `Order moved to ${tableLabel(t)}.`);
+                        refetch();
+                      } catch (e) {
+                        Alert.alert('Transfer failed', e?.response?.data?.message || e?.message || 'Please try again.');
+                      }
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={{ fontWeight: '700', fontSize: 14, color: C.text1 }}>
+                      {tableLabel(t)}{t.seating_capacity ? ` · seats ${t.seating_capacity}` : ''}
+                    </Text>
+                  </TouchableOpacity>
+                ))
+              ) : (
+                orderActions.staffLoading ? (
+                  <Text style={{ color: C.text2, paddingVertical: 10 }}>Loading staff…</Text>
+                ) : orderActions.staffError ? (
+                  <Text style={{ color: C.cancelled, paddingVertical: 10 }}>
+                    Staff list isn't available for your role (needs VIEW_STAFF). Ask a manager to assign.
+                  </Text>
+                ) : orderActions.staff.length === 0 ? (
+                  <Text style={{ color: C.text2, paddingVertical: 10 }}>No staff found for this outlet.</Text>
+                ) : (
+                  <>
+                    {orderActions.staff.map((w) => (
+                      <TouchableOpacity
+                        key={w.id}
+                        disabled={orderActions.isActing}
+                        style={{ paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.cardBorder, opacity: orderActions.isActing ? 0.6 : 1 }}
+                        onPress={async () => {
+                          try {
+                            await orderActions.assignStaff(managerAction.order.id, w.id);
+                            setManagerAction(null);
+                            Alert.alert('Waiter assigned', `${w.name} is now on this order.`);
+                            refetch();
+                          } catch (e) {
+                            Alert.alert('Assign failed', e?.response?.data?.message || e?.message || 'Please try again.');
+                          }
+                        }}
+                        activeOpacity={0.8}
+                      >
+                        <Text style={{ fontWeight: '700', fontSize: 14, color: C.text1 }}>
+                          {w.name}{w.role ? ` · ${w.role}` : ''}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                    <TouchableOpacity
+                      disabled={orderActions.isActing}
+                      style={{ paddingVertical: 12 }}
+                      onPress={async () => {
+                        try {
+                          await orderActions.assignStaff(managerAction.order.id, null);
+                          setManagerAction(null);
+                          refetch();
+                        } catch (e) {
+                          Alert.alert('Assign failed', e?.response?.data?.message || e?.message || 'Please try again.');
+                        }
+                      }}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={{ fontWeight: '700', fontSize: 14, color: C.cancelled }}>Clear assignment</Text>
+                    </TouchableOpacity>
+                  </>
+                )
+              )}
+            </ScrollView>
+            <TouchableOpacity onPress={() => setManagerAction(null)} style={{ alignItems: 'center', padding: 6 }}>
+              <Text style={{ color: C.text2, fontWeight: '700' }}>Close</Text>
+            </TouchableOpacity>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Refund (Batch 7 — backend POST /orders/:id/refund existed, no mobile UI) */}
+      <Modal visible={!!refundOrder} transparent animationType="slide" onRequestClose={() => setRefundOrder(null)}>
+        <Pressable style={styles.menuOverlay} onPress={() => setRefundOrder(null)}>
+          <Pressable style={[styles.menuBox, { padding: 18, gap: 10, width: '88%' }]} onPress={(e) => e.stopPropagation()}>
+            <Text style={{ fontWeight: '800', fontSize: 16 }}>Refund {refundOrder?.order_number || ''}</Text>
+            <TextInput placeholder="Refund amount" keyboardType="numeric" value={refundAmt} onChangeText={setRefundAmt}
+              style={{ borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10, padding: 10 }} />
+            <TextInput placeholder="Reason (required)" value={refundReason} onChangeText={setRefundReason}
+              style={{ borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10, padding: 10 }} />
+            <TextInput placeholder="Manager PIN (cashier)" keyboardType="numeric" secureTextEntry value={refundPin} onChangeText={setRefundPin}
+              style={{ borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10, padding: 10 }} />
+            <TouchableOpacity disabled={refundBusy} activeOpacity={0.85}
+              style={{ backgroundColor: C.cancelled, borderRadius: 10, padding: 12, alignItems: 'center', opacity: refundBusy ? 0.6 : 1 }}
+              onPress={async () => {
+                const amt = parseFloat(refundAmt);
+                if (!(amt > 0)) { Alert.alert('Enter a refund amount greater than 0.'); return; }
+                if (refundReason.trim().length < 3) { Alert.alert('Enter a reason (at least 3 characters).'); return; }
+                setRefundBusy(true);
+                try {
+                  await api.post(`/orders/${refundOrder.id}/refund`, {
+                    refund_amount: Math.round(amt * 100) / 100,
+                    reason: refundReason.trim(),
+                    ...(refundPin ? { manager_pin: refundPin } : {}),
+                  });
+                  setRefundOrder(null);
+                  Alert.alert('Refund recorded', 'The refund has been recorded on the order.');
+                  refetch();
+                } catch (e) {
+                  Alert.alert('Refund failed', e?.message || 'Please try again.');
+                } finally { setRefundBusy(false); }
+              }}>
+              <Text style={{ color: '#fff', fontWeight: '800' }}>{refundBusy ? 'Processing…' : 'Record refund'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setRefundOrder(null)} style={{ alignItems: 'center', padding: 6 }}>
+              <Text style={{ color: C.text2, fontWeight: '700' }}>Close</Text>
+            </TouchableOpacity>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }

@@ -10,17 +10,31 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { PressCard } from '../../src/components/PressCard';
+import { useAuth } from '../../src/context/AuthContext';
+import { filterMoreSections, roleLabel } from '../../src/lib/roles';
 
 // ─── Feature Definitions ────────────────────────────────────────────────────
 
 const SECTIONS = [
+  {
+    title: 'Owner',
+    data: [
+      {
+        icon: 'business',
+        color: '#2563eb',
+        title: 'Owner Dashboard',
+        desc: 'Reports, alerts, approvals',
+        route: '/(owner)/home',
+      },
+    ],
+  },
   {
     title: 'Assistant',
     data: [
       {
         icon: 'sparkles',
         color: '#2563eb',
-        title: 'Ask MS-RM',
+        title: 'Ask MSRM',
         desc: 'AI answers about your business',
         route: '/(tabs)/assistant',
       },
@@ -271,6 +285,8 @@ const SECTIONS = [
       { icon: 'cube', color: '#0ea5e9', title: 'Fixed Assets', desc: 'Assets & depreciation', route: '/(tabs)/fixed-assets' },
       { icon: 'document-text', color: '#f59e0b', title: 'Tax Invoices', desc: 'Customer invoices', route: '/(tabs)/invoicing' },
       { icon: 'pricetags', color: '#ec4899', title: 'Promo Codes', desc: 'Coupons & promos', route: '/(tabs)/promo-codes' },
+      { icon: 'card', color: '#0891b2', title: 'Payments', desc: 'Collections & refunds', route: '/(tabs)/payments' },
+      { icon: 'diamond', color: '#7c3aed', title: 'Subscription', desc: 'Plan, usage & invoices', route: '/(tabs)/subscription' },
     ],
   },
   {
@@ -283,6 +299,10 @@ const SECTIONS = [
       { icon: 'ban', color: '#ef4444', title: 'Auto-86 Board', desc: "86'd items by channel", route: '/(tabs)/auto-86' },
       { icon: 'globe', color: '#6366f1', title: 'ONDC', desc: 'ONDC network', route: '/(tabs)/ondc' },
       { icon: 'megaphone', color: '#ec4899', title: 'Leads', desc: 'Sales pipeline', route: '/(tabs)/leads' },
+      { icon: 'notifications', color: '#f97316', title: 'Announcements', desc: 'Platform updates', route: '/(tabs)/announcements' },
+      { icon: 'toggle', color: '#059669', title: 'Feature Access', desc: 'Plan features & limits', route: '/(tabs)/feature-access' },
+      { icon: 'globe-outline', color: '#dc2626', title: 'Online & QR Orders', desc: 'Aggregator + table QR inbox', route: '/(tabs)/online-orders' },
+      { icon: 'bicycle', color: '#0284c7', title: 'Delivery Dispatch', desc: 'Courier quote & tracking', route: '/(tabs)/delivery-dispatch' },
     ],
   },
 ];
@@ -356,6 +376,10 @@ function FeatureCard({ item, comingSoon }) {
 
 export default function MoreScreen() {
   const insets = useSafeAreaInsets();
+  const { user } = useAuth();
+  // Menu follows the server-assigned role: floor roles don't see finance /
+  // back-office entries they cannot use (backend still enforces access).
+  const sections = filterMoreSections(user?.role, SECTIONS);
 
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
@@ -365,7 +389,7 @@ export default function MoreScreen() {
       <View style={styles.header}>
         <View>
           <Text style={styles.headerTitle}>More</Text>
-          <Text style={styles.headerSubtitle}>All features in one place</Text>
+          <Text style={styles.headerSubtitle}>{roleLabel(user?.role)} · features for your role</Text>
         </View>
       </View>
 
@@ -378,7 +402,7 @@ export default function MoreScreen() {
         ]}
         showsVerticalScrollIndicator={false}
       >
-        {SECTIONS.map((section) => (
+        {sections.map((section) => (
           <View key={section.title} style={styles.section}>
             {/* Section header */}
             <View style={styles.sectionHeader}>

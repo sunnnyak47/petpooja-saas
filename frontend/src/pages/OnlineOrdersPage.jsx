@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
-import api, { SOCKET_URL } from '../lib/api';
+import api from '../lib/api';
 import toast from 'react-hot-toast';
 import {
   ShoppingBag, Globe, CheckCircle2, XCircle,
@@ -11,7 +11,7 @@ import {
   Download, History, Search, Filter,
   ChevronRight, Timer, Settings2, ExternalLink
 } from 'lucide-react';
-import { io } from 'socket.io-client';
+import { connectOutletSocket } from '../lib/socket';
 import { useRegion } from '../hooks/useRegion';
 import { useCurrency } from '../hooks/useCurrency';
 
@@ -224,11 +224,8 @@ export default function OnlineOrdersPage() {
   // Room join is via the `join_outlet` event; auth token via handshake `auth.token`.
   useEffect(() => {
     if (!outletId || !token) return;
-    const socket = io(`${SOCKET_URL}/orders`, { auth: { token }, path: '/socket.io' });
+    const socket = connectOutletSocket('/orders', outletId);
     socketRef.current = socket;
-    socket.on('connect', () => {
-      socket.emit('join_outlet', outletId);
-    });
     socket.on('new_online_order', (payload) => {
       if (soundEnabledRef.current) notificationSound.current.play().catch(() => {});
       queryClient.invalidateQueries({ queryKey: ['agg-orders-active', outletId] });
@@ -245,7 +242,7 @@ export default function OnlineOrdersPage() {
   const acceptMutation = useMutation({
     mutationFn: ({ id, prepTime }) => api.post(`/aggregators/orders/${id}/accept`, { prep_time: prepTime }),
     onSuccess: () => {
-      queryClient.invalidateQueries(['agg-orders-active', outletId]);
+      queryClient.invalidateQueries({ queryKey: ['agg-orders-active', outletId] });
       toast.success('Order accepted');
     },
     onError: () => toast.error('Failed to accept order'),
@@ -262,7 +259,7 @@ export default function OnlineOrdersPage() {
   const rejectMutation = useMutation({
     mutationFn: (id) => api.post(`/aggregators/orders/${id}/reject`, { reason: 'Rejected by restaurant' }),
     onSuccess: () => {
-      queryClient.invalidateQueries(['agg-orders-active', outletId]);
+      queryClient.invalidateQueries({ queryKey: ['agg-orders-active', outletId] });
       toast.success('Order rejected');
     },
     onError: () => toast.error('Failed to reject order'),
@@ -271,7 +268,7 @@ export default function OnlineOrdersPage() {
   const readyMutation = useMutation({
     mutationFn: (id) => api.post(`/aggregators/orders/${id}/ready`),
     onSuccess: () => {
-      queryClient.invalidateQueries(['agg-orders-active', outletId]);
+      queryClient.invalidateQueries({ queryKey: ['agg-orders-active', outletId] });
       toast.success('Order marked ready for pickup');
     },
     onError: () => toast.error('Failed to update order'),

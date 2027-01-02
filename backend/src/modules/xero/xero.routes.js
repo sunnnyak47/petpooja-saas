@@ -8,10 +8,11 @@ const express = require('express');
 const router = express.Router();
 const xeroService = require('./xero.service');
 const { authenticate } = require('../../middleware/auth.middleware');
+const { enforceOutletScope } = require('../../middleware/rbac.middleware');
 const { sendSuccess, sendError } = require('../../utils/response');
 
 /** GET /api/xero/connection */
-router.get('/connection', authenticate, async (req, res) => {
+router.get('/connection', authenticate, enforceOutletScope, async (req, res) => {
   try {
     const outletId = req.user.outlet_id;
     const data = await xeroService.getConnection(outletId);
@@ -22,7 +23,7 @@ router.get('/connection', authenticate, async (req, res) => {
 });
 
 /** GET /api/xero/overview?range=month|quarter|year|all */
-router.get('/overview', authenticate, async (req, res) => {
+router.get('/overview', authenticate, enforceOutletScope, async (req, res) => {
   try {
     const outletId = req.user.outlet_id;
     const range = req.query.range || 'year';
@@ -34,7 +35,7 @@ router.get('/overview', authenticate, async (req, res) => {
 });
 
 /** GET /api/xero/profit-loss?range=month|quarter|year|all */
-router.get('/profit-loss', authenticate, async (req, res) => {
+router.get('/profit-loss', authenticate, enforceOutletScope, async (req, res) => {
   try {
     const outletId = req.user.outlet_id;
     const range = req.query.range || 'year';
@@ -46,7 +47,7 @@ router.get('/profit-loss', authenticate, async (req, res) => {
 });
 
 /** GET /api/xero/expenses?range=month|quarter|year|all */
-router.get('/expenses', authenticate, async (req, res) => {
+router.get('/expenses', authenticate, enforceOutletScope, async (req, res) => {
   try {
     const outletId = req.user.outlet_id;
     const range = req.query.range || 'year';
@@ -58,7 +59,7 @@ router.get('/expenses', authenticate, async (req, res) => {
 });
 
 /** GET /api/xero/labour?range=month|quarter|year|all */
-router.get('/labour', authenticate, async (req, res) => {
+router.get('/labour', authenticate, enforceOutletScope, async (req, res) => {
   try {
     const outletId = req.user.outlet_id;
     const range = req.query.range || 'year';
@@ -70,7 +71,7 @@ router.get('/labour', authenticate, async (req, res) => {
 });
 
 /** GET /api/xero/seasonal */
-router.get('/seasonal', authenticate, async (req, res) => {
+router.get('/seasonal', authenticate, enforceOutletScope, async (req, res) => {
   try {
     const outletId = req.user.outlet_id;
     const data = await xeroService.getSeasonalInsights(outletId);
@@ -81,7 +82,7 @@ router.get('/seasonal', authenticate, async (req, res) => {
 });
 
 /** GET /api/xero/bank-cashflow?range=month|quarter|year|all */
-router.get('/bank-cashflow', authenticate, async (req, res) => {
+router.get('/bank-cashflow', authenticate, enforceOutletScope, async (req, res) => {
   try {
     const outletId = req.user.outlet_id;
     const range = req.query.range || 'all';
@@ -93,7 +94,7 @@ router.get('/bank-cashflow', authenticate, async (req, res) => {
 });
 
 /** GET /api/xero/balance-sheet?range=month|quarter|year|all */
-router.get('/balance-sheet', authenticate, async (req, res) => {
+router.get('/balance-sheet', authenticate, enforceOutletScope, async (req, res) => {
   try {
     const outletId = req.user.outlet_id;
     const range = req.query.range || 'all';
@@ -105,7 +106,7 @@ router.get('/balance-sheet', authenticate, async (req, res) => {
 });
 
 /** GET /api/xero/invoices?range=month|quarter|year|all */
-router.get('/invoices', authenticate, async (req, res) => {
+router.get('/invoices', authenticate, enforceOutletScope, async (req, res) => {
   try {
     const outletId = req.user.outlet_id;
     const range = req.query.range || 'all';
@@ -117,7 +118,7 @@ router.get('/invoices', authenticate, async (req, res) => {
 });
 
 /** GET /api/xero/bas-returns */
-router.get('/bas-returns', authenticate, async (req, res) => {
+router.get('/bas-returns', authenticate, enforceOutletScope, async (req, res) => {
   try {
     const outletId = req.user.outlet_id;
     const data = await xeroService.getBASReturns(outletId);
@@ -128,7 +129,7 @@ router.get('/bas-returns', authenticate, async (req, res) => {
 });
 
 /** GET /api/xero/contacts */
-router.get('/contacts', authenticate, async (req, res) => {
+router.get('/contacts', authenticate, enforceOutletScope, async (req, res) => {
   try {
     const outletId = req.user.outlet_id;
     const data = await xeroService.getContactsAnalysis(outletId);
@@ -139,7 +140,7 @@ router.get('/contacts', authenticate, async (req, res) => {
 });
 
 /** GET /api/xero/tracking?range=month|quarter|year|all */
-router.get('/tracking', authenticate, async (req, res) => {
+router.get('/tracking', authenticate, enforceOutletScope, async (req, res) => {
   try {
     const outletId = req.user.outlet_id;
     const range = req.query.range || 'all';
@@ -151,7 +152,7 @@ router.get('/tracking', authenticate, async (req, res) => {
 });
 
 /** GET /api/xero/predictions */
-router.get('/predictions', authenticate, async (req, res) => {
+router.get('/predictions', authenticate, enforceOutletScope, async (req, res) => {
   try {
     const outletId = req.user.outlet_id;
     const data = await xeroService.getPredictions(outletId);
@@ -166,7 +167,7 @@ router.get('/predictions', authenticate, async (req, res) => {
  * Seeds 3 years of realistic demo financial data for the outlet.
  * Safe to call multiple times — skips if a connection already exists.
  */
-router.post('/seed-demo', authenticate, async (req, res) => {
+router.post('/seed-demo', authenticate, enforceOutletScope, async (req, res) => {
   try {
     const outletId = req.user.outlet_id;
     const result = await xeroService.seedDemoData(outletId);
@@ -177,7 +178,7 @@ router.post('/seed-demo', authenticate, async (req, res) => {
 });
 
 /** DELETE /api/xero/demo — Remove demo data so it can be re-seeded */
-router.delete('/demo', authenticate, async (req, res) => {
+router.delete('/demo', authenticate, enforceOutletScope, async (req, res) => {
   try {
     const outletId = req.user.outlet_id;
     await xeroService.clearDemoData(outletId);

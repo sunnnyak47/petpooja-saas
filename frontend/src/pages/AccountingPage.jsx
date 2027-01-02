@@ -8,6 +8,7 @@
  * envelope { success, data, message } lands at `r.data`, and the real payload
  * is `r.data.data`.
  */
+import { outletNow, todayKey, ymd } from '../lib/outletDate';
 import { useState, useEffect } from 'react';
 import { useSelector } from 'react-redux';
 import { useSearchParams } from 'react-router-dom';
@@ -31,18 +32,17 @@ function fmtAUD(v) {
 }
 
 /* ── Date helpers ──────────────────────────────────────────────────────────── */
-const today = () => new Date().toISOString().split('T')[0];
-const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString().split('T')[0];
-const iso = (d) => d.toISOString().split('T')[0];
+const today = () => todayKey();
+const daysAgo = (n) => todayKey(-n);
 const quarterStart = () => {
-  const n = new Date();
+  const n = outletNow();
   const q = Math.floor(n.getMonth() / 3) * 3;
-  return iso(new Date(n.getFullYear(), q, 1));
+  return ymd(new Date(n.getFullYear(), q, 1));
 };
 const quarterEnd = () => {
-  const n = new Date();
+  const n = outletNow();
   const q = Math.floor(n.getMonth() / 3) * 3;
-  return iso(new Date(n.getFullYear(), q + 3, 0));
+  return ymd(new Date(n.getFullYear(), q + 3, 0));
 };
 
 /* ── Account-type colour map ───────────────────────────────────────────────── */

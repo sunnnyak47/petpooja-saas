@@ -1,5 +1,7 @@
 const { getDbClient } = require('../../config/database');
 const https = require('https');
+const { parseMenuText } = require('./menu-text-parser');
+const { australianTimezone } = require('../../utils/timezone');
 const logger = require('../../config/logger');
 
 /**
@@ -36,7 +38,7 @@ async function getWizardStatus(headOfficeId, outletId) {
     current_step: parseInt(currentStepSetting?.setting_value) || 1,
     completed_steps: completedSteps,
     setup_completed: headOffice?.setup_completed ?? false,
-    wizard_data: {},
+    wizard_data: await readWizardData(prisma, outletId),
   };
 }
 
@@ -119,7 +121,7 @@ async function saveWizardStep(headOfficeId, outletId, step, data) {
 
 /**
  * Use Groq (llama-3.3-70b-versatile) to parse raw menu text into structured items.
- * Falls back to sample items when the API key is missing or the call fails.
+ * Falls back to the plain-text parser when the API key is missing or the call fails.
  */
 // Coerce any veg/non-veg variant (hyphen, space, casing) to the canonical
 // enum the DB + menu validation expect: 'veg' | 'non_veg' | 'egg'.
@@ -131,40 +133,13 @@ function normalizeFoodType(v) {
 }
 
 async function parseMenuWithAI(menuText, currency = 'INR') {
-  const fallback = [
-    {
-      name: 'Veg Thali',
-      price: 150,
-      category: 'Main Course',
-      food_type: 'veg',
-      variants: [],
-      description: 'Sample item',
-    },
-    {
-      name: 'Chicken Biryani',
-      price: 280,
-      category: 'Rice',
-      food_type: 'non_veg',
-      variants: [
-        { name: 'Half', price: 180 },
-        { name: 'Full', price: 280 },
-      ],
-      description: 'Aromatic rice',
-    },
-    {
-      name: 'Cold Coffee',
-      price: 90,
-      category: 'Beverages',
-      food_type: 'veg',
-      variants: [],
-      description: 'Chilled coffee',
-    },
-  ];
+  // Never invent dishes: without AI, import exactly what was typed.
+  const fallback = parseMenuText(menuText);
 
   try {
     const apiKey = process.env.GROQ_API_KEY;
     if (!apiKey) {
-      logger.warn('GROQ_API_KEY not set — returning fallback menu items');
+      logger.warn('GROQ_API_KEY not set — using the plain-text menu parser');
       return fallback;
     }
 
@@ -201,6 +176,7 @@ async function parseMenuWithAI(menuText, currency = 'INR') {
         res.on('end', () => resolve(data));
       });
 
+      req.setTimeout(20000, () => req.destroy(new Error('Menu AI timed out')));
       req.on('error', reject);
       req.write(body);
       req.end();
@@ -209,7 +185,7 @@ async function parseMenuWithAI(menuText, currency = 'INR') {
     const parsed = JSON.parse(responseText);
     const content = parsed?.choices?.[0]?.message?.content;
     const menuJson = JSON.parse(content);
-    return menuJson.items || fallback;
+    return Array.isArray(menuJson.items) && menuJson.items.length ? menuJson.items : fallback;
   } catch (err) {
     logger.error('parseMenuWithAI error:', err);
     return fallback;
@@ -278,6 +254,10 @@ async function provisionFromWizard(prisma, headOfficeId, outletId) {
       if (d.step2?.phone) outletData.phone = String(d.step2.phone).slice(0, 15);
       if (d.step1?.gstin) outletData.gstin = String(d.step1.gstin).slice(0, 20);
       if (d.step1?.abn) outletData.abn = String(d.step1.abn).replace(/\s/g, '').slice(0, 11);
+      if (locale.country === 'Australia') {
+        const tz = australianTimezone({ city: outletData.city });
+        if (tz) outletData.timezone = tz;
+      }
       await prisma.outlet.update({ where: { id: outletId }, data: outletData });
       summary.outlet = true;
     }
@@ -341,7 +321,7 @@ async function provisionFromWizard(prisma, headOfficeId, outletId) {
     const members = Array.isArray(d.step4?.staff_members) ? d.step4.staff_members : [];
     if (members.length) {
       const bcrypt = require('bcryptjs');
-      const roleMap = { manager: 'manager', cashier: 'cashier', captain: 'cashier', chef: 'cashier', 'kot screen': 'cashier' };
+      const roleMap = { manager: 'manager', cashier: 'cashier', captain: 'waiter', waiter: 'waiter', chef: 'kitchen_staff', 'kot screen': 'kitchen_staff' };
       for (const m of members) {
         const fullName = String(m.name || '').trim();
         const phone = String(m.phone || '').trim();
@@ -351,7 +331,12 @@ async function provisionFromWizard(prisma, headOfficeId, outletId) {
           if (dup) continue; // already exists
         }
         const roleName = roleMap[String(m.role || '').toLowerCase()] || 'cashier';
-        const hash = await bcrypt.hash(`Staff@${(m.pin && String(m.pin).length === 4) ? m.pin : '1234'}`, 12);
+        // No default PIN/password: without an owner-supplied PIN, use a
+        // strong random password instead of a predictable one.
+        const rawPassword = (m.pin && String(m.pin).length === 4)
+          ? `Staff@${m.pin}`
+          : `Aa1@${require('crypto').randomBytes(12).toString('hex')}`;
+        const hash = await bcrypt.hash(rawPassword, 12);
         await prisma.$transaction(async (tx) => {
           const user = await tx.user.create({
             data: { full_name: fullName, phone: phone || `pos_${Date.now()}_${summary.staff}`, password_hash: hash },

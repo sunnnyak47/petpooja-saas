@@ -1,12 +1,14 @@
+import { saveOutletPrefs } from '../lib/outletPrefs';
+import { outletNow } from '../lib/outletDate';
 import { useState, useEffect, useRef } from 'react';
 import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
+import { useQueryClient } from '@tanstack/react-query';
 import { useCurrency } from '../hooks/useCurrency';
 import { useRegion } from '../hooks/useRegion';
-import { io } from 'socket.io-client';
+import { connectOutletSocket } from '../lib/socket';
 import { logout, updateUser } from '../store/slices/authSlice';
 import api from '../lib/api';
-import { SOCKET_URL } from '../lib/api';
 import { useTheme } from '../themes/ThemeContext';
 import {
   LayoutDashboard, ShoppingCart, ClipboardList, UtensilsCrossed,
@@ -131,7 +133,6 @@ const ownerNav = [
   { path: '/delivery',          label: 'Own Delivery',     icon: Truck, feature: 'payments' },
   { path: '/86-board',          label: '86 Board',         icon: CircleSlash, feature: 'menu' },
   { path: '/channel-analytics', label: 'Channel Analytics', icon: PieChart, feature: 'reports' },
-  { path: '/chain-health',     label: 'Health Score',     icon: HeartPulse },
 
   // ── Finance: accounting suite + billing ──
   ...financeSection,
@@ -212,6 +213,7 @@ function isFeatureEnabled(user, featureKey) {
 }
 
 export default function DashboardLayout() {
+  const queryClient = useQueryClient();
   const { toggleTheme, isDark } = useTheme();
   const [collapsed, setCollapsed] = useState(false);
   const [openGroups, setOpenGroups] = useState({}); // expandable nav sub-menus (e.g. Accounting)
@@ -270,20 +272,38 @@ export default function DashboardLayout() {
     }
   }, [user]);
 
+  // Keep this outlet's settings on the device for every screen, online or not.
   useEffect(() => {
     if (!user?.outlet_id || !token) return;
-    const socket = io(`${SOCKET_URL}/orders`, {
-      auth: { token }, transports: ['websocket'],
-    });
-    socket.on('connect', () => socket.emit('join_outlet', user.outlet_id));
+    api.get(`/ho/settings?outlet_id=${user.outlet_id}`)
+      .then((r) => saveOutletPrefs(user.outlet_id, r?.data))
+      .catch(() => { /* offline: the last copy stays in use */ });
+  }, [user?.outlet_id, token]);
+
+  useEffect(() => {
+    if (!user?.outlet_id || !token) return;
+    const socket = connectOutletSocket('/orders', user.outlet_id);
     socket.on('new_online_order', (d) => setPendingOrders((p) => [...p, d]));
     socket.on('new_online_order_cleared', (d) =>
       setPendingOrders((p) => p.filter((o) =>
         (o.order_id || o.id) !== (d.order_id || d.id)
       ))
     );
-    return () => socket.disconnect();
-  }, [user?.outlet_id, token]);
+    // Any order or table change: refresh table state on screen and, on desktop,
+    // copy it to the device so open bills can still be settled if the internet
+    // drops a moment later.
+    let timer;
+    const liveChange = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        queryClient.invalidateQueries({ queryKey: ['tables'] });
+        window.electron?.refreshLiveOrders?.(user.outlet_id)?.catch(() => {});
+      }, 800);
+    };
+    ['connect', 'new_order', 'order_status_change', 'order_partial_payment', 'order_complete',
+      'table_status_change', 'tables_changed'].forEach((event) => socket.on(event, liveChange));
+    return () => { clearTimeout(timer); socket.disconnect(); };
+  }, [user?.outlet_id, token, queryClient]);
 
   const handleLogout = () => { dispatch(logout()); navigate('/login'); };
 
@@ -307,10 +327,14 @@ export default function DashboardLayout() {
       return next && !next.section;
     });
   })();
-  const showWizard = user?.role === 'owner' && user?.head_office && !(user?.head_office?.setup_completed);
-  const outletName = user?.outlet?.name || 'MS-RM System';
+  // One setup surface at a time: the full onboarding page, else the quick
+  // wizard, else the product-tour welcome.
+  const onOnboarding = location.pathname === '/onboarding';
+  const needsSetup = user?.role === 'owner' && user?.head_office && !(user?.head_office?.setup_completed);
+  const showWizard = needsSetup && !onOnboarding;
+  const outletName = user?.outlet?.name || 'MSRM';
   // Sidebar branding: a chain's own name/logo for tenant users; platform default for super_admin.
-  const brandName = user?.role === 'super_admin' ? 'MS-RM System' : (user?.head_office?.name || 'MS-RM System');
+  const brandName = user?.role === 'super_admin' ? 'MSRM' : (user?.head_office?.name || 'MSRM');
   const brandLogo = user?.role === 'super_admin' ? '' : (user?.head_office?.logo_url || user?.logo_url || '');
 
   return (
@@ -558,7 +582,7 @@ export default function DashboardLayout() {
               <div>
                 <p className="text-sm font-semibold leading-tight" style={{ color: 'var(--text-primary)' }}>{outletName}</p>
                 <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                  {new Date().toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })}
+                  {outletNow().toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })}
                 </p>
               </div>
             </div>
@@ -605,7 +629,7 @@ export default function DashboardLayout() {
       <AutoFreeTableManager />
     </div>
     <TourAutoRunner />
-    <WelcomeModal />
+    {!needsSetup && !onOnboarding && <WelcomeModal />}
     <AssistantPanel />
     </TourProvider>
   );

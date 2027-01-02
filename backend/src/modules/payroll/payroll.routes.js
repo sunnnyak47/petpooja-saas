@@ -28,4 +28,11 @@ router.get('/pay-runs/:id', authenticate, enforceOutletScope, VIEW, c.get);
 router.post('/pay-runs', authenticate, enforceOutletScope, MANAGE, validate(v.createPayRunSchema), c.create);
 router.post('/pay-runs/:id/finalise', authenticate, enforceOutletScope, MANAGE, validate(v.finalisePayRunSchema), c.finalise);
 
+/* ── Country switch + India payroll (Batch 3B; calculation aid, CA review) ── */
+router.get('/config', authenticate, enforceOutletScope, VIEW, c.getConfig);
+router.put('/config', authenticate, enforceOutletScope, MANAGE, validate(v.payrollConfigSchema), c.saveConfig);
+router.post('/india/monthly-run', authenticate, enforceOutletScope, MANAGE, validate(v.indiaMonthlyRunSchema), c.indiaMonthlyRun);
+router.get('/pay-runs/:id/payslips/:payslipId.pdf', authenticate, enforceOutletScope, VIEW, c.downloadPayslipPdf);
+router.get('/pay-runs/:id/register.csv', authenticate, enforceOutletScope, VIEW, c.downloadRegisterCsv);
+
 module.exports = router;

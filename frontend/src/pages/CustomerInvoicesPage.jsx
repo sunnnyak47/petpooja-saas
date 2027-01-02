@@ -3,6 +3,7 @@
  * Route: /customer-invoices (registered separately)
  * Issue and track AR invoices: create draft → issue (post AR journal) → mark paid / void.
  */
+import { todayKey } from '../lib/outletDate';
 import { useState, useMemo } from 'react';
 import { useSelector } from 'react-redux';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -72,8 +73,8 @@ function EmptyState({ message }) {
 const inputStyle = { background: 'var(--bg-secondary)', borderColor: 'var(--border)', color: 'var(--text-primary)' };
 const labelClass = 'text-xs font-semibold uppercase tracking-wide';
 
-const todayISO = () => new Date().toISOString().split('T')[0];
-const plus30ISO = () => new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
+const todayISO = () => todayKey();
+const plus30ISO = () => todayKey(30);
 
 const fmtDate = (d) => {
   if (!d) return '—';
@@ -89,7 +90,7 @@ export default function CustomerInvoicesPage() {
   const { user } = useSelector(s => s.auth);
   const outletId = user?.outlet_id;
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = todayKey();
   const [showForm, setShowForm] = useState(false);
   const [busyId, setBusyId] = useState(null);          // row action in-flight
   const [creating, setCreating] = useState(false);

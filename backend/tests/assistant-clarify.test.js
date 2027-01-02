@@ -56,14 +56,14 @@ describe('clarify-before-read', () => {
     expect(res.tool).toBe('customer_lookup');
     expect(res.source).not.toBe('clarify');
     expect(res.clarify).toBeUndefined();
-    expect(mockCustomer.listCustomers).toHaveBeenCalledWith('o1', { search: 'John Smith', limit: 1 }, null);
+    expect(mockCustomer.listCustomers).toHaveBeenCalledWith('o1', { search: 'John Smith', limit: 1 }, { role: 'owner', head_office_id: null });
     expect(res.answer).toMatch(/John Smith/);
   });
 
   test('a phone number counts as naming the customer (no clarify)', async () => {
     const res = await assistant.ask(OWNER, 'look up customer 0400 111 222');
     expect(res.source).not.toBe('clarify');
-    expect(mockCustomer.listCustomers).toHaveBeenCalledWith('o1', { search: '0400111222', limit: 1 }, null);
+    expect(mockCustomer.listCustomers).toHaveBeenCalledWith('o1', { search: '0400111222', limit: 1 }, { role: 'owner', head_office_id: null });
   });
 
   test('a tool without a clarify hook never returns clarify', async () => {

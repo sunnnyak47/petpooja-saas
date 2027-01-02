@@ -24,6 +24,7 @@ export default function Modal({ isOpen, onClose, title, size = 'md', children })
       onClick={onClose}
     >
       <div
+        role="dialog" aria-modal="true" aria-label={title}
         className={`rounded-2xl border w-full ${sizeClasses[size] || sizeClasses.md} shadow-2xl max-h-[90vh] overflow-y-auto`}
         style={{ background: 'var(--bg-card)', borderColor: 'var(--border)' }}
         onClick={(e) => e.stopPropagation()}
@@ -34,7 +35,7 @@ export default function Modal({ isOpen, onClose, title, size = 'md', children })
         >
           <h2 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>{title}</h2>
           <button
-            onClick={onClose}
+            onClick={onClose} aria-label="Close dialog"
             className="p-1.5 rounded-lg transition-colors"
             style={{ color: 'var(--text-secondary)' }}
             onMouseEnter={e => { e.currentTarget.style.background = 'var(--bg-hover)'; e.currentTarget.style.color = 'var(--text-primary)'; }}

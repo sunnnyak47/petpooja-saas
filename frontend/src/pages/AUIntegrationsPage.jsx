@@ -1,8 +1,10 @@
+import { todayKey } from '../lib/outletDate';
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 import api from '../lib/api';
 import toast from 'react-hot-toast';
+import SimulationBanner from '../components/SimulationBanner';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle, XCircle, ArrowRight, X, Globe, Star, RefreshCw, ExternalLink, MessageSquare, TrendingUp, Download, FileSpreadsheet, Calculator, DownloadCloud, LineChart, CreditCard } from 'lucide-react';
 
@@ -71,8 +73,8 @@ export default function AUIntegrationsPage() {
   const [myobExportType, setMyobExportType] = useState('sales');
   const [myobExportModal, setMyobExportModal] = useState(false);
   const [exportDateRange, setExportDateRange] = useState({
-    from: new Date(Date.now() - 7 * 86400000).toISOString().split('T')[0],
-    to: new Date().toISOString().split('T')[0],
+    from: todayKey(-7),
+    to: todayKey(),
   });
 
   const { data: status = {} } = useQuery({
@@ -130,7 +132,7 @@ export default function AUIntegrationsPage() {
         window.open(data.url, '_blank', 'width=600,height=700');
         toast.success('Xero login window opened — complete authorization there');
       } else {
-        toast('Xero OAuth not configured — using mock mode');
+        toast.error('Xero is not configured on this server yet — nothing was connected.', { duration: 6000 });
       }
     },
     onError: e => toast.error(e?.response?.data?.message || 'Failed to start Xero OAuth'),
@@ -201,7 +203,7 @@ export default function AUIntegrationsPage() {
   const connectMut = useMutation({
     mutationFn: ({ type, data }) => api.post(`/integrations/au/${type.replace('_', '-')}/connect`, { ...data, outlet_id: outletId }),
     onSuccess: (_, { type }) => {
-      qc.invalidateQueries(['au-integrations']);
+      qc.invalidateQueries({ queryKey: ['au-integrations'] });
       toast.success(`${INTEGRATIONS_META[type]?.name} connected!`);
       setConnectModal(null);
       setFormData({});
@@ -212,7 +214,7 @@ export default function AUIntegrationsPage() {
   const disconnectMut = useMutation({
     mutationFn: (type) => api.delete(`/integrations/au/${type.replace('_', '-')}/disconnect`, { data: { outlet_id: outletId } }),
     onSuccess: (_, type) => {
-      qc.invalidateQueries(['au-integrations']);
+      qc.invalidateQueries({ queryKey: ['au-integrations'] });
       toast.success(`${INTEGRATIONS_META[type]?.name} disconnected`);
     },
     onError: e => toast.error(e.message),
@@ -221,13 +223,13 @@ export default function AUIntegrationsPage() {
   const exportXeroMut = useMutation({
     mutationFn: () => api.post('/integrations/au/xero/export-sales', {
       outlet_id: outletId,
-      from_date: new Date(Date.now() - 7 * 86400000).toISOString().split('T')[0],
-      to_date: new Date().toISOString().split('T')[0],
+      from_date: todayKey(-7),
+      to_date: todayKey(),
     }).then(r => r.data),
     onSuccess: d => {
-      const msg = d?.mock ? 'Mock sync' : 'Synced';
-      toast.success(`${msg}: ${d.exported} orders across ${d.days} day(s) to Xero`);
-      qc.invalidateQueries(['au-integrations']);
+      if (d?.mock) toast.error('Xero is not configured — no orders were synced to Xero.', { duration: 6000 });
+      else toast.success(`Synced: ${d.exported} orders across ${d.days} day(s) to Xero`);
+      qc.invalidateQueries({ queryKey: ['au-integrations'] });
     },
     onError: e => toast.error(e?.response?.data?.message || 'Xero sync failed'),
   });
@@ -237,7 +239,7 @@ export default function AUIntegrationsPage() {
     mutationFn: () => api.post('/integrations/au/xero/sync-full', {}).then(r => r.data),
     onSuccess: () => {
       toast.success('Importing financial data from Xero — analytics & predictions will refresh shortly');
-      qc.invalidateQueries(['au-integrations']);
+      qc.invalidateQueries({ queryKey: ['au-integrations'] });
     },
     onError: e => toast.error(e?.response?.data?.message || 'Xero import failed'),
   });
@@ -281,7 +283,13 @@ export default function AUIntegrationsPage() {
 
   const replyMut = useMutation({
     mutationFn: ({ review_id, reply_text }) => api.post('/integrations/au/google-reviews/reply', { review_id, reply_text }),
-    onSuccess: () => { toast.success('Reply posted to Google!'); setReviewReply(null); setReplyText(''); },
+    onSuccess: (res) => {
+      // Backend Google Reviews is demo data until the Google Business Profile
+      // API is connected — never claim a reply reached Google unless it says so.
+      if (res?.data?.mock === false || res?.mock === false) toast.success('Reply posted to Google!');
+      else toast('Demo mode: reply was NOT posted to Google (integration not live yet).', { icon: '⚠️', duration: 5000 });
+      setReviewReply(null); setReplyText('');
+    },
     onError: e => toast.error(e.message),
   });
 
@@ -456,8 +464,15 @@ export default function AUIntegrationsPage() {
         })}
       </div>
 
-      {/* Google Reviews Panel */}
-      {status?.google_reviews?.connected && reviews?.reviews?.length > 0 && (
+      {/* Google Reviews — honest not-configured state (no GBP client yet) */}
+      {reviews && reviews.configured === false && (
+        <SimulationBanner title="Google Reviews:">
+          Not connected — the Google Business Profile integration is not live
+          yet, so no reviews are shown and replies cannot be posted. Any
+          business/place details you save are stored for when it launches.
+        </SimulationBanner>
+      )}
+      {reviews?.reviews?.length > 0 && (
         <div className="rounded-2xl border" style={{ background: 'var(--bg-card)', borderColor: 'var(--border)' }}>
           <div className="p-5 border-b flex items-center justify-between" style={{ borderColor: 'var(--border)' }}>
             <div>

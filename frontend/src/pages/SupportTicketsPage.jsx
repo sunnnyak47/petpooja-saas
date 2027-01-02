@@ -5,6 +5,7 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
+import toast from 'react-hot-toast';
 import {
   MessageSquare, AlertCircle, CheckCircle2, Clock, AlertTriangle,
   ChevronRight, X, Send, Search, Plus, Filter, ArrowLeft, Shield
@@ -64,7 +65,7 @@ function NewTicketForm({ onClose, onCreated }) {
       const res = await api.post('/superadmin/support-tickets', form);
       onCreated(res.data);
       onClose();
-    } catch(e) { alert(e?.response?.data?.message || 'Failed to create ticket'); }
+    } catch(e) { toast.error(e?.response?.data?.message || 'Failed to create ticket'); }
     setLoading(false);
   };
 
@@ -139,18 +140,18 @@ function TicketDetail({ ticket, onClose, onUpdate }) {
     try {
       await api.post(`/superadmin/support-tickets/${ticket.id}/reply`, { from: 'admin', body: replyText });
       setReplyText('');
-      qc.invalidateQueries(['support-tickets']);
+      qc.invalidateQueries({ queryKey: ['support-tickets'] });
       onUpdate();
-    } catch(e) { alert('Failed to send reply'); }
+    } catch(e) { toast.error('Failed to send reply'); }
     setSending(false);
   };
 
   const handleStatus = async (status) => {
     try {
       await api.patch(`/superadmin/support-tickets/${ticket.id}`, { status });
-      qc.invalidateQueries(['support-tickets']);
+      qc.invalidateQueries({ queryKey: ['support-tickets'] });
       onUpdate();
-    } catch(e) { alert('Failed to update status'); }
+    } catch(e) { toast.error('Failed to update status'); }
   };
 
   return (
@@ -367,7 +368,7 @@ export default function SupportTicketsPage() {
         <TicketDetail ticket={selectedTicket} onClose={() => setSelected(null)} onUpdate={refetch} />
       )}
       {showNew && (
-        <NewTicketForm onClose={() => setShowNew(false)} onCreated={() => { qc.invalidateQueries(['support-tickets']); }} />
+        <NewTicketForm onClose={() => setShowNew(false)} onCreated={() => { qc.invalidateQueries({ queryKey: ['support-tickets'] }); }} />
       )}
     </div>
   );

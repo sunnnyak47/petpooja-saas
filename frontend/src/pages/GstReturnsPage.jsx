@@ -5,6 +5,7 @@
  *   GET /gst/gstr1?outlet_id&from&to  → { period, gstin, b2cs[], hsn[], docs, totals }
  *   GET /gst/gstr3b?outlet_id&from&to → { period, gstin, section_3_1_a, section_3_1_c|null, section_4_itc, tax_payable, notes[] }
  */
+import { outletNow, todayKey, ymd } from '../lib/outletDate';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -17,13 +18,13 @@ const inr = n =>
 
 function startOfMonth(d) {
   const x = new Date(d.getFullYear(), d.getMonth(), 1);
-  return x.toISOString().split('T')[0];
+  return ymd(x);
 }
 function endOfMonth(d) {
   const x = new Date(d.getFullYear(), d.getMonth() + 1, 0);
-  return x.toISOString().split('T')[0];
+  return ymd(x);
 }
-const TODAY = () => new Date().toISOString().split('T')[0];
+const TODAY = () => todayKey();
 
 /* ── Primitives (mirror BusinessHealthPage) ────────────────────────────────── */
 function Card({ children, className = '', style = {} }) {
@@ -86,21 +87,41 @@ const TABS = [
 ];
 
 /* ═══════════════════════════════════════════════════════════════════════════ */
+/* Server GSTR-1 export in GSTN offline-tool shape (JSON) or flattened CSV.
+   CA-review file, not filing-ready — label says so in the UI. */
+async function downloadGstr1Export(format, outletId, from, to) {
+  const res = await api.get(
+    `/gst/gstr1/export?format=${format}&outlet_id=${outletId || ''}&from=${from}&to=${to}`,
+    { responseType: 'blob' }
+  );
+  const blob = new Blob([res?.data ?? res], {
+    type: format === 'csv' ? 'text/csv' : 'application/json',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `GSTR1-CA-REVIEW-${from}-to-${to}.${format}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 export default function GstReturnsPage() {
   const { user } = useSelector(s => s.auth);
   const outletId = user?.outlet_id;
 
   const [activeTab, setActiveTab] = useState('gstr1');
-  const now = new Date();
+  const now = outletNow();
   const [range, setRange] = useState({ from: startOfMonth(now), to: TODAY() });
   const { from, to } = range;
 
   const setThisMonth = () => {
-    const d = new Date();
+    const d = outletNow();
     setRange({ from: startOfMonth(d), to: TODAY() });
   };
   const setLastMonth = () => {
-    const d = new Date();
+    const d = outletNow();
     const last = new Date(d.getFullYear(), d.getMonth() - 1, 1);
     setRange({ from: startOfMonth(last), to: endOfMonth(last) });
   };
@@ -138,13 +159,13 @@ export default function GstReturnsPage() {
       <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-wrap">
         <div className="inline-flex rounded-md border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
           {[
-            { label: 'This month', onClick: setThisMonth, active: from === startOfMonth(new Date()) && to === TODAY() },
+            { label: 'This month', onClick: setThisMonth, active: from === startOfMonth(outletNow()) && to === TODAY() },
             {
               label: 'Last month',
               onClick: setLastMonth,
               active:
-                from === startOfMonth(new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1)) &&
-                to === endOfMonth(new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1)),
+                from === startOfMonth(new Date(outletNow().getFullYear(), outletNow().getMonth() - 1, 1)) &&
+                to === endOfMonth(new Date(outletNow().getFullYear(), outletNow().getMonth() - 1, 1)),
             },
           ].map(b => (
             <button
@@ -384,9 +405,25 @@ export default function GstReturnsPage() {
             {' · '}
             {inr(docs.total_value)} total value
           </span>
-          <button onClick={() => downloadJson(data, fname)} className="btn-secondary btn-sm">
-            <Download className="w-3.5 h-3.5" /> Download GSTR-1 JSON
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button onClick={() => downloadJson(data, fname)} className="btn-secondary btn-sm">
+              <Download className="w-3.5 h-3.5" /> Download GSTR-1 JSON
+            </button>
+            <button
+              onClick={() => downloadGstr1Export('json', outletId, from, to).catch(() => {})}
+              className="btn-secondary btn-sm"
+              title="GSTN offline-tool shaped file for CA review — not filing-ready"
+            >
+              <Download className="w-3.5 h-3.5" /> GSTN JSON (CA review)
+            </button>
+            <button
+              onClick={() => downloadGstr1Export('csv', outletId, from, to).catch(() => {})}
+              className="btn-secondary btn-sm"
+              title="Flattened B2B/B2C/HSN tables for CA review in a spreadsheet"
+            >
+              <Download className="w-3.5 h-3.5" /> GSTR-1 CSV (CA review)
+            </button>
+          </div>
         </div>
       </>
     );

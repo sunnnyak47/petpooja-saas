@@ -3,6 +3,7 @@
  * Route: /xero-analytics
  * Tabs: Overview, P&L, Expenses, Labour, Seasonal
  */
+import { todayKey } from '../lib/outletDate';
 import { useState, useMemo } from 'react';
 import { useSelector } from 'react-redux';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -137,8 +138,8 @@ export default function XeroAnalyticsPage() {
   const [showExport, setShowExport] = useState(false);
   const [exportOpts, setExportOpts] = useState({ itemised: true, channel_tracking: true, reconcile: false, per_order: false });
   const [exporting, setExporting] = useState(false);
-  const [exportFrom, setExportFrom] = useState(() => new Date(Date.now() - 7 * 86400000).toISOString().split('T')[0]);
-  const [exportTo, setExportTo] = useState(() => new Date().toISOString().split('T')[0]);
+  const [exportFrom, setExportFrom] = useState(() => todayKey(-7));
+  const [exportTo, setExportTo] = useState(() => todayKey());
 
   /* ── API Queries ──────────────────────────────────────────────────────── */
   const { data: connection, isLoading: connLoading } = useQuery({
@@ -235,10 +236,13 @@ export default function XeroAnalyticsPage() {
   const orgName = connection?.org_name || 'Not Connected';
 
   const handleSeedDemo = async () => {
+    // Demo seeder writes sample financials into this outlet — confirm loudly
+    // so it is never run accidentally in a live restaurant.
+    if (!window.confirm('Load DEMO data? This seeds sample financial records into this outlet for demonstration only. Do NOT use in a live restaurant — demo figures will mix with real analytics.')) return;
     setSeeding(true);
     try {
       await api.post('/xero/seed-demo');
-      toast.success('Demo data loaded! Refreshing…');
+      toast.success('Demo data loaded (sample figures, not real Xero data). Refreshing…');
       await queryClient.invalidateQueries({ queryKey: ['xero-connection'] });
       await queryClient.invalidateQueries({ predicate: q => String(q.queryKey[0]).startsWith('xero-') });
     } catch (err) {
@@ -326,7 +330,7 @@ export default function XeroAnalyticsPage() {
               {/* Demo data fallback */}
               <button onClick={handleSeedDemo} disabled={seeding} className="btn-secondary btn-sm">
                 {seeding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
-                {seeding ? 'Loading…' : 'Load Demo Data'}
+                {seeding ? 'Loading…' : 'Load Demo Data (sample only)'}
               </button>
             </>
           )}
@@ -1857,7 +1861,7 @@ function PredictionsTab({ data, loading }) {
       {section === 'channels' && <ChannelGrowthSection data={data} />}
       {section === 'staffing' && <StaffingSection data={data} />}
       {section === 'tax'      && <TaxForecastSection data={data} />}
-      {section === 'scenario' && <ScenarioSection data={data} sc={sc} updateScenario={updateScenario} />}
+      {section === 'scenario' && <ScenarioSection data={data} sc={sc} updateScenario={updateScenario} resetScenario={setScenario} />}
     </div>
   );
 }
@@ -2463,7 +2467,7 @@ function TaxForecastSection({ data }) {
 }
 
 /* ── 8. Scenario (What-If) ───────────────────────────────────────────────── */
-function ScenarioSection({ data, sc, updateScenario }) {
+function ScenarioSection({ data, sc, updateScenario, resetScenario }) {
   const { scenario_defaults: sd } = data;
   if (!sd) return <EmptyState message="No scenario data." />;
 
@@ -2531,7 +2535,7 @@ function ScenarioSection({ data, sc, updateScenario }) {
           ))}
 
           <button
-            onClick={() => updateScenario('revenue_growth', sd.revenue_growth) || setScenario({
+            onClick={() => resetScenario({
               revenue_growth: sd.revenue_growth, labour_cut: 0, rent_change: 0, cogs_improvement: 0,
             })}
             className="text-xs font-semibold px-4 py-2 rounded-lg border transition-colors"

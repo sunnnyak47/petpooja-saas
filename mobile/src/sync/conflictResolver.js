@@ -1,5 +1,5 @@
 /**
- * PetPooja Conflict Resolver
+ * MSRM Conflict Resolver
  *
  * Handles data conflicts that arise during sync between the local device
  * and the cloud backend. Implements deterministic conflict resolution rules
