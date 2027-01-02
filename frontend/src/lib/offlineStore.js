@@ -379,6 +379,7 @@ export function createKOT(orderId) {
   mutateOrder(orderId, (o) => {
     o.items = o.items.map((i) => ({ ...i, kot_status: 'sent' }));
     o.order_items = o.items;
+    if (o.status === 'created') o.status = 'confirmed';
     return o;
   });
   return { success: true, kot_id: kot.id, kot_number: kot.kot_number, items_count: pending.length, kot };

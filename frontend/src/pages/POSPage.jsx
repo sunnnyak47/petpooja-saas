@@ -99,6 +99,7 @@ export default function POSPage() {
   const [showNewCustomerForm, setShowNewCustomerForm] = useState(false);
   const [newCustomerForm, setNewCustomerForm] = useState({ full_name: '', phone: '' });
   const [isCompMode, setIsCompMode] = useState(false);
+  const [compPin, setCompPin] = useState('');
   const [tempOrderId, setTempOrderId] = useState(null);
   // Ref mirror of tempOrderId so the long-lived socket handler always reads the
   // CURRENT order id (the effect only re-subscribes on outlet/online change, so
@@ -143,6 +144,8 @@ export default function POSPage() {
   const queryClient = useQueryClient();
   const { cart, orderType, selectedTable, orderNotes, covers, selectedCustomer, discount } = useSelector((s) => s.pos);
   const { user } = useSelector((s) => s.auth);
+  // The owner is already signed in: a comp needs a reason, not a PIN.
+  const compNeedsPin = !['super_admin', 'owner'].includes(user?.role);
   const outletId = user?.outlet_id;
   const { format, symbol } = useCurrency();
   const posRegion = useRegion();
@@ -615,6 +618,21 @@ export default function POSPage() {
     return true;
   };
 
+  // Discount part of an order, the same whether it is saved, punched or paid.
+  const discountFields = () => (isCompMode ? {
+    discount_type: 'percentage',
+    discount_value: 100,
+    discount_reason: compReason || 'Complimentary',
+    coupon_code: null,
+    manager_pin: compPin || null,
+  } : {
+    discount_type: discount?.type || null,
+    discount_value: discount?.value || 0,
+    discount_reason: discount?.reason || null,
+    coupon_code: discount?.coupon_code || null,
+    manager_pin: discount?.manager_pin || null,
+  });
+
   const handleCreateOrderCore = async (status) => {
     const orderPayload = {
       outlet_id: outletId,
@@ -646,11 +664,7 @@ export default function POSPage() {
       })),
       covers,
       // Include discount info (BOGO or manager discount) so backend records the correct total
-      discount_type: isCompMode ? 'percentage' : (discount?.type || null),
-      discount_value: isCompMode ? 100 : (discount?.value || 0),
-      discount_reason: isCompMode ? (compReason || 'Complimentary') : (discount?.reason || null),
-      coupon_code: discount?.coupon_code || null,
-      manager_pin: discount?.manager_pin || null,
+      ...discountFields(),
     };
 
     if (!isOnline) {
@@ -764,11 +778,7 @@ export default function POSPage() {
           notes: c.notes || null,
         })),
         covers,
-        discount_type: discount?.type || null,
-        discount_value: discount?.value || 0,
-        discount_reason: discount?.reason || null,
-        coupon_code: discount?.coupon_code || null,
-        manager_pin: discount?.manager_pin || null,
+        ...discountFields(),
       };
 
       // Shared post-success cleanup. Used by BOTH the online success path and the
@@ -778,6 +788,9 @@ export default function POSPage() {
         toast.success(toastMsg, { id: sendingToast, duration: 2000 });
         printPaperKOT(orderId);
         dispatch(clearCart());
+        setIsCompMode(false);
+        setCompReason('');
+        setCompPin('');
         setGratuity(0);
         setAppliedLoyaltyPoints(0);
         setAppliedLoyaltyDiscount(0);
@@ -1065,6 +1078,8 @@ export default function POSPage() {
     setServerOrderTotal(null);
     setBalanceDue(null);
     setIsCompMode(false);
+    setCompReason('');
+    setCompPin('');
     setGratuity(0);
     setAppliedLoyaltyPoints(0);
     setAppliedLoyaltyDiscount(0);
@@ -1124,6 +1139,10 @@ export default function POSPage() {
     }
   };
 
+  /** One unit of a cart line: item, size and add-ons. */
+  const cartUnitPrice = (item) => (Number(item.base_price) || 0) + (Number(item.variant_price) || 0)
+    + (item.addons || []).reduce((sum, a) => sum + Number(a.price) * a.quantity, 0);
+
   const handleBogo = () => {
     // Toggle off if already active (staged as flat with a BOGO reason —
     // the backend only accepts percentage/flat discount_type)
@@ -1140,8 +1159,7 @@ export default function POSPage() {
     let cheapestIndex = 0;
     let cheapestUnitPrice = Infinity;
     cart.forEach((item, idx) => {
-      const unitPrice = (Number(item.base_price) || 0) + (Number(item.variant_price) || 0)
-        + (item.addons || []).reduce((s, a) => s + Number(a.price) * a.quantity, 0);
+      const unitPrice = cartUnitPrice(item);
       if (unitPrice < cheapestUnitPrice) {
         cheapestUnitPrice = unitPrice;
         cheapestIndex = idx;
@@ -1234,26 +1252,50 @@ export default function POSPage() {
     setViewMode('menu');
   };
 
-  const processManagerAction = async () => {
-    if(!managerPin) return toast.error('PIN is required');
+  /** Sets a percentage discount on a saved order, in the cloud or on the device. */
+  const saveOrderDiscount = async (orderId, percent, reason, pin) => {
+    const onDevice = () => hybridAPI.applyDiscount(orderId, { type: 'percentage', value: percent, reason });
+    if (!isOnline) { await onDevice(); return; }
     try {
-      if (!isOnline) {
-        // A PIN cannot be verified offline — accepting any PIN would fake
-        // manager authorisation. Block honestly; comp/discount-by-PIN
-        // resumes on reconnect.
-        return toast.error('Manager PIN cannot be verified offline. Reconnect to authorise this.', { duration: 5000 });
-      } else {
+      await api.post(`/orders/${orderId}/apply-discount`, {
+        discount_type: 'percentage', discount_value: percent, discount_reason: reason, manager_pin: pin || undefined,
+      });
+    } catch (err) {
+      if (!isNetworkError(err)) throw err;
+      await onDevice();
+    }
+  };
+
+  const undoComp = async () => {
+    try {
+      if (tempOrderId) await saveOrderDiscount(tempOrderId, 0, 'Complimentary removed');
+      setIsCompMode(false);
+      setCompReason('');
+      setCompPin('');
+    } catch (err) {
+      toast.error(errorMessage(err, 'Could not remove the complimentary'));
+    }
+  };
+
+  const processManagerAction = async () => {
+    if (!compReason.trim()) return toast.error('Reason required');
+    if (compNeedsPin && !managerPin) return toast.error('PIN is required');
+    try {
+      if (compNeedsPin) {
+        // A PIN cannot be checked offline, and accepting any PIN would fake
+        // the authorisation.
+        if (!isOnline) {
+          return toast.error('The PIN cannot be verified offline. Reconnect to authorise this.', { duration: 5000 });
+        }
         await api.post('/staff/verify-pin', { pin: managerPin, outlet_id: outletId });
       }
-
-      if(managerAction === 'complimentary') {
-         if(!compReason) return toast.error('Reason required');
-         setIsCompMode(true);
-         toast.success('Complimentary Mode Enabled');
-      }
+      // An order that is already saved must be waived there too.
+      if (tempOrderId) await saveOrderDiscount(tempOrderId, 100, compReason.trim(), managerPin);
+      setCompPin(managerPin);
+      setIsCompMode(true);
+      toast.success('Complimentary Mode Enabled');
       setShowManagerPin(false);
       setManagerPin('');
-      setCompReason('');
     } catch(e) {
       toast.error(e.response?.data?.message || 'Invalid PIN');
     }
@@ -1371,25 +1413,32 @@ export default function POSPage() {
          }
          toast.success('Table Transferred');
        } else if (tableSelectMode === 'merge') {
-         if (!isOnline) {
-           const targetOrderId = resolveTargetOrderId();
-           if (!targetOrderId) return toast.error('No order on that table to merge with');
+         const targetOrderId = resolveTargetOrderId();
+         if (!targetOrderId || targetOrderId === tempOrderId) return toast.error('No order on that table to merge with');
+         const mergeOnDevice = async () => {
            await hybridAPI.mergeOrders(tempOrderId, targetOrderId);
+           await hybridAPI.generateKOT(targetOrderId).catch(() => {});
+         };
+         if (!isOnline) {
+           await mergeOnDevice();
          } else {
            try {
-             await api.post(`/orders/${tempOrderId}/merge`, { target_order_id: 'auto' });
+             await api.post(`/orders/${tempOrderId}/merge`, { target_order_id: targetOrderId });
+             // Items not yet sent to the kitchen moved across unsent: send them.
+             await api.post(`/orders/${targetOrderId}/kot`, { outlet_id: outletId }).catch((err) => {
+               if (!/no new items/i.test(err?.response?.data?.message || '')) {
+                 toast.error('Merged, but the kitchen ticket failed. Send the KOT from Live Orders.', { duration: 8000 });
+               }
+             });
            } catch (err) {
-             if (isNetworkError(err)) {
-               const targetOrderId = resolveTargetOrderId();
-               if (!targetOrderId) return toast.error('No order on that table to merge with');
-               await hybridAPI.mergeOrders(tempOrderId, targetOrderId);
-             } else { throw err; }
+             if (!isNetworkError(err)) throw err;
+             await mergeOnDevice();
            }
          }
          toast.success('Tables Merged');
        }
        setTableSelectMode(null);
-       dispatch(clearCart());
+       resetPOS();
        // After any offline (or online) transfer/merge, refresh the shared views.
        queryClient.invalidateQueries({ queryKey: ['running-orders'] });
        queryClient.invalidateQueries({ queryKey: ['kds-kots'] });
@@ -1420,7 +1469,7 @@ export default function POSPage() {
         // For 'select' mode allow ONLY available tables; for transfer/merge show all
         const list = (tablesForSelect || []).filter(t => {
           if (tableSelectMode === 'select')   return t.status === 'available' || t.id === selectedTable?.id;
-          if (tableSelectMode === 'merge')    return t.status === 'occupied';
+          if (tableSelectMode === 'merge')    return t.status === 'occupied' && t.id !== selectedTable?.id;
           return true; // transfer
         });
         // Group by area_id
@@ -2037,7 +2086,7 @@ export default function POSPage() {
             style={{ background: 'var(--bg-card)' }}>
             {/* Quick Action Bar (Agent 2) */}
             <div className="grid grid-cols-4 gap-2 mb-3">
-               <button onClick={() => { if (isCompMode) { setIsCompMode(false); setCompReason(''); } else { setManagerAction('complimentary'); setShowManagerPin(true); } }} className={`py-2 rounded-lg flex flex-col items-center justify-center gap-1 transition-colors ${isCompMode ? 'bg-success-500 text-white' : 'bg-surface-700 hover:bg-surface-600 text-surface-300'}`}>
+               <button onClick={() => { if (isCompMode) { undoComp(); } else { setManagerAction('complimentary'); setShowManagerPin(true); } }} className={`py-2 rounded-lg flex flex-col items-center justify-center gap-1 transition-colors ${isCompMode ? 'bg-success-500 text-white' : 'bg-surface-700 hover:bg-surface-600 text-surface-300'}`}>
                   <Gift className="w-4 h-4"/> <span className="text-[10px] uppercase font-bold">{isCompMode ? 'Undo Comp' : 'Comp'}</span>
                </button>
                <button onClick={() => setShowDiscount(true)} className={`py-2 rounded-lg flex flex-col items-center justify-center gap-1 transition-colors ${discount?.type ? 'bg-brand-500 text-white' : 'bg-surface-700 hover:bg-surface-600 text-surface-300'}`}>
@@ -2346,7 +2395,7 @@ export default function POSPage() {
       )}
 
       {/* PIN Verification Modal */}
-      <Modal isOpen={showManagerPin} onClose={() => { setShowManagerPin(false); setManagerPin(''); setCompReason(''); }} title="Manager Verification" size="sm">
+      <Modal isOpen={showManagerPin} onClose={() => { setShowManagerPin(false); setManagerPin(''); setCompReason(''); }} title={compNeedsPin ? 'Manager Verification' : 'Complimentary Order'} size="sm">
          <div className="space-y-4">
             {/* Context box explains WHY a PIN is needed */}
             <div className="rounded-lg p-3" style={{
@@ -2360,8 +2409,8 @@ export default function POSPage() {
                 </div>
                 <div className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                   {managerAction === 'complimentary' && <>
-                    A complimentary order writes off the entire bill. This needs a manager&rsquo;s
-                    4-digit PIN to authorise the revenue write-off.
+                    A complimentary order writes off the entire bill.
+                    {compNeedsPin && <> It needs the owner&rsquo;s PIN, or the PIN of a manager allowed to discount 100%.</>}
                   </>}
                   {managerAction === 'discount' && <>
                     Manual discounts beyond the auto-applied rules need manager approval.
@@ -2373,7 +2422,7 @@ export default function POSPage() {
               </div>
             </div>
 
-            <div>
+            {compNeedsPin && <div>
               <label className="text-xs font-semibold uppercase tracking-wider block mb-2"
                 style={{ color: 'var(--text-secondary)' }}>
                 Manager PIN
@@ -2395,7 +2444,7 @@ export default function POSPage() {
                 autoFocus
                 inputMode="numeric"
               />
-            </div>
+            </div>}
 
             {managerAction === 'complimentary' && (
               <div>
@@ -2415,13 +2464,13 @@ export default function POSPage() {
 
             <button
               onClick={processManagerAction}
-              disabled={!managerPin || managerPin.length < 4 || managerPin.length > 6 || (managerAction === 'complimentary' && !compReason.trim())}
+              disabled={(compNeedsPin && (managerPin.length < 4 || managerPin.length > 6)) || !compReason.trim()}
               className="btn-primary w-full py-3 mt-2 disabled:opacity-50 disabled:cursor-not-allowed">
-              Authorize
+              {compNeedsPin ? 'Authorize' : 'Make complimentary'}
             </button>
 
             {/* Helpful "no PIN set" footnote */}
-            <div className="text-center text-[11px] pt-2" style={{ color: 'var(--text-secondary)' }}>
+            {compNeedsPin && <div className="text-center text-[11px] pt-2" style={{ color: 'var(--text-secondary)' }}>
               Don&rsquo;t have a manager PIN?{' '}
               <button
                 type="button"
@@ -2430,7 +2479,7 @@ export default function POSPage() {
                 style={{ color: 'var(--accent)' }}>
                 Set one in Staff Management →
               </button>
-            </div>
+            </div>}
          </div>
       </Modal>
 
@@ -2578,7 +2627,8 @@ ensureOrder={prepareOrderForPayment} />}
         onClose={() => setShowDiscount(false)}
         orderId={tempOrderId}
         outletId={outletId}
-        cartSubtotal={isAU ? cartTotals.total : cartTotals.subtotal}
+        cartSubtotal={cart.reduce((sum, c) => sum + cartUnitPrice(c) * c.quantity, 0)}
+        cartItems={cart.map((c) => ({ name: c.name, quantity: c.quantity, price: cartUnitPrice(c) }))}
         currentDiscount={discount}
         onApplyDiscount={(d) =>
           d

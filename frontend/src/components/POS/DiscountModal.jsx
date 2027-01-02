@@ -5,6 +5,7 @@
  */
 import { useState, useEffect, useCallback } from 'react';
 import { useMutation } from '@tanstack/react-query';
+import { useSelector } from 'react-redux';
 import api from '../../lib/api';
 import hybridAPI, { isNetworkError } from '../../api/offlineAPI';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
@@ -163,7 +164,9 @@ export default function DiscountModal({
   })();
 
   function bogoDiscountAmount() {
-    if (cartItems && cartItems.length > 0) {
+    // One item on its own is not "buy one, get one".
+    const units = (cartItems || []).reduce((sum, item) => sum + Number(item.quantity || 1), 0);
+    if (units >= 2) {
       const cheapest = cartItems.reduce((min, item) => {
         const price = Number(item.price || item.selling_price || 0);
         return price < min ? price : min;
@@ -175,13 +178,20 @@ export default function DiscountModal({
   }
 
   const bogoItem = (() => {
-    if (!cartItems || cartItems.length === 0) return null;
+    if (bogoDiscountAmount() <= 0) return null;
     return cartItems.reduce((min, item) => {
       const price = Number(item.price || item.selling_price || 0);
       const minPrice = Number(min?.price || min?.selling_price || Infinity);
       return price < minPrice ? item : min;
     }, null);
   })();
+
+  // Owners discount freely and managers up to their standard limit, matching
+  // the caps the server enforces. Everyone else needs a PIN.
+  const role = useSelector((st) => st.auth?.user?.role);
+  const pinFreePercent = { super_admin: 100, owner: 100, manager: 30 }[role] || 0;
+  const discountPercent = cartSubtotal > 0 ? (previewDiscountAmount / cartSubtotal) * 100 : 0;
+  const needsPin = pinFreePercent === 0 || discountPercent > pinFreePercent + 0.001;
 
   /* ── mutations ── */
 
@@ -352,7 +362,7 @@ export default function DiscountModal({
         toast.error('A reason is required — it feeds the discount audit trail');
         return;
       }
-      if (!pinVerified) {
+      if (needsPin && !pinVerified) {
         toast.error('Manager PIN must be verified before applying a discount');
         return;
       }
@@ -364,7 +374,7 @@ export default function DiscountModal({
       }
       // BOGO is a flat manual discount server-side and role-capped; without a
       // manager PIN a cashier/waiter punch 403s at order time (Batch 6).
-      if (!pinVerified) {
+      if (needsPin && !pinVerified) {
         toast.error('Manager PIN must be verified before applying BOGO');
         return;
       }
@@ -410,17 +420,17 @@ export default function DiscountModal({
     if (activeTab === 'percent') {
       if (!numValue || numValue <= 0 || numValue > 100) return false;
       if (!reason.trim()) return false;
-      if (!pinVerified) return false;
+      if (needsPin && !pinVerified) return false;
       return true;
     }
     if (activeTab === 'flat') {
       if (!numValue || numValue <= 0) return false;
       if (!reason.trim()) return false;
-      if (!pinVerified) return false;
+      if (needsPin && !pinVerified) return false;
       return true;
     }
     if (activeTab === 'bogo') {
-      return bogoDiscountAmount() > 0 && pinVerified;
+      return bogoDiscountAmount() > 0 && (!needsPin || pinVerified);
     }
     if (activeTab === 'coupon') {
       return !!couponResult;
@@ -433,13 +443,43 @@ export default function DiscountModal({
     removeFromOrderMutation.isPending ||
     verifyPinMutation.isPending;
 
+  const pinSection = !needsPin ? null : !pinVerified ? (
+            <>
+              <PinInput pin={pin} onChange={setPin} disabled={verifyPinMutation.isPending} />
+              <button
+                onClick={handleVerifyPin}
+                disabled={verifyPinMutation.isPending}
+                className="w-full mt-2 py-2.5 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2"
+                style={{
+                  background: pin.length >= 4 ? 'var(--accent)' : 'var(--bg-hover)',
+                  color: pin.length >= 4 ? '#fff' : 'var(--text-secondary)',
+                  opacity: verifyPinMutation.isPending ? 0.7 : 1,
+                  cursor: verifyPinMutation.isPending ? 'not-allowed' : 'pointer',
+                }}
+              >
+                <Lock className="w-4 h-4" />
+                {verifyPinMutation.isPending ? 'Verifying…' : 'Verify PIN'}
+              </button>
+            </>
+          ) : (
+            <div
+              className="flex items-center gap-2 mt-4 px-4 py-2.5 rounded-xl text-sm font-semibold"
+              style={{ background: 'color-mix(in srgb, var(--success) 15%, transparent)', color: 'var(--success, #16a34a)' }}
+            >
+              <Check className="w-4 h-4" />
+              Manager PIN verified
+            </div>
+  );
+
   /* ── render ── */
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Apply Discount" size="md">
       {!isOnline && (
         <p role="status" className="text-xs font-semibold px-3 py-2 rounded-xl mb-4" style={{ background: 'rgba(180,83,9,0.12)', color: '#b45309' }}>
-          Offline: manager PIN and coupons cannot be verified, so new discounts are unavailable until reconnect. Removing an existing discount still works.
+          {needsPin
+            ? 'Offline: manager PIN and coupons cannot be verified, so new discounts are unavailable until reconnect. Removing an existing discount still works.'
+            : 'Offline: coupons cannot be verified until reconnect. Percentage and flat discounts still work.'}
         </p>
       )}
       {/* ── Tab Row ── */}
@@ -527,34 +567,7 @@ export default function DiscountModal({
             />
           )}
 
-          {/* PIN — only shown if not yet verified */}
-          {!pinVerified ? (
-            <>
-              <PinInput pin={pin} onChange={setPin} disabled={verifyPinMutation.isPending} />
-              <button
-                onClick={handleVerifyPin}
-                disabled={verifyPinMutation.isPending}
-                className="w-full mt-2 py-2.5 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2"
-                style={{
-                  background: pin.length >= 4 ? 'var(--accent)' : 'var(--bg-hover)',
-                  color: pin.length >= 4 ? '#fff' : 'var(--text-secondary)',
-                  opacity: verifyPinMutation.isPending ? 0.7 : 1,
-                  cursor: verifyPinMutation.isPending ? 'not-allowed' : 'pointer',
-                }}
-              >
-                <Lock className="w-4 h-4" />
-                {verifyPinMutation.isPending ? 'Verifying…' : 'Verify PIN'}
-              </button>
-            </>
-          ) : (
-            <div
-              className="flex items-center gap-2 mt-4 px-4 py-2.5 rounded-xl text-sm font-semibold"
-              style={{ background: 'color-mix(in srgb, var(--success) 15%, transparent)', color: 'var(--success, #16a34a)' }}
-            >
-              <Check className="w-4 h-4" />
-              Manager PIN verified
-            </div>
-          )}
+          {pinSection}
         </div>
       )}
 
@@ -616,34 +629,7 @@ export default function DiscountModal({
             />
           )}
 
-          {/* PIN */}
-          {!pinVerified ? (
-            <>
-              <PinInput pin={pin} onChange={setPin} disabled={verifyPinMutation.isPending} />
-              <button
-                onClick={handleVerifyPin}
-                disabled={verifyPinMutation.isPending}
-                className="w-full mt-2 py-2.5 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2"
-                style={{
-                  background: pin.length >= 4 ? 'var(--accent)' : 'var(--bg-hover)',
-                  color: pin.length >= 4 ? '#fff' : 'var(--text-secondary)',
-                  opacity: verifyPinMutation.isPending ? 0.7 : 1,
-                  cursor: verifyPinMutation.isPending ? 'not-allowed' : 'pointer',
-                }}
-              >
-                <Lock className="w-4 h-4" />
-                {verifyPinMutation.isPending ? 'Verifying…' : 'Verify PIN'}
-              </button>
-            </>
-          ) : (
-            <div
-              className="flex items-center gap-2 mt-4 px-4 py-2.5 rounded-xl text-sm font-semibold"
-              style={{ background: 'color-mix(in srgb, var(--success) 15%, transparent)', color: 'var(--success, #16a34a)' }}
-            >
-              <Check className="w-4 h-4" />
-              Manager PIN verified
-            </div>
-          )}
+          {pinSection}
         </div>
       )}
 
@@ -683,9 +669,7 @@ export default function DiscountModal({
               </>
             ) : (
               <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                {cartSubtotal > 0
-                  ? 'The cheapest item in your cart will be made free.'
-                  : 'Add items to your cart first.'}
+                Add at least two items first.
               </p>
             )}
           </div>
@@ -699,33 +683,7 @@ export default function DiscountModal({
             />
           )}
 
-          {!pinVerified ? (
-            <>
-              <PinInput pin={pin} onChange={setPin} disabled={verifyPinMutation.isPending} />
-              <button
-                onClick={handleVerifyPin}
-                disabled={verifyPinMutation.isPending}
-                className="w-full mt-2 py-2.5 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2"
-                style={{
-                  background: pin.length >= 4 ? 'var(--accent)' : 'var(--bg-hover)',
-                  color: pin.length >= 4 ? '#fff' : 'var(--text-secondary)',
-                  opacity: verifyPinMutation.isPending ? 0.7 : 1,
-                  cursor: verifyPinMutation.isPending ? 'not-allowed' : 'pointer',
-                }}
-              >
-                <Lock className="w-4 h-4" />
-                {verifyPinMutation.isPending ? 'Verifying…' : 'Verify PIN'}
-              </button>
-            </>
-          ) : (
-            <div
-              className="flex items-center gap-2 mt-4 px-4 py-2.5 rounded-xl text-sm font-semibold"
-              style={{ background: 'color-mix(in srgb, var(--success) 15%, transparent)', color: 'var(--success, #16a34a)' }}
-            >
-              <Check className="w-4 h-4" />
-              Manager PIN verified
-            </div>
-          )}
+          {pinSection}
         </div>
       )}
 
@@ -811,7 +769,7 @@ export default function DiscountModal({
 
       {/* ── Action Buttons ── */}
       <div className="flex gap-3 mt-6">
-        {currentDiscount && (
+        {currentDiscount?.type && (
           <button
             onClick={handleRemove}
             disabled={isBusy}
@@ -845,7 +803,7 @@ export default function DiscountModal({
       </div>
 
       {/* ── Current Discount Badge ── */}
-      {currentDiscount && (
+      {currentDiscount?.type && (
         <div
           className="mt-4 px-4 py-2.5 rounded-xl text-xs font-medium flex items-center gap-2"
           style={{

@@ -1913,11 +1913,28 @@ async function refundOrder(orderId, data, userId, actor = null) {
   });
 }
 
+/**
+ * Tells every device of the outlet that these tables changed.
+ * @param {string} outletId
+ * @param {Array<string|null>} tableIds
+ */
+function notifyTablesChanged(outletId, tableIds) {
+  const io = getIO();
+  if (!io) return;
+  for (const tableId of tableIds.filter(Boolean)) {
+    io.of('/orders').to(`outlet:${outletId}`).emit('table_status_change', { table_id: tableId });
+  }
+}
+
 async function transferTable(orderId, targetTableId, userId) {
   const prisma = getDbClient();
   const order = await prisma.order.findUnique({ where: { id: orderId } });
   if (!order) throw new NotFoundError('Order not found');
   if (!targetTableId) throw new BadRequestError('Target table ID required');
+  if (order.is_paid || ['paid', 'cancelled', 'voided', 'refunded', 'completed'].includes(order.status)) {
+    throw new BadRequestError(`Cannot move a ${order.status} order to another table`);
+  }
+  if (order.table_id === targetTableId) throw new BadRequestError('The order is already on this table');
 
   // Cross-outlet guard: the target table MUST belong to the same outlet as the
   // order. Without this an outlet-A user could seize any outlet-B table by id
@@ -1930,10 +1947,13 @@ async function transferTable(orderId, targetTableId, userId) {
     throw new NotFoundError('Target table not found');
   }
 
-  return prisma.$transaction(async (tx) => {
-    // Free old table
+  const result = await prisma.$transaction(async (tx) => {
+    // Free the old table, unless another order has taken it meanwhile.
     if (order.table_id) {
-      await tx.table.update({ where: { id: order.table_id }, data: { status: 'available', current_order_id: null } });
+      await tx.table.updateMany({
+        where: { id: order.table_id, OR: [{ current_order_id: orderId }, { current_order_id: null }] },
+        data: { status: 'available', current_order_id: null },
+      });
     }
     // Move order to new table
     await tx.order.update({ where: { id: orderId }, data: { table_id: targetTableId } });
@@ -1946,6 +1966,8 @@ async function transferTable(orderId, targetTableId, userId) {
     logger.info('Table transferred', { orderId, from: order.table_id, to: targetTableId, userId });
     return { success: true, orderId, newTableId: targetTableId, table_occupied: seize.count === 0 };
   });
+  notifyTablesChanged(order.outlet_id, [order.table_id, targetTableId]);
+  return result;
 }
 
 async function mergeOrder(sourceOrderId, targetOrderId, userId, outletId = null) {
@@ -1982,20 +2004,22 @@ async function mergeOrder(sourceOrderId, targetOrderId, userId, outletId = null)
   }
   await eodService.assertBusinessDayOpen(prisma, target.outlet_id);
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     // Move items from source to target
     await tx.orderItem.updateMany({ where: { order_id: sourceOrderId }, data: { order_id: targetOrderId } });
+    // The kitchen keeps cooking these tickets, now for the surviving order.
+    await tx.kOT.updateMany({ where: { order_id: sourceOrderId }, data: { order_id: targetOrderId } });
     // Keep deduction claims attached to the surviving order.
     if (tx.inventoryDeduction?.updateMany) {
       await tx.inventoryDeduction.updateMany({ where: { order_id: sourceOrderId }, data: { order_id: targetOrderId } });
     }
-    // Recalculate target totals with proper tax engine — PRESERVE the target
-    // order's existing discount/loyalty (else the merge silently drops it).
+    // Recalculate target totals with proper tax engine, keeping the discounts
+    // both bills already had: the guests were quoted those totals.
     const taxConfig = await getOutletTaxConfig(tx, target.outlet_id);
     const mergedTip = round2((Number(target.tip_amount) || 0) + (Number(source.tip_amount) || 0));
     const totals = await recalcOrderTotals(
       tx, targetOrderId, taxConfig,
-      Number(target.discount_amount) || 0,
+      round2((Number(target.discount_amount) || 0) + (Number(source.discount_amount) || 0)),
       Number(target.loyalty_discount) || 0,
       mergedTip,
     );
@@ -2023,6 +2047,8 @@ async function mergeOrder(sourceOrderId, targetOrderId, userId, outletId = null)
     logger.info('Orders merged', { source: sourceOrderId, target: targetOrderId, userId });
     return { success: true, targetOrderId };
   });
+  notifyTablesChanged(source.outlet_id, [source.table_id, target.table_id]);
+  return result;
 }
 
 /**

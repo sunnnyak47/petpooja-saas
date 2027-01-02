@@ -31,7 +31,8 @@ import PaymentModal from '../components/POS/PaymentModal';
 // ── New component modules ─────────────────────────────────────────────────────
 import { StatsStrip, FilterBar } from '../components/RunningOrders/StatsFilterBar';
 import EnhancedOrderCard from '../components/RunningOrders/EnhancedOrderCard';
-import { DiscountModal, TipModal, NotesModal, ReprintKOTModal, AuditLogModal } from '../components/RunningOrders/OrderFinancialModals';
+import DiscountModal from '../components/POS/DiscountModal';
+import { TipModal, NotesModal, ReprintKOTModal, AuditLogModal } from '../components/RunningOrders/OrderFinancialModals';
 import { TransferTableModal, MergeOrdersModal, EBillModal, CustomerAssignModal, WaiterAssignModal } from '../components/RunningOrders/OrderOperationsModals';
 
 import {
@@ -912,8 +913,19 @@ export default function RunningOrdersPage() {
           <DiscountModal
             isOpen={activeModal === 'discount'}
             onClose={closeModal}
-            order={selectedOrder}
+            orderId={selectedOrder?.id}
             outletId={outletId}
+            cartSubtotal={Number(selectedOrder?.subtotal || 0)}
+            cartItems={(selectedOrder?.order_items || []).map((i) => ({
+              name: i.name,
+              quantity: Number(i.quantity || 1),
+              price: Number(i.item_total || 0) / Number(i.quantity || 1),
+            }))}
+            currentDiscount={Number(selectedOrder?.discount_amount) > 0 ? {
+              type: selectedOrder.discount_type,
+              value: Number(selectedOrder.discount_value || 0),
+              reason: selectedOrder.discount_reason,
+            } : null}
             onSuccess={onModalSuccess}
           />
 

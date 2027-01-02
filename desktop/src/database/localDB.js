@@ -1392,6 +1392,30 @@ const OrderDB = {
     // UI/cloud read `grand_total`; local column is `total_amount`. Alias so
     // running-order cards and history show the real amount offline (not 0).
     for (const r of rows) r.grand_total = r.grand_total ?? r.total_amount
+    if (!rows.length) return rows
+
+    // Same shape as the cloud list, so cards show the table, the items and the
+    // kitchen tickets offline too.
+    const ids = rows.map((r) => r.id)
+    const marks = ids.map(() => '?').join(',')
+    const itemsByOrder = {}
+    for (const item of getDB().prepare(`
+      SELECT *, menu_item_name AS name, line_total AS item_total, addon_total AS addons_total
+      FROM order_items WHERE order_id IN (${marks}) ORDER BY created_at
+    `).all(...ids)) {
+      item.is_kot_sent = item.kot_status !== 'pending'
+      ;(itemsByOrder[item.order_id] = itemsByOrder[item.order_id] || []).push(item)
+    }
+    const kotsByOrder = {}
+    for (const k of getDB().prepare(
+      `SELECT order_id, COUNT(*) AS n FROM kot WHERE order_id IN (${marks}) GROUP BY order_id`,
+    ).all(...ids)) kotsByOrder[k.order_id] = k.n
+    for (const r of rows) {
+      r.order_items = itemsByOrder[r.id] || []
+      r._count = { order_items: r.order_items.length, kots: kotsByOrder[r.id] || 0 }
+      r.table = r.table_id ? { id: r.table_id, table_number: r.table_number } : null
+      r.is_paid = r.payment_status === 'paid' || r.status === 'paid'
+    }
     return rows
   },
 
@@ -2246,7 +2270,9 @@ const KotDB = {
       // KOT state rides the whole-order sync payload: flag the parent order
       // so a KOT created after the order already synced still uploads.
       database.prepare(`
-        UPDATE orders SET synced = 0, sync_error = NULL, updated_at = ? WHERE id = ?
+        UPDATE orders SET synced = 0, sync_error = NULL, updated_at = ?,
+          status = CASE WHEN status = 'created' THEN 'confirmed' ELSE status END
+        WHERE id = ?
       `).run(now, kotData.order_id)
       SyncDB.enqueue('kot', id, 'INSERT', { id, order_id: kotData.order_id })
     })()

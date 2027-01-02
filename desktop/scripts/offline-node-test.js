@@ -482,6 +482,15 @@ async function main() {
       .every((i) => i.name && i.item_total != null && i.item_total === i.line_total));
   });
 
+  check('offline order list carries the table, items and kitchen tickets', () => {
+    const rows = OrderDB.getAll(OUT);
+    return rows.some((o) => o._count.kots > 0 && o.order_items.length > 0)
+      && rows.every((o) => (o.table_id ? o.table?.table_number === o.table_number : o.table === null));
+  });
+
+  check('an order sent to the kitchen offline becomes confirmed', () => OrderDB.getAll(OUT)
+    .every((o) => !(o._count.kots > 0 && o.status === 'created')));
+
   console.log('── restart ──');
   closeDB();
   const child = spawnSync(process.execPath, [__filename], {
