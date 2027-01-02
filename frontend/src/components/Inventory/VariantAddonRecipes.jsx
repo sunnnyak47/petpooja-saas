@@ -5,10 +5,18 @@ import toast from 'react-hot-toast';
 import { errorMessage } from '../../lib/errorMessage';
 import { Loader2, Plus, Trash2, Check, AlertTriangle } from 'lucide-react';
 
+/** What a recipe can belong to, the column that links it, and its save path. */
+const KINDS = {
+  item: { name: 'dish', tab: 'Dish recipes', field: 'menu_item_id', path: '/inventory/recipes' },
+  variant: { name: 'variant', tab: 'Variant recipes', field: 'variant_id', path: '/inventory/recipes/variant' },
+  addon: { name: 'addon', tab: 'Addon recipes', field: 'addon_id', path: '/inventory/recipes/addon' },
+};
+
 /**
- * Variant / addon recipe deduction editor (Batch 4A).
+ * Recipe editor: what leaves stock when a dish, variant or addon is sold.
  *
  * Backend semantics (Batch 3A, inventory-deduction.service):
+ *  - Dish recipe = ingredients deducted for every unit of the menu item sold.
  *  - Variant recipe = DELTA: extra ingredients deducted ON TOP of the base
  *    recipe when that variant is ordered (e.g. Large = +50g dough).
  *    It is NOT the variant's total recipe.
@@ -33,7 +41,8 @@ function asArray(payload) {
 
 export default function VariantAddonRecipes({ outletId }) {
   const qc = useQueryClient();
-  const [kind, setKind] = useState('variant'); // 'variant' | 'addon'
+  const [kind, setKind] = useState('item'); // a key of KINDS
+  const { name: kindName, field } = KINDS[kind];
   const [targetId, setTargetId] = useState('');
   const [rows, setRows] = useState([{ inventory_item_id: '', quantity: '', unit: 'g' }]);
   const [formError, setFormError] = useState('');
@@ -59,6 +68,7 @@ export default function VariantAddonRecipes({ outletId }) {
   const recipes = asArray(recipesQuery.data);
 
   const targets = useMemo(() => {
+    if (kind === 'item') return menuItems.map((item) => ({ id: item.id, label: item.name }));
     const out = [];
     for (const item of menuItems) {
       const list = kind === 'variant' ? item.variants : item.addons;
@@ -71,14 +81,14 @@ export default function VariantAddonRecipes({ outletId }) {
   }, [menuItems, kind]);
 
   const existing = useMemo(
-    () => recipes.find((r) => (kind === 'variant' ? r.variant_id : r.addon_id) === targetId),
-    [recipes, kind, targetId],
+    () => recipes.find((r) => r[field] === targetId),
+    [recipes, field, targetId],
   );
 
   const loadExisting = (id) => {
     setTargetId(id);
     setFormError('');
-    const recipe = recipes.find((r) => (kind === 'variant' ? r.variant_id : r.addon_id) === id);
+    const recipe = recipes.find((r) => r[field] === id);
     if (recipe?.ingredients?.length) {
       setRows(recipe.ingredients.map((ing) => ({
         inventory_item_id: ing.inventory_item_id,
@@ -91,12 +101,7 @@ export default function VariantAddonRecipes({ outletId }) {
   };
 
   const saveMut = useMutation({
-    mutationFn: (payload) => api.post(
-      kind === 'variant'
-        ? `/inventory/recipes/variant/${targetId}`
-        : `/inventory/recipes/addon/${targetId}`,
-      payload,
-    ),
+    mutationFn: (payload) => api.post(`${KINDS[kind].path}/${targetId}`, payload),
     onSuccess: () => {
       toast.success(existing ? 'Recipe updated — stock will deduct on sale' : 'Recipe saved — stock will deduct on sale');
       qc.invalidateQueries({ queryKey: ['inv-recipes'] });
@@ -110,7 +115,7 @@ export default function VariantAddonRecipes({ outletId }) {
 
   const save = () => {
     setFormError('');
-    if (!targetId) { setFormError(`Select a ${kind} first`); return; }
+    if (!targetId) { setFormError(`Select a ${kindName} first`); return; }
     const ingredients = rows
       .filter((r) => r.inventory_item_id || r.quantity)
       .map((r) => ({
@@ -138,7 +143,7 @@ export default function VariantAddonRecipes({ outletId }) {
   if (loading) {
     return (
       <div className="flex items-center gap-2 py-6 text-sm" style={{ color: 'var(--text-secondary)' }}>
-        <Loader2 className="w-4 h-4 animate-spin" /> Loading variants, addons and stock items…
+        <Loader2 className="w-4 h-4 animate-spin" /> Loading menu and stock items…
       </div>
     );
   }
@@ -158,41 +163,44 @@ export default function VariantAddonRecipes({ outletId }) {
   return (
     <div className="space-y-4">
       <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+        <strong style={{ color: 'var(--text-primary)' }}>Dish recipe</strong> is deducted for every one sold.{' '}
         <strong style={{ color: 'var(--text-primary)' }}>Variant recipe = extra (delta) ingredients</strong> deducted
-        on top of the base recipe when that variant is ordered — enter only the extra amount, not the full recipe.{' '}
+        on top of the dish recipe when that variant is ordered — enter only the extra amount, not the full recipe.{' '}
         <strong style={{ color: 'var(--text-primary)' }}>Addon recipe</strong> is deducted per addon unit ordered.
-        Saving replaces the recipe already configured for the selected {kind}.
+        Saving replaces the recipe already configured for the selected {kindName}.
       </p>
 
       <div className="flex gap-2">
-        {['variant', 'addon'].map((k) => (
+        {Object.keys(KINDS).map((k) => (
           <button key={k}
             onClick={() => { setKind(k); setTargetId(''); setRows([{ inventory_item_id: '', quantity: '', unit: 'g' }]); setFormError(''); }}
-            className="px-4 py-2 rounded-xl text-xs font-black capitalize"
+            className="px-4 py-2 rounded-xl text-xs font-black"
             style={{
               background: kind === k ? 'var(--accent)' : 'var(--bg-hover)',
               color: kind === k ? '#fff' : 'var(--text-primary)',
             }}>
-            {k} recipes
+            {KINDS[k].tab}
           </button>
         ))}
       </div>
 
       {targets.length === 0 ? (
         <p className="text-sm py-2" style={{ color: 'var(--text-secondary)' }}>
-          No {kind}s found on the menu yet. Add {kind}s to menu items first, then configure their stock deduction here.
+          {kind === 'item'
+            ? 'No dishes on the menu yet. Add menu items first, then set what each one uses from stock here.'
+            : `No ${kindName}s found on the menu yet. Add ${kindName}s to menu items first, then configure their stock deduction here.`}
         </p>
       ) : (
         <>
           <select
-            aria-label={`Select ${kind}`}
+            aria-label={`Select ${kindName}`}
             className="w-full px-3 py-3 rounded-2xl text-sm font-bold outline-none border"
             style={selectStyle}
             value={targetId}
             onChange={(e) => loadExisting(e.target.value)}>
-            <option value="">Select a {kind}…</option>
+            <option value="">Select a {kindName}…</option>
             {targets.map((t) => {
-              const has = recipes.some((r) => (kind === 'variant' ? r.variant_id : r.addon_id) === t.id);
+              const has = recipes.some((r) => r[field] === t.id);
               return <option key={t.id} value={t.id}>{t.label}{has ? ' ✓ recipe set' : ''}</option>;
             })}
           </select>
@@ -202,7 +210,7 @@ export default function VariantAddonRecipes({ outletId }) {
               <p className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
                 {existing
                   ? `Editing the configured recipe (${existing.ingredients?.length || 0} ingredients). Saving replaces it.`
-                  : `No recipe configured yet for this ${kind} — no stock deducts for it until you save one.`}
+                  : `No recipe configured yet for this ${kindName} — no stock deducts for it until you save one.`}
               </p>
               <div className="space-y-2">
                 {rows.map((row, idx) => (

@@ -130,23 +130,29 @@ export function ReceivedDeliverySheet({ outletId, onClose }) {
   const [entries, setEntries] = useState([]);
 
   const mut = useMutation({
-    mutationFn: () => Promise.all(
-      entries.filter(e => e.qty > 0).map(e =>
+    mutationFn: async () => {
+      const received = entries.filter(e => parseFloat(e.qty) > 0);
+      const results = await Promise.allSettled(received.map(e =>
         api.post('/inventory/adjust', {
           outlet_id: outletId,
           item_id: e.item.id,
           quantity: parseFloat(e.qty),
           reason: 'Delivery received',
         })
-      )
-    ),
-    onSuccess: () => {
-      toast.success(`${entries.filter(e => e.qty > 0).length} items stocked up!`);
+      ));
+      return received.map((entry, i) => ({ entry, ...results[i] }));
+    },
+    onSuccess: (results) => {
+      const failed = results.filter(r => r.status === 'rejected');
+      const saved = results.length - failed.length;
+      if (saved) toast.success(`${saved} item${saved === 1 ? '' : 's'} stocked up!`);
       qc.invalidateQueries({ queryKey: ['inv-stock'] });
       qc.invalidateQueries({ queryKey: ['inv-ai-insights'] });
-      onClose();
+      if (!failed.length) return onClose();
+      // Keep only what did not save: pressing again must not add stock twice.
+      setEntries(failed.map(r => r.entry));
+      toast.error(failed[0].reason?.response?.data?.message || `${failed.length} could not be saved. Try again.`);
     },
-    onError: e => toast.error(e.response?.data?.message || 'Failed'),
   });
 
   const addItem = (item) => {
@@ -236,6 +242,7 @@ export function LogWastageSheet({ outletId, onClose }) {
     }),
     onSuccess: () => {
       toast.success('Wastage logged');
+      qc.invalidateQueries({ queryKey: ['inv-waste'] });
       qc.invalidateQueries({ queryKey: ['inv-stock'] });
       qc.invalidateQueries({ queryKey: ['inv-ai-insights'] });
       onClose();
@@ -453,13 +460,19 @@ export function CreatePOSheet({ outletId, onClose }) {
       setPOItems(suggested);
       if (suggested.length === 0) toast('All items are sufficiently stocked!', { icon: '✅' });
     } catch (e) {
-      toast.error('AI suggestion failed');
+      toast.error(e.response?.data?.message || 'AI suggestion failed');
     } finally {
       setLoadingAI(false);
     }
   };
 
   const removeItem = (id) => setPOItems(prev => prev.filter(i => i.id !== id));
+  const addItem = (item) => setPOItems(prev => prev.some(i => i.id === item.id) ? prev : [...prev, {
+    ...item,
+    current: Number(item.stock?.current_stock ?? item.current_stock ?? 0),
+    qty: Number(item.reorder_qty) || 1,
+    unit_cost: Number(item.cost_per_unit) || 0,
+  }]);
   const updateQty = (id, val) => setPOItems(prev => prev.map(i => i.id === id ? { ...i, qty: val } : i));
 
   const total = poItems.reduce((s, i) => s + (parseFloat(i.qty) || 0) * (parseFloat(i.unit_cost) || 0), 0);
@@ -501,6 +514,8 @@ export function CreatePOSheet({ outletId, onClose }) {
             ? <><Loader2 className="w-4 h-4 animate-spin" /> Building smart PO…</>
             : <><Sparkles className="w-4 h-4" /> AI: Order what's running low</>}
         </button>
+
+        <ItemSearch outletId={outletId} onSelect={addItem} placeholder="Or search an item to add…" />
 
         {poItems.length > 0 && (
           <>

@@ -10,7 +10,10 @@ const { BadRequestError } = require('../../utils/errors');
 
 function getModel() {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new BadRequestError('AI features are not configured: GEMINI_API_KEY is not set — add a key to enable inventory AI');
+  if (!apiKey) {
+    logger.warn('Inventory AI is off: GEMINI_API_KEY is not set');
+    throw new BadRequestError('AI suggestions are not switched on yet. You can enter the details yourself.');
+  }
   const genAI = new GoogleGenerativeAI(apiKey);
   return genAI.getGenerativeModel({ model: 'gemini-2.5-flash-lite' });
 }

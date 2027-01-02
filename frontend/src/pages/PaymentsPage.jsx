@@ -1,4 +1,4 @@
-import { outletNow, todayKey } from '../lib/outletDate';
+import { outletNow, outletTimezone, todayKey } from '../lib/outletDate';
 import { useState, useMemo } from 'react';
 import { useSelector } from 'react-redux';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -253,7 +253,7 @@ export default function PaymentsPage() {
                   )}
                 </td>
                 <td className="px-4 py-3">
-                  <span className="text-xs text-surface-400">{new Date(o.created_at).toLocaleDateString()}</span>
+                  <span className="text-xs text-surface-400">{new Date(o.created_at).toLocaleDateString(undefined, { timeZone: outletTimezone() })}</span>
                 </td>
                 <td className="px-4 py-3 text-center">
                   {o.status !== 'refunded' && <button onClick={() => { setSelectedPayment(o); setShowRefundModal(true); }}

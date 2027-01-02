@@ -3,6 +3,7 @@
  * @module modules/inventory/inventory.service
  */
 
+const { stockQuantity, unitsMatch } = require('../../utils/units');
 const { getDbClient } = require('../../config/database');
 const { getIO } = require('../../socket/index');
 const logger = require('../../config/logger');
@@ -353,10 +354,16 @@ async function assertIngredientsInOutlet(prisma, ingredients, outletId) {
   if (!ids.length) throw new BadRequestError('At least one ingredient is required');
   const found = await prisma.inventoryItem.findMany({
     where: { id: { in: ids }, outlet_id: outletId, is_deleted: false },
-    select: { id: true },
+    select: { id: true, name: true, unit: true },
   });
   if (found.length !== ids.length) {
     throw new NotFoundError('One or more ingredients were not found in this outlet');
+  }
+  for (const ing of ingredients) {
+    const item = found.find((f) => f.id === ing.inventory_item_id);
+    if (item && !unitsMatch(ing.unit, item.unit)) {
+      throw new BadRequestError(`${item.name} is stocked in ${item.unit}, so its recipe amount cannot be in ${ing.unit}`);
+    }
   }
 }
 
@@ -460,7 +467,7 @@ async function getRecipeCost(menuItemId, actor = null) {
 
     let totalCost = 0;
     const ingredientCosts = recipe.ingredients.map((ing) => {
-      const cost = Number(ing.quantity) * Number(ing.inventory_item.cost_per_unit);
+      const cost = stockQuantity(ing) * Number(ing.inventory_item.cost_per_unit);
       totalCost += cost;
       return { name: ing.inventory_item.name, quantity: Number(ing.quantity), unit: ing.unit, unit_cost: Number(ing.inventory_item.cost_per_unit), line_cost: cost };
     });

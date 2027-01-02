@@ -31,6 +31,7 @@
  * @module modules/inventory/inventory-deduction.service
  */
 
+const { stockQuantity } = require('../../utils/units');
 const logger = require('../../config/logger');
 const { BadRequestError } = require('../../utils/errors');
 
@@ -131,7 +132,7 @@ async function deductInventoryForOrder(tx, orderId, outletId, opts = {}) {
     const yieldQty = Number(recipe.yield_quantity) > 0 ? Number(recipe.yield_quantity) : 1;
     let added = false;
     for (const ingredient of recipe.ingredients) {
-      const qty = (Number(ingredient.quantity) / yieldQty) * multiplier;
+      const qty = (stockQuantity(ingredient) / yieldQty) * multiplier;
       if (!(qty > 0)) continue;
       added = true;
       const existing = needs.get(ingredient.inventory_item_id);

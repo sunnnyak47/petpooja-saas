@@ -23,7 +23,7 @@ export default function AIInsightStrip({ outletId, onAction }) {
     queryFn: () => api.get(`/inventory/ai/insights?outlet_id=${outletId}`).then(r => r.data),
     enabled: !!outletId,
     staleTime: 5 * 60 * 1000,   // cache 5 mins — Gemini calls are slow
-    retry: 1,
+    retry: (count, err) => err?.response?.status !== 400 && count < 1,
   });
 
   const insights = data?.data || [];
@@ -41,6 +41,8 @@ export default function AIInsightStrip({ outletId, onAction }) {
     );
   }
 
+  // Switched off for this installation: a permanent error banner helps nobody.
+  if (isError && error?.response?.status === 400) return null;
   if (isError) {
     return (
       <div className="flex items-center gap-3 px-4 py-3 rounded-2xl" role="alert"

@@ -8,15 +8,21 @@
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const logger = require('../../config/logger');
 const { getDbClient } = require('../../config/database');
-const { BadRequestError, RateLimitError, UnauthorizedError } = require('../../utils/errors');
+const { BadRequestError, RateLimitError } = require('../../utils/errors');
 
 /* ─────────────────────────────────────────────────────────────
    GEMINI CLIENT
 ───────────────────────────────────────────────────────────── */
 
+/** Shown to restaurant staff; the technical reason goes to the log. */
+const AI_OFF = 'AI features are not switched on yet. You can enter the details yourself.';
+
 function getGeminiModel() {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new BadRequestError('GEMINI_API_KEY is not set in .env — get a free key at https://aistudio.google.com');
+  if (!apiKey) {
+    logger.warn('Menu AI is off: GEMINI_API_KEY is not set');
+    throw new BadRequestError(AI_OFF);
+  }
   const genAI = new GoogleGenerativeAI(apiKey);
   return genAI.getGenerativeModel({ model: 'gemini-2.5-flash-lite' });
 }
@@ -51,13 +57,16 @@ async function geminiCall(model, parts) {
       }
     }
     if (msg.includes('429') || /quota|rate limit/i.test(msg)) {
-      throw new RateLimitError('Gemini rate limit hit — wait 1 minute and try again (1500 free scans/day).');
+      throw new RateLimitError('The AI is busy. Wait a minute and try again.');
     }
     if (msg.includes('leaked') || msg.includes('403')) {
-      throw new UnauthorizedError('GEMINI_API_KEY is invalid or revoked. Get a fresh key at aistudio.google.com/app/apikey');
+      // Not a 401: the app would treat that as an expired sign-in.
+      logger.error('Menu AI is off: GEMINI_API_KEY is invalid or revoked');
+      throw new BadRequestError(AI_OFF);
     }
     if (/API_KEY|not set/i.test(msg)) {
-      throw new BadRequestError('GEMINI_API_KEY not set in backend .env — get a free key at aistudio.google.com/app/apikey');
+      logger.error('Menu AI is off: GEMINI_API_KEY is missing or invalid');
+      throw new BadRequestError(AI_OFF);
     }
     throw err;
   }

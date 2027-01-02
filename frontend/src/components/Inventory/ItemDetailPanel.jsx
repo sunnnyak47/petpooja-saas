@@ -80,7 +80,7 @@ export default function ItemDetailPanel({ item, outletId, onClose }) {
       setForm(f => ({ ...f, ...data }));
       toast.success('AI filled details');
     },
-    onError: () => toast.error('AI autofill failed'),
+    onError: (e) => toast.error(e.response?.data?.message || 'AI autofill failed'),
   });
 
   const status = item.stock_status || 'OK';
