@@ -23,6 +23,7 @@
  * @module modules/reports/eod.service
  */
 
+const { dropMirroredRefunds } = require('../orders/payment-totals');
 const { getDbClient } = require('../../config/database');
 const logger = require('../../config/logger');
 const { getDateRange, safeTz, dayKeyInTz, DEFAULT_TZ } = require('./report-helpers');
@@ -103,7 +104,7 @@ async function generateSnapshot(outletId, date = new Date(), tz) {
 
   // Payments collected (or refunded / put on due) on this business date,
   // whichever day their order was created/paid.
-  const payments = await prisma.payment.findMany({
+  const payments = await dropMirroredRefunds(prisma, await prisma.payment.findMany({
     where: {
       outlet_id: outletId,
       is_deleted: false,
@@ -111,7 +112,7 @@ async function generateSnapshot(outletId, date = new Date(), tz) {
       status: { in: ['success', 'completed', 'refunded', 'pending'] },
     },
     include: { splits: true },
-  });
+  }));
 
   const voidedOrders = await prisma.order.findMany({
     where: {
@@ -623,14 +624,17 @@ async function reconcileDay(outletId, date = new Date(), tz) {
   const orderMismatches = [];
   for (const order of orders) {
     const owed = toCents(order.grand_total) - toCents(order.loyalty_discount) - toCents(order.refunded_amount);
-    let tendered = 0;
+    let collected = 0, refundOnPayment = 0, refundRows = 0;
     for (const p of order.payments || []) {
       if (p.status === 'success' || p.status === 'completed') {
-        tendered += toCents(p.amount) - toCents(p.refund_amount);
+        collected += toCents(p.amount);
+        refundOnPayment += toCents(p.refund_amount);
       } else if (p.status === 'refunded') {
-        tendered += toCents(p.amount) < 0 ? toCents(p.amount) : -toCents(p.refund_amount);
+        refundRows += toCents(p.amount) < 0 ? -toCents(p.amount) : toCents(p.refund_amount);
       }
     }
+    // One refund may be recorded in both places; it was paid out once.
+    const tendered = collected - Math.max(refundOnPayment, refundRows);
     owedCents += owed;
     tenderedCents += tendered;
     if (Math.abs(tendered - owed) > 100) {

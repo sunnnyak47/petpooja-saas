@@ -10,6 +10,7 @@
  * @module modules/reports/excel-export.service
  */
 
+const { dropMirroredRefunds } = require('../orders/payment-totals');
 const { round2, parseDateRange } = require('./gst-common');
 const { dayKeyInTz, classifyPaymentMethod } = require('./report-helpers');
 
@@ -222,7 +223,7 @@ async function fetchExportData(prisma, outletId, from, to, tz) {
       created_at: { gte: range.start, lt: range.end },
     },
     select: {
-      method: true, amount: true, refund_amount: true, status: true,
+      order_id: true, method: true, amount: true, refund_amount: true, status: true,
       splits: {
         where: { is_deleted: false, status: 'success' },
         select: { method: true, amount: true },
@@ -235,7 +236,7 @@ async function fetchExportData(prisma, outletId, from, to, tz) {
     range: { from: range.from, to: range.to },
     sales: aggregateSales(capped, range.tz),
     items: aggregateItems(capped.flatMap((o) => o.order_items || [])),
-    payments: aggregatePayments(payments.slice(0, MAX_ORDERS)),
+    payments: aggregatePayments(await dropMirroredRefunds(prisma, payments.slice(0, MAX_ORDERS))),
     gst: aggregateGst(capped),
     truncated: truncated || payments.length > MAX_ORDERS,
     orderCount: capped.length,

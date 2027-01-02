@@ -795,7 +795,10 @@ async function listOrders(outletId, query = {}) {
           table: { select: { table_number: true } },
           staff: { select: { full_name: true } },
           customer: { select: { full_name: true, phone: true } },
-          payments: { where: { is_deleted: false }, select: { id: true, method: true, amount: true, status: true, processed_at: true } },
+          payments: { where: { is_deleted: false }, select: {
+            id: true, method: true, amount: true, status: true, processed_at: true,
+            splits: { where: { is_deleted: false }, select: { method: true, amount: true } },
+          } },
           // The card (EnhancedOrderCard) renders the item list and the item/KOT counts, so
           // each list row must carry the live items array AND a kots count — not just an
           // order_items count. Without this the cards showed "0 ITEMS / 0 KOTS" beside a real total.
@@ -1370,12 +1373,16 @@ async function processPayment(orderId, paymentData, staffId, outletId = null) {
       // is_paid=false against the winner's committed row and matches 0 rows. We throw
       // so the whole transaction rolls back (payment.create, loyalty decrement and
       // inventory deduction all revert), guaranteeing the order is charged exactly once.
+      const invoiceNumber = order.invoice_number || await generateInvoiceNumber(tx, order.outlet_id);
       const paidFlip = await tx.order.updateMany({
         where: { id: orderId, is_paid: false },
         data: {
           is_paid: true,
           paid_at: new Date(),
           status: 'paid',
+          // Paid straight from the POS without "Generate Bill": every sale
+          // still needs its tax-invoice number.
+          ...(order.invoice_number ? {} : { invoice_number: invoiceNumber }),
           ...(pointsToRedeem > 0 && loyaltyDiscount > 0
             ? { loyalty_points_used: pointsToRedeem, loyalty_discount: loyaltyDiscount }
             : {}),
@@ -1411,7 +1418,7 @@ async function processPayment(orderId, paymentData, staffId, outletId = null) {
       // --- Inventory deduction (atomic with payment) ---
       const { alerts: deductionAlerts, warnings: deductionWarnings } = await _deductInventoryForOrder(tx, orderId, order.outlet_id, { channel: order.source === 'qr' || order.source === 'online' ? 'qr' : 'pos', performedBy: staffId });
 
-      return { payment, deductionAlerts, deductionWarnings };
+      return { payment, invoiceNumber, deductionAlerts, deductionWarnings };
     });
 
     // Auto-86: re-evaluate availability for this order's items against the new
@@ -1497,7 +1504,7 @@ async function processPayment(orderId, paymentData, staffId, outletId = null) {
         status: 'paid',
         is_paid: true,
         grand_total: order.grand_total,
-        invoice_number: order.invoice_number,
+        invoice_number: result.invoiceNumber,
         outlet_id: order.outlet_id,
         table_id: order.table_id,
       },
@@ -2645,6 +2652,9 @@ async function syncOfflineOrders(orders, caller) {
               });
             }
 
+            // A settled, voided or emptied order no longer needs its table.
+            const orderLeavesTable = statusAdvances
+              && ['paid', 'completed', 'cancelled', 'merged'].includes(incomingStatus);
             // Table free/seize — a transfer frees the old table (only if it still
             // points at this order) and conditionally seizes the new one; a void
             // or merge simply releases the table the emptied order held (keep-both
@@ -2656,14 +2666,16 @@ async function syncOfflineOrders(orders, caller) {
                   data: { status: 'available', current_order_id: null },
                 });
               }
-              const seized = await tx.table.updateMany({
-                where: { id: o.table_id, outlet_id: o.outlet_id, current_order_id: null, status: { not: 'occupied' } },
-                data: { status: 'occupied', current_order_id: existing.id },
-              });
-              if (seized.count === 0) conflict = 'table_occupied';
-            } else if (statusAdvances && (incomingStatus === 'cancelled' || incomingStatus === 'merged')) {
-              // A void or a split/merge empties the order — release the table it
-              // held (only while it still points at this order).
+              if (!orderLeavesTable) {
+                const seized = await tx.table.updateMany({
+                  where: { id: o.table_id, outlet_id: o.outlet_id, current_order_id: null, status: { not: 'occupied' } },
+                  data: { status: 'occupied', current_order_id: existing.id },
+                });
+                if (seized.count === 0) conflict = 'table_occupied';
+              }
+            } else if (orderLeavesTable) {
+              // Paid offline, voided, or emptied by a split/merge — release the
+              // table it held (only while it still points at this order).
               const freeId = existing.table_id || o.table_id;
               if (freeId) {
                 await tx.table.updateMany({
@@ -2692,6 +2704,12 @@ async function syncOfflineOrders(orders, caller) {
               });
             }
           }, { maxWait: 8000, timeout: 20000 });
+
+          // Other terminals' floor plans follow at once.
+          const syncIo = getIO();
+          if (syncIo && existing.table_id) {
+            syncIo.of('/orders').to(`outlet:${existing.outlet_id}`).emit('table_status_change', { table_id: existing.table_id });
+          }
 
           // Offline cancel of a previously-deducted order restocks it.
           if (statusAdvances && incomingStatus === 'cancelled') {

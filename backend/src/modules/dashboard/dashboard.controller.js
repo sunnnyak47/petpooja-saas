@@ -3,6 +3,7 @@
  * @module modules/dashboard/dashboard.controller
  */
 
+const { dropMirroredRefunds } = require('../orders/payment-totals');
 const { getDbClient } = require('../../config/database');
 const { sendSuccess } = require('../../utils/response');
 const { getDateRange, dayKeyInTz, hourInTz, safeTz, DEFAULT_TZ } = require('../reports/report-helpers');
@@ -26,7 +27,7 @@ async function netCollectedToday(prisma, outletId, start, end) {
     where: { outlet_id: outletId, is_deleted: false, created_at: { gte: start, lt: end }, status: { in: ['success', 'completed', 'refunded', 'pending'] } },
     include: { splits: { where: { is_deleted: false } } },
   });
-  return netCollectedFromPayments(payments);
+  return netCollectedFromPayments(await dropMirroredRefunds(prisma, payments));
 }
 
 /** GET /api/dashboard/summary */

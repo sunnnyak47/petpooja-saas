@@ -151,18 +151,7 @@ class SyncEngine {
         )
       } catch (e) { stepFailed('Menu', e) }
 
-      // Download tables
-      try {
-        const tablesRes = await fetch(
-          `${getApiUrl()}/orders/tables?outlet_id=${outletId}`,
-          { headers: this.getHeaders() }
-        )
-        if (tablesRes.ok) {
-          const body = await tablesRes.json()
-          const tables = body.data?.tables || body.data?.data || body.data || []
-          if (Array.isArray(tables)) TableDB.saveFromSync(tables)
-        } else stepFailed('Tables', new Error(`HTTP ${tablesRes.status}`))
-      } catch (e) { stepFailed('Tables', e) }
+      try { await this.downloadTables(outletId) } catch (e) { stepFailed('Tables', e) }
 
       // Download outlet info (for offline bill header + region/tax config).
       // OutletDB.save handles head_office fallbacks internally.
@@ -218,17 +207,7 @@ class SyncEngine {
       // goes offline can view history and bill / settle / cancel CLOUD-created
       // tickets. Mirrored rows are synced=1 (OrderDB.saveFromSync) and never clobber
       // a local unsynced write. Fixes "amount 0 offline" + "history differs".
-      try {
-        const ordersRes = await fetch(
-          `${getApiUrl()}/orders?outlet_id=${outletId}&limit=200`,
-          { headers: this.getHeaders() }
-        )
-        if (ordersRes.ok) {
-          const body = await ordersRes.json()
-          const orders = body.data?.data || body.data?.orders || body.data || []
-          if (Array.isArray(orders)) OrderDB.saveFromSync(orders)
-        } else stepFailed('Orders', new Error(`HTTP ${ordersRes.status}`))
-      } catch (e) { stepFailed('Orders', e) }
+      try { await this.downloadOrders(outletId) } catch (e) { stepFailed('Orders', e) }
 
       // Download reservations so the Reservations screen shows cached data offline
       // (new/edited ones queue via the api_outbox and replay on reconnect).
@@ -259,6 +238,43 @@ class SyncEngine {
     } catch (err) {
       console.error('Download sync failed:', err)
       this.notifySyncStatus('error', 'Sync failed — working offline')
+      return false
+    }
+  }
+
+  /** Copies table state for the outlet into the local cache. */
+  async downloadTables(outletId) {
+    const res = await fetch(`${getApiUrl()}/orders/tables?outlet_id=${outletId}`, { headers: this.getHeaders() })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const body = await res.json()
+    const tables = body.data?.tables || body.data?.data || body.data || []
+    if (Array.isArray(tables)) TableDB.saveFromSync(tables)
+  }
+
+  /** Mirrors recent orders; the device's own unsynced changes always win. */
+  async downloadOrders(outletId) {
+    const res = await fetch(`${getApiUrl()}/orders?outlet_id=${outletId}&limit=200`, { headers: this.getHeaders() })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const body = await res.json()
+    const orders = body.data?.data || body.data?.orders || body.data || []
+    if (Array.isArray(orders)) OrderDB.saveFromSync(orders)
+  }
+
+  /**
+   * Quick copy of live orders and tables, run after every change so an outage
+   * seconds later still leaves every open bill on the device. The regular sync
+   * cycle covers the same data, so a failure here is only logged.
+   * @param {string} outletId
+   * @returns {Promise<boolean>} true when the local copy was refreshed
+   */
+  async refreshLive(outletId) {
+    if (!outletId || !this.isOnline || !this.hasAuth() || this.cycleRunning) return false
+    try {
+      await this.downloadOrders(outletId)
+      await this.downloadTables(outletId)
+      return true
+    } catch (err) {
+      console.warn('[sync] live refresh skipped:', err.message)
       return false
     }
   }

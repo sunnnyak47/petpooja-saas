@@ -3,6 +3,7 @@
  * @module modules/reports/reports.service
  */
 
+const { dropMirroredRefunds } = require('../orders/payment-totals');
 const { getDbClient } = require('../../config/database');
 const logger = require('../../config/logger');
 const {
@@ -202,7 +203,7 @@ async function getDailySales(outletId, date, tz) {
       // Headline revenue = net money collected (EOD definition). Paid-order
       // grand totals overstate it by loyalty discounts (never tendered) and
       // refunds, so derive it from the payment rows themselves.
-      const net = netCollectedFromPayments(paymentRows);
+      const net = netCollectedFromPayments(await dropMirroredRefunds(prisma, paymentRows));
       summary.total_revenue = net.total;
       summary.by_payment = { cash: net.cash, card: net.card, upi: net.upi, other: net.other };
       summary.refunds = net.refunds;
@@ -452,14 +453,14 @@ async function getDashboard(outletId) {
     // refunds, loyalty discounts never tendered). Paid-order grand totals
     // overstated it and disagreed with EOD/daily-sales.
     const todayPaid = todayOrders.filter((o) => o.is_paid);
-    const todayRevenue = netCollectedFromPayments(todayPayments).total;
+    const todayRevenue = netCollectedFromPayments(await dropMirroredRefunds(prisma, todayPayments)).total;
     // Open tabs value = sum of grand_total for unpaid running orders.
     // Lets the dashboard explain "$0 revenue but 3 orders" → "$220 pending in 3 open tabs".
     const todayOpenTabs = todayOrders.filter((o) => !o.is_paid && o.status !== 'cancelled' && o.status !== 'voided');
     const todayOpenTabsValue = todayOpenTabs.reduce((sum, o) => sum + Number(o.grand_total), 0);
     // Gross = paid + open. Useful for projecting end-of-day cash position.
     const todayGrossRevenue = todayRevenue + todayOpenTabsValue;
-    const yesterdayRevenue = netCollectedFromPayments(yesterdayPayments).total;
+    const yesterdayRevenue = netCollectedFromPayments(await dropMirroredRefunds(prisma, yesterdayPayments)).total;
     const revenueGrowth = yesterdayRevenue > 0
       ? Math.round(((todayRevenue - yesterdayRevenue) / yesterdayRevenue) * 10000) / 100
       : 0;
@@ -1020,7 +1021,7 @@ async function getFranchiseKPIs(outletId, from, to) {
     where: { outlet_id: outletId, is_deleted: false, created_at: { gte: fromDate, lt: toExclusive }, status: { in: ['success', 'completed', 'refunded', 'pending'] } },
     include: { splits: { where: { is_deleted: false } } },
   });
-  const revenue = netCollectedFromPayments(periodPayments).total;
+  const revenue = netCollectedFromPayments(await dropMirroredRefunds(prisma, periodPayments)).total;
   const covers = orders.reduce((s, o) => s + (o.covers || 1), 0);
   const total_orders = orders.length;
   const avg_check = total_orders > 0 ? revenue / total_orders : 0;
@@ -1127,7 +1128,7 @@ async function getRevenueTrendRange(outletId, from, to, tz) {
     });
     const dailyMap = {};
     const byDayPayments = {};
-    for (const pay of payments) {
+    for (const pay of await dropMirroredRefunds(prisma, payments)) {
       const day = dayKeyInTz(pay.created_at, outletTz);
       if (!day) continue;
       (byDayPayments[day] = byDayPayments[day] || []).push(pay);
@@ -1336,9 +1337,11 @@ async function getAdvancedReport(outletId, range = 'week', tz) {
       grossRevenue += Number(order.subtotal || 0);
       totalDiscounts += Number(order.discount_amount || 0) + Number(order.loyalty_discount || 0);
       totalTax += Number(order.total_tax || 0);
-      for (const p of order.payments) {
-        totalRefunds += Number(p.refund_amount || 0);
-      }
+      // The same refund can be on the payment and as a negative row: take the
+      // larger record, never both.
+      const onPayments = order.payments.reduce((sum, p) => sum + Number(p.refund_amount || 0), 0);
+      const reversals = order.payments.reduce((sum, p) => sum + Math.max(-Number(p.amount || 0), 0), 0);
+      totalRefunds += Math.max(onPayments, reversals);
     }
     // Cancelled/voided orders were never collected, so they are NOT refunds.
     // (Previously added here, understating net revenue by every void.)
@@ -1479,7 +1482,7 @@ async function getPaymentBreakdown(outletId, from, to) {
     });
     let cash = 0, card = 0, upi = 0, other = 0;
     if (payments.length > 0) {
-      const net = netCollectedFromPayments(payments);
+      const net = netCollectedFromPayments(await dropMirroredRefunds(prisma, payments));
       cash = net.cash; card = net.card; upi = net.upi; other = net.other;
     } else {
       const summaries = await prisma.dailySummary.findMany({

@@ -1074,7 +1074,8 @@ const OrderDB = {
     if (order) {
       order.grand_total = order.grand_total ?? order.total_amount
       order.order_items = getDB().prepare(`
-        SELECT *, menu_item_name AS name FROM order_items WHERE order_id = ? ORDER BY created_at
+        SELECT *, menu_item_name AS name, line_total AS item_total, addon_total AS addons_total
+        FROM order_items WHERE order_id = ? ORDER BY created_at
       `).all(order.id)
       // Also expose as items for internal use
       order.items = order.order_items
@@ -1095,7 +1096,8 @@ const OrderDB = {
       // amount offline instead of 0/undefined.
       order.grand_total = order.grand_total ?? order.total_amount
       order.order_items = getDB().prepare(`
-        SELECT *, menu_item_name AS name FROM order_items WHERE order_id = ? ORDER BY created_at
+        SELECT *, menu_item_name AS name, line_total AS item_total, addon_total AS addons_total
+        FROM order_items WHERE order_id = ? ORDER BY created_at
       `).all(orderId)
       // Also expose as items for internal use
       order.items = order.order_items
@@ -2400,7 +2402,9 @@ const TableDB = {
         o.total_amount     as order_total,
         o.created_at       as order_started_at,
         o.covers           as order_covers,
-        o.status           as order_status
+        o.status           as order_status,
+        o.order_number     as order_number,
+        o.payment_status   as order_payment_status
       FROM tables t
       LEFT JOIN orders o ON o.id = (
         SELECT id FROM orders
@@ -2427,7 +2431,10 @@ const TableDB = {
       if (row.order_id) {
         table.orders = [{
           id: row.order_id,
+          order_number: row.order_number,
           total_amount: row.order_total,
+          grand_total: row.order_total,
+          is_paid: row.order_payment_status === 'paid',
           created_at: row.order_started_at,
           covers: row.order_covers,
           status: row.order_status,
@@ -2443,7 +2450,11 @@ const TableDB = {
    * @param {string} status
    */
   updateStatus(tableId, status) {
-    getDB().prepare(`UPDATE tables SET status = ? WHERE id = ?`).run(status, tableId)
+    getDB().prepare(`
+      UPDATE tables SET status = @status,
+        current_order_id = CASE WHEN @status = 'available' THEN NULL ELSE current_order_id END
+      WHERE id = @tableId
+    `).run({ status, tableId })
   },
 
   /**

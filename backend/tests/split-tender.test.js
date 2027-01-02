@@ -45,8 +45,9 @@ function makeClient() {
       },
     },
     paymentSplit: { create: async ({ data }) => data },
+    invoiceSequence: { upsert: async () => ({ last_sequence: 1 }) },
     orderItem: { findMany: async () => db.items },
-    outlet: { findFirst: async () => null },
+    outlet: { findFirst: async () => null, findUnique: async () => ({ code: 'TST' }) },
     outletSetting: { findFirst: async () => null },
     refund: { findMany: async () => [] },
     orderStatusHistory: { create: async () => ({}) },
@@ -93,6 +94,7 @@ describe('partial tenders', () => {
     const second = await split.recordTender('order-1', { method: 'upi', amount: 600 }, 'staff-1', OUTLET);
     expect(second).toMatchObject({ closed: true, balance_due: 0 });
     expect(db.order.is_paid).toBe(true);
+    expect(db.order.invoice_number).toMatch(/TST/); // never billed first, still numbered
     const summary = await split.getBillSummary('order-1', OUTLET);
     expect(summary).toMatchObject({ amount_paid: 1000, balance_due: 0, is_paid: true });
   });

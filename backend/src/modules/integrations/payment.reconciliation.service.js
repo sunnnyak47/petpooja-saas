@@ -6,6 +6,7 @@
  * @module modules/integrations/payment.reconciliation.service
  */
 
+const { dropMirroredRefunds } = require('../orders/payment-totals');
 const prisma = require('../../config/database').getDbClient();
 const logger = require('../../config/logger');
 
@@ -183,10 +184,11 @@ async function reconcile(outletId, from, to) {
     // Track which orders had a successful payment so we can flag the inverse.
     const ordersWithSuccessfulPayment = new Set();
 
-    for (const p of payments) {
+    for (const p of await dropMirroredRefunds(prisma, payments)) {
       const amt = toNum(p.amount);
-      gross += amt;
-      refunded += toNum(p.refund_amount);
+      // Negative rows are refunds paid out, not sales.
+      if (amt > 0) gross += amt;
+      refunded += toNum(p.refund_amount) + Math.max(-amt, 0);
 
       tally(byMethod, p.method, amt);
       tally(byStatus, p.status, amt);

@@ -74,6 +74,8 @@ function makeTx(flipCount, spies) {
     loyaltyPoints: { updateMany: jest.fn(async () => ({ count: 1 })), findFirst: jest.fn(async () => ({ current_balance: 0 })) },
     loyaltyTransaction: { create: jest.fn(async () => ({})) },
     table: { update: jest.fn(async () => ({})) },
+    invoiceSequence: { upsert: jest.fn(async () => ({ last_sequence: 1 })) },
+    outlet: { findUnique: jest.fn(async () => ({ code: 'TST' })) },
     inventoryStock: { upsert: jest.fn(async () => ({ current_stock: 0 })) },
   };
 }

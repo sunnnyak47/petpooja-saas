@@ -132,6 +132,10 @@ contextBridge.exposeInMainWorld('electron', {
   syncNow: (outletId) =>
     ipcRenderer.invoke('sync-now', outletId),
 
+  /** Copy live orders and tables to this device */
+  refreshLiveOrders: (outletId) =>
+    ipcRenderer.invoke('sync-live-orders', outletId),
+
   /** Get the current sync engine status */
   getSyncStatus: () =>
     ipcRenderer.invoke('sync-status'),

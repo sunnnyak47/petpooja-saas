@@ -15,6 +15,7 @@
 
 import api from '../lib/api'
 import { hasDesktopBridge, isOfflineMode, isTransportError } from '../lib/connectivity'
+import { offlineWrite } from '../lib/offlineMutate'
 import * as store from '../lib/offlineStore'
 import { PrintService } from '../lib/PrintService'
 
@@ -281,7 +282,7 @@ export const hybridAPI = {
   async getTables(outletId) {
     if (hasDesktopBridge()) {
       const tables = await invoke('db-get-tables', outletId).catch((e) => { if (bridgeMissing(e)) return null; throw e; });
-      if (tables?.length) { store.cacheTables(outletId, tables); return tables; }
+      if (tables?.length) return tables;
       if (!isOfflineMode()) await this.syncTablesFromCloud(outletId).catch(() => {});
       const retry = await invoke('db-get-tables', outletId).catch(() => null);
       if (retry?.length) return retry;
@@ -298,6 +299,51 @@ export const hybridAPI = {
     return store.getCachedTables(outletId);
   },
 
+  /**
+   * Tables with their live status and open orders, for the Tables screen.
+   * Online this is the cloud list. Without the cloud, zones and positions come
+   * from the last cloud list, and status and orders from this device.
+   * @param {string} outletId
+   * @returns {Promise<object[]>}
+   */
+  async getLiveTables(outletId) {
+    if (!isOfflineMode()) {
+      try {
+        const res = await api.get('/kitchen/tables', { params: { outlet_id: outletId } });
+        const tables = listOf(res, 'tables');
+        store.cacheTables(outletId, tables);
+        return tables;
+      } catch (err) { if (!isNetworkError(err)) throw err; }
+    }
+    const cached = store.getCachedTables(outletId) || [];
+    const device = hasDesktopBridge()
+      ? await invoke('db-get-tables', outletId)
+      : cached;
+    const known = new Map(cached.map((t) => [t.id, t]));
+    return (device || []).map((t) => ({
+      ...known.get(t.id), ...t,
+      seating_capacity: t.seating_capacity ?? t.capacity ?? known.get(t.id)?.seating_capacity,
+    }));
+  },
+
+  /**
+   * Changes a table's status. Without internet it takes effect on this device
+   * at once and is queued for the cloud. Freeing is queued as "mark-free",
+   * which the server ignores if the table has been seated again by then.
+   */
+  async setTableStatus(outletId, tableId, status) {
+    const statusUrl = `/kitchen/tables/${tableId}/status`;
+    const queued = status === 'available'
+      ? { method: 'POST', url: `/kitchen/tables/${tableId}/mark-free`, body: {} }
+      : { method: 'PATCH', url: statusUrl, body: { status } };
+    const result = await offlineWrite({ ...queued, apiCall: () => api.patch(statusUrl, { status }) });
+    if (result?.__offline) {
+      if (hasDesktopBridge()) await invoke('db-update-table-status', tableId, status);
+      else store.setCachedTableStatus(outletId, tableId, status);
+    }
+    return result;
+  },
+
   async createOrder(data) {
     const payload = { ...data, customer_name: data.customer_name || data.customer?.full_name || null,
                       customer_phone: data.customer_phone || data.customer?.phone || null };
@@ -309,20 +355,26 @@ export const hybridAPI = {
     }, () => store.createOrder(payload));
   },
 
+  /**
+   * One order with its items. Online, the cloud copy wins because another
+   * terminal may have changed the order; the device's copy is used when it
+   * holds changes that are not uploaded yet, or when the cloud can't answer.
+   */
   async getOrder(orderId) {
-    const localOrder = store.getOrder(orderId);
-    if (isOfflineMode() || hasDesktopBridge()) {
-      const found = await local(() => invoke('db-get-order', orderId), () => localOrder);
-      if (found) return found;
-      if (isOfflineMode()) throw new Error('Order not found on this device (offline).');
-    }
+    const webCopy = store.getOrder(orderId);
+    const found = isOfflineMode() || hasDesktopBridge()
+      ? await local(() => invoke('db-get-order', orderId), () => webCopy)
+      : null;
+    if (found && (isOfflineMode() || Number(found.synced) === 0)) return found;
+    if (isOfflineMode()) throw new Error('Order not found on this device (offline).');
     try {
       const res = await api.get(`/orders/${orderId}`);
       const order = res.data?.data ?? res.data;
       if (order) store.seedOrder(order);
       return order;
     } catch (err) {
-      if (isNetworkError(err) && localOrder) return localOrder;
+      const fallback = found || webCopy;
+      if (isNetworkError(err) && fallback) return fallback;
       throw err;
     }
   },

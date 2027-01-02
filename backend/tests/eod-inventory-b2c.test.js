@@ -101,6 +101,7 @@ function makeFake() {
       aggregate: async () => ({ _sum: { amount: null } }),
     },
     paymentSplit: { create: async ({ data }) => data },
+    invoiceSequence: { upsert: async () => ({ last_sequence: 1 }) },
     orderStatusHistory: { create: async ({ data }) => data },
     table: { update: async () => ({}), updateMany: async () => ({ count: 1 }), findFirst: async () => null },
     menuItem: {

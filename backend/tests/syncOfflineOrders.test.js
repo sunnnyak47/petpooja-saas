@@ -852,6 +852,24 @@ describe('syncOfflineOrders — v2 offline sync contract', () => {
     expect(tx.payment.create).not.toHaveBeenCalled();
   });
 
+  test.each(['paid', 'completed'])('forward-merge (%s offline): the table the order held is released', async (status) => {
+    mockOrderFindUnique.mockResolvedValue({
+      id: CLIENT_ID, order_number: 'SIL9SW-20260711-0009', status: 'confirmed', is_paid: false,
+      grand_total: 105, outlet_id: OUTLET_ID, table_id: TABLE_ID, notes: null,
+    });
+
+    const results = await orderService.syncOfflineOrders([
+      baseOrder({ status, payment_method: 'cash' }),
+    ], USER_ID);
+
+    expect(results[0]).toEqual(expect.objectContaining({ id: CLIENT_ID, merged: true }));
+    expect(tx.table.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.table.updateMany).toHaveBeenCalledWith({
+      where: { id: TABLE_ID, outlet_id: OUTLET_ID, current_order_id: CLIENT_ID },
+      data: { status: 'available', current_order_id: null },
+    });
+  });
+
   test('split-order: the split-off second order syncs as a brand-new cloud order with its own number + items', async () => {
     // A table bill was split offline; the child ticket carries one item under its
     // own device-namespaced id. On sync it is a plain CREATE (findUnique → null).

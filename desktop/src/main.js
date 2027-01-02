@@ -623,6 +623,8 @@ function setupIPC() {
     return true
   })
 
+  ipcMain.handle('sync-live-orders', (_, outletId) => syncEngine.refreshLive(outletId))
+
   ipcMain.handle('sync-status', () => {
     return {
       lastSync: syncEngine.lastSync,

@@ -117,6 +117,8 @@ export default function POSPage() {
   const [showDiscount, setShowDiscount]         = useState(false);
   const [showRefund, setShowRefund]             = useState(false);
   const [showTaxBreakdown, setShowTaxBreakdown] = useState(false);
+  // Order saved for a sale whose payment has not gone through yet.
+  const unpaidSaleRef = useRef(null);
   const [gratuity, setGratuity]                 = useState(0);
   const [appliedLoyaltyPoints, setAppliedLoyaltyPoints]   = useState(0);
   const [appliedLoyaltyDiscount, setAppliedLoyaltyDiscount] = useState(0);
@@ -468,11 +470,13 @@ export default function POSPage() {
   //   returned to the screen.
   // - Only when the cart is empty (e.g. items already punched) do we fall back to the
   //   server-recorded total.
-  const payableAmount = isCompMode
-    ? 0
-    : (balanceDue
-        ?? billedOrder?.grand_total
-        ?? ((!isBilled && cart.length > 0) ? cartTotals.grandTotal : (serverOrderTotal ?? cartTotals.grandTotal)));
+  // - A tip or loyalty discount chosen after the bill was saved is not on the saved
+  //   total yet, so it is applied here exactly as the server will when charging.
+  const savedTotal = billedOrder?.grand_total ?? ((!isBilled && cart.length > 0) ? null : serverOrderTotal);
+  const savedPayable = savedTotal == null ? null : Math.round((Number(savedTotal)
+    + (gratuity > 0 ? gratuity - Number(billedOrder?.tip_amount || 0) : 0)
+    - appliedLoyaltyDiscount) * 100) / 100;
+  const payableAmount = isCompMode ? 0 : (balanceDue ?? savedPayable ?? cartTotals.grandTotal);
 
   // Sync menu + tables to local SQLite when online (Electron only)
   useEffect(() => {
@@ -624,7 +628,6 @@ export default function POSPage() {
       customer_id: selectedCustomer?.id || null,
       customer_name: selectedCustomer?.full_name || selectedCustomer?.name || null,
       customer_phone: selectedCustomer?.phone || null,
-      table_number: selectedTable?.table_number ?? null,
       notes: orderNotes || null,
       status: status,
       items: cart.map((c) => ({
@@ -1002,7 +1005,56 @@ export default function POSPage() {
     finally { setBilling(false); }
   };
 
-  // Reset the whole POS to an empty state (used by Cancel Order + after payment).
+  /**
+   * Makes the sale ready to be charged, whichever way it is paid: saves the
+   * order, sends it to the kitchen, and puts the tip on the bill.
+   * @returns {Promise<string>} the order id to charge
+   */
+  const prepareOrderForPayment = async () => {
+    if (appliedLoyaltyPoints > 0 && !isOnline) {
+      throw new Error('Loyalty points cannot be redeemed offline (balance cannot be verified). Remove loyalty or reconnect.');
+    }
+    const saved = unpaidSaleRef.current;
+    let orderId = tempOrderId || (saved?.cart === cart ? saved.orderId : null);
+    if (!orderId) {
+      const order = await handleCreateOrderCore('created');
+      if (!order?.id) throw new Error('Order could not be saved');
+      orderId = order.id;
+      // If the payment fails, a retry with the same cart must charge this same
+      // order instead of sending a second copy to the kitchen.
+      unpaidSaleRef.current = { orderId, cart };
+      await fireKOTOrWarn(orderId);
+    }
+    // The tip shown in the amount must be on the bill, else payment != amount owed.
+    if (gratuity > 0) {
+      if (!isOnline) await hybridAPI.addGratuity(orderId, gratuity);
+      else {
+        try { await api.post(`/orders/${orderId}/tip`, { amount: gratuity }); }
+        catch (err) { if (isNetworkError(err)) await hybridAPI.addGratuity(orderId, gratuity); else throw err; }
+      }
+    }
+    return orderId;
+  };
+
+  /** Clears the finished sale so the same bill can never be charged again. */
+  const finishSale = () => {
+    unpaidSaleRef.current = null;
+    dispatch(clearCart());
+    dispatch(setSelectedTable(null));
+    setTempOrderId(null);
+    setIsBilled(false);
+    setBilledOrder(null);
+    setServerOrderTotal(null);
+    setBalanceDue(null);
+    setGratuity(0);
+    setAppliedLoyaltyPoints(0);
+    setAppliedLoyaltyDiscount(0);
+    queryClient.invalidateQueries({ queryKey: ['running-orders'] });
+    queryClient.invalidateQueries({ queryKey: ['kds-kots'] });
+    queryClient.invalidateQueries({ queryKey: ['tables', outletId] });
+  };
+
+  // Reset the whole POS to an empty state (used by Cancel Order).
   const resetPOS = () => {
     dispatch(clearCart());
     dispatch(setDiscount({ type: null, value: 0, reason: '' }));
@@ -2109,7 +2161,7 @@ export default function POSPage() {
                      Gratuity +{symbol}{isAU ? gratuity.toFixed(2) : Math.round(gratuity)}
                    </p>
                  )}
-                 <p className="text-2xl font-black text-brand-400 leading-none mt-1">{symbol}{isAU ? cartTotals.grandTotal.toFixed(2) : Math.round(cartTotals.grandTotal)}</p>
+                 <p className="text-2xl font-black text-brand-400 leading-none mt-1">{symbol}{isAU ? payableAmount.toFixed(2) : Math.round(payableAmount)}</p>
                  {isCompMode && <p className="text-xs text-success-400 mt-1 uppercase font-bold tracking-widest">100% Waived</p>}
               </div>
             </div>
@@ -2390,33 +2442,17 @@ export default function POSPage() {
         orderId={tempOrderId}
         orderNumber={billedOrder?.order_number}
         customer={selectedCustomer}
-        canSplit={!isBilled && cart.length > 0}
+        canSplit={!balanceDue && (!!tempOrderId || cart.length > 0)}
         onSplit={() => {
           // Just open the split UI. The order is NOT created here — only when the split
           // is actually processed (ensureOrder below). So cancelling split creates nothing.
+          if (appliedLoyaltyPoints > 0) { toast.error('Remove loyalty points to split this bill'); return; }
           setShowPayment(false);
           setShowSplitBill(true);
         }}
         onSuccess={async (method, paidAmount, razorpayId, meta) => {
           if (cart.length === 0 && !tempOrderId) throw new Error('Cart is empty');
-          let orderId = tempOrderId;
-          if (!orderId) {
-            const order = await handleCreateOrderCore('created');
-            orderId = order.id;
-            await fireKOTOrWarn(orderId);
-          }
-          // Gratuity/service charge shown in payableAmount must exist on the
-          // server bill before paying, else payment amount != amount owed.
-          if (appliedLoyaltyPoints > 0 && !isOnline) {
-            throw new Error('Loyalty points cannot be redeemed offline (balance cannot be verified). Remove loyalty or reconnect.');
-          }
-          if (gratuity > 0) {
-            if (!isOnline) await hybridAPI.addGratuity(orderId, gratuity);
-            else {
-              try { await api.post(`/orders/${orderId}/tip`, { amount: gratuity }); }
-              catch (err) { if (isNetworkError(err)) await hybridAPI.addGratuity(orderId, gratuity); else throw err; }
-            }
-          }
+          const orderId = await prepareOrderForPayment();
 
           // ── Part payment → multi-tender endpoint. Records one tender; the order
           //    stays open until the balance is covered, then auto-finalises. ──
@@ -2483,30 +2519,12 @@ export default function POSPage() {
             toast.success(!isOnline ? 'Payment recorded offline — queued to sync ✓' : 'Payment Completed ✓');
           }
 
-          dispatch(clearCart());
-          dispatch(setSelectedTable(null));
-          setTempOrderId(null);
-          setIsBilled(false);
-          setBilledOrder(null);
-          setServerOrderTotal(null);
-          setBalanceDue(null);
-          setGratuity(0);
-          setAppliedLoyaltyPoints(0);
-          setAppliedLoyaltyDiscount(0);
-          queryClient.invalidateQueries({ queryKey: ['running-orders'] });
-          queryClient.invalidateQueries({ queryKey: ['kds-kots'] });
-          queryClient.invalidateQueries({ queryKey: ['tables', outletId] });
+          finishSale();
         }}
       />
 
-      {showSplitBill && <SplitBillModal isOpen={showSplitBill} onClose={() => { setShowSplitBill(false); setShowPayment(true); }} orderTotal={payableAmount} orderId={tempOrderId}
-        ensureOrder={async () => {
-          // Create/commit the order ONLY when the split is actually processed.
-          if (tempOrderId) return tempOrderId;
-          const o = await handleCreateOrderCore('created');
-          if (o?.id) { setTempOrderId(o.id); return o.id; }
-          return null;
-        }} />}
+      {showSplitBill && <SplitBillModal isOpen={showSplitBill} onClose={(paid) => { setShowSplitBill(false); if (paid === true) finishSale(); else setShowPayment(true); }} orderTotal={payableAmount} orderId={tempOrderId}
+ensureOrder={prepareOrderForPayment} />}
       {showEbill && <EBillModal isOpen={showEbill} onClose={() => setShowEbill(false)} orderId={tempOrderId} customer={selectedCustomer} />}
       {showCancelOrder && (
         <CancelOrderModal 

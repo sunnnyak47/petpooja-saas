@@ -1,10 +1,10 @@
 import { outletNow, todayKey } from '../lib/outletDate';
 import { useState, useMemo } from 'react';
 import { useSelector } from 'react-redux';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
 import toast from 'react-hot-toast';
-import Modal from '../components/Modal';
+import RefundModal from '../components/POS/RefundModal';
 import { useCurrency } from '../hooks/useCurrency';
 import {
   CreditCard, Search, Download,
@@ -33,6 +33,23 @@ const METHOD_COLORS = {
 };
 
 /**
+ * Every amount collected (or given back, as a negative) on an order, with the
+ * bills of a guest split counted under the method each guest used.
+ * @param {object} order
+ * @returns {{method: string, amount: number}[]}
+ */
+const tenderLegs = (order) => (order.payments || [])
+  .filter((p) => ['success', 'refunded'].includes(p.status))
+  .flatMap((p) => (p.method === 'split' && p.splits?.length ? p.splits : [p]))
+  .map((leg) => ({ method: String(leg.method || '').toLowerCase(), amount: Number(leg.amount) || 0 }));
+
+/** POS stores gateway-flavoured names (upi_razorpay, card_pine_labs). */
+const matchesMethod = (method, filter) => method === filter || method.startsWith(`${filter}_`);
+
+/** Methods the customer paid with, e.g. ['cash', 'card']. */
+const methodNames = (order) => [...new Set(tenderLegs(order).filter((l) => l.amount > 0).map((l) => l.method))];
+
+/**
  * M6: Payment Processing — Transaction History, Refunds, and Settlement Summary.
  */
 export default function PaymentsPage() {
@@ -49,8 +66,6 @@ export default function PaymentsPage() {
   const [search, setSearch] = useState('');
   const [showRefundModal, setShowRefundModal] = useState(false);
   const [selectedPayment, setSelectedPayment] = useState(null);
-  const [refundReason, setRefundReason] = useState('');
-  const [managerPin, setManagerPin] = useState('');
 
   const getDateParams = () => {
     const today = outletNow();
@@ -79,31 +94,15 @@ export default function PaymentsPage() {
 
   const { data: orders, isLoading } = useQuery({
     queryKey: ['payments', outletId, dateRange, methodFilter],
-    queryFn: () => api.get(`/orders?outlet_id=${outletId}&status=paid&limit=200${getDateParams()}`).then(r => r.data || r),
+    queryFn: () => api.get(`/orders?outlet_id=${outletId}&status=paid,completed,refunded&limit=200${getDateParams()}`).then(r => r.data || r),
     enabled: !!outletId,
-  });
-
-  const refundMutation = useMutation({
-    mutationFn: (data) => api.post(`/orders/${data.orderId}/refund`, {
-      reason: data.reason,
-      manager_pin: data.pin,
-      refund_amount: Number(data.amount),
-    }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['payments'] });
-      toast.success('Refund processed successfully');
-      setShowRefundModal(false);
-      setSelectedPayment(null);
-      setRefundReason('');
-      setManagerPin('');
-    },
-    onError: (e) => toast.error(e.message),
   });
 
   const allOrders = useMemo(() => {
     let list = Array.isArray(orders) ? orders : [];
     if (methodFilter !== 'all') {
-      list = list.filter(o => o.payments?.some(p => p.method === methodFilter));
+      list = list.filter(o => tenderLegs(o).some(leg => matchesMethod(leg.method, methodFilter))
+        || o.payments?.some(p => p.method === methodFilter));
     }
     if (search) {
       const q = search.toLowerCase();
@@ -117,19 +116,23 @@ export default function PaymentsPage() {
   }, [orders, methodFilter, search]);
 
   const stats = useMemo(() => {
-    const total = allOrders.reduce((sum, o) => sum + Number(o.grand_total || 0), 0);
-    const cash = allOrders.filter(o => o.payments?.some(p => p.method === 'cash')).reduce((s, o) => s + Number(o.grand_total || 0), 0);
-    const card = allOrders.filter(o => o.payments?.some(p => p.method === 'card')).reduce((s, o) => s + Number(o.grand_total || 0), 0);
-    const digital = allOrders.filter(o => o.payments?.some(p => p.method === digitalMethod || p.method === 'upi' || p.method === 'eftpos')).reduce((s, o) => s + Number(o.grand_total || 0), 0);
+    const legs = allOrders.flatMap(tenderLegs);
+    const sum = (method) => legs
+      .filter((leg) => !method || matchesMethod(leg.method, method))
+      .reduce((total, leg) => total + leg.amount, 0);
+    const total = sum();
+    const cash = sum('cash');
+    const card = sum('card');
+    const digital = sum(digitalMethod);
     return { total, cash, card, digital, count: allOrders.length };
-  }, [allOrders]);
+  }, [allOrders, digitalMethod]);
 
   const exportCSV = () => {
     const rows = [['Order#', 'Invoice', 'Amount', 'Method', 'Date', 'Customer']];
     allOrders.forEach(o => {
       rows.push([
         o.order_number, o.invoice_number || '', o.grand_total,
-        o.payments?.[0]?.method || '', new Date(o.created_at).toLocaleDateString(),
+        methodNames(o).join(' + '), new Date(o.created_at).toLocaleDateString(),
         o.customer?.full_name || 'Walk-in',
       ]);
     });
@@ -163,7 +166,7 @@ export default function PaymentsPage() {
       {/* Stats Cards */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
         {[
-          { label: 'Total Revenue', value: format(stats.total), icon: <TrendingUp className="w-5 h-5" /> },
+          { label: 'Net Collected', value: format(stats.total), icon: <TrendingUp className="w-5 h-5" /> },
           { label: 'Transactions', value: stats.count, icon: <Receipt className="w-5 h-5" /> },
           { label: 'Cash', value: format(stats.cash), icon: <Banknote className="w-5 h-5" /> },
           { label: 'Card', value: format(stats.card), icon: <CreditCard className="w-5 h-5" /> },
@@ -235,22 +238,28 @@ export default function PaymentsPage() {
                   <span className="text-sm text-surface-300">{o.customer?.full_name || 'Walk-in'}</span>
                 </td>
                 <td className="px-4 py-3">
-                  <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold ${METHOD_COLORS[o.payments?.[0]?.method] || 'bg-surface-700 text-surface-300'}`}>
-                    {METHOD_ICONS[o.payments?.[0]?.method]}
-                    {o.payments?.[0]?.method?.toUpperCase() || 'N/A'}
+                  <span className="inline-flex flex-wrap gap-1">
+                    {(methodNames(o).length ? methodNames(o) : ['N/A']).map((m) => (
+                      <span key={m} className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold ${METHOD_COLORS[m] || 'bg-surface-700 text-surface-300'}`}>
+                        {METHOD_ICONS[m]}{m.toUpperCase()}
+                      </span>
+                    ))}
                   </span>
                 </td>
                 <td className="px-4 py-3 text-right">
                   <span className="text-sm font-bold text-brand-400">{format(o.grand_total)}</span>
+                  {Number(o.refunded_amount) > 0 && (
+                    <span className="block text-xs font-semibold text-red-400">Refunded {format(o.refunded_amount)}</span>
+                  )}
                 </td>
                 <td className="px-4 py-3">
                   <span className="text-xs text-surface-400">{new Date(o.created_at).toLocaleDateString()}</span>
                 </td>
                 <td className="px-4 py-3 text-center">
-                  <button onClick={() => { setSelectedPayment(o); setShowRefundModal(true); }}
+                  {o.status !== 'refunded' && <button onClick={() => { setSelectedPayment(o); setShowRefundModal(true); }}
                     className="p-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 transition-all" title="Refund">
                     <RotateCcw className="w-4 h-4" />
-                  </button>
+                  </button>}
                 </td>
               </tr>
             ))}
@@ -258,25 +267,14 @@ export default function PaymentsPage() {
         </table>
       </div>
 
-      {/* Refund Modal */}
-      <Modal isOpen={showRefundModal} onClose={() => setShowRefundModal(false)} title="Process Refund" size="sm">
-        <div className="space-y-4">
-          <div className="bg-surface-900 rounded-xl p-4 border border-surface-800">
-            <p className="text-xs text-surface-400 mb-1">Order</p>
-            <p className="text-lg font-bold text-white">#{selectedPayment?.order_number}</p>
-            <p className="text-2xl font-black text-red-400 mt-1">{format(selectedPayment?.grand_total || 0)}</p>
-          </div>
-          <textarea value={refundReason} onChange={(e) => setRefundReason(e.target.value)}
-            className="input w-full resize-none" rows={3} placeholder="Reason for refund..." />
-          <input type="password" value={managerPin} onChange={(e) => setManagerPin(e.target.value)}
-            className="input w-full text-center text-2xl tracking-[1em]" maxLength={4} placeholder="Manager PIN" />
-          <button onClick={() => refundMutation.mutate({ orderId: selectedPayment?.id, reason: refundReason, pin: managerPin, amount: selectedPayment?.grand_total })}
-            disabled={!refundReason || refundReason.trim().length < 3 || managerPin.length < 4 || !(Number(selectedPayment?.grand_total) >= 0)}
-            className="btn-primary w-full py-3 bg-red-500 hover:bg-red-600 disabled:opacity-50">
-            Process Refund
-          </button>
-        </div>
-      </Modal>
+      {showRefundModal && selectedPayment && (
+        <RefundModal
+          isOpen={showRefundModal}
+          order={selectedPayment}
+          onClose={() => { setShowRefundModal(false); setSelectedPayment(null); }}
+          onSuccess={() => queryClient.invalidateQueries({ queryKey: ['payments'] })}
+        />
+      )}
     </div>
   );
 }

@@ -2,6 +2,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector, useDispatch } from 'react-redux';
 import api from '../lib/api';
 import { offlineWrite } from '../lib/offlineMutate';
+import hybridAPI, { isNetworkError } from '../api/offlineAPI';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import toast from 'react-hot-toast';
 import Modal from '../components/Modal';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -74,16 +76,23 @@ export default function TablesPage() {
   const navigate = useNavigate();
   const dispatch = useDispatch();
   const { symbol } = useCurrency();
+  const isOnline = useOnlineStatus();
 
   /* ── server data ──
      Poll periodically so cleaning reminder timestamps stay fresh even if a
      socket event is missed — the reminder popup is time-driven off auto_free_at. */
   const { data: serverTables = [], isLoading } = useQuery({
     queryKey: ['tables', outletId],
-    queryFn: () => api.get(`/kitchen/tables?outlet_id=${outletId}`).then(r => Array.isArray(r.data) ? r.data : (r.data?.tables || [])),
+    queryFn: () => hybridAPI.getLiveTables(outletId),
+    networkMode: 'always', // the device answers when there is no internet
     enabled: !!outletId,
     refetchInterval: 20_000,
+    // A table's state is live: never open on a cached "Free".
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
+  // Switch source the moment the connection drops or returns.
+  useEffect(() => { qc.invalidateQueries({ queryKey: ['tables', outletId] }); }, [isOnline, outletId, qc]);
   const { data: serverAreas = [] } = useQuery({
     queryKey: ['tableAreas', outletId],
     queryFn: () => api.get(`/kitchen/table-areas?outlet_id=${outletId}`).then(r => Array.isArray(r.data) ? r.data : (r.data?.areas || [])),
@@ -121,7 +130,10 @@ export default function TablesPage() {
   const [editForm, setEditForm] = useState({});
   const [voidPin, setVoidPin]   = useState('');
   const [voidReason, setVoidReason] = useState('');
-  const [focusTable, setFocusTable] = useState(null); // table object for detail modal
+  const [focusSnapshot, setFocusTable] = useState(null); // table opened in the detail modal
+  // Follow live data while the modal is open (new order, bill, status change).
+  const focusLive = focusSnapshot && serverTables.find((t) => t.id === focusSnapshot.id);
+  const focusTable = focusLive ? { ...focusSnapshot, ...focusLive } : focusSnapshot;
 
   /* ── canvas drag ── */
   const canvasRef  = useRef(null);
@@ -274,7 +286,8 @@ export default function TablesPage() {
   });
 
   const statusMut = useMutation({
-    mutationFn: ({ id, status }) => offlineWrite({ method: 'PATCH', url: `/kitchen/tables/${id}/status`, body: { status }, apiCall: () => api.patch(`/kitchen/tables/${id}/status`, { status }) }),
+    networkMode: 'always',
+    mutationFn: ({ id, status }) => hybridAPI.setTableStatus(outletId, id, status),
     onMutate: async ({ id, status }) => {
       await qc.cancelQueries({ queryKey: tablesKey });
       const previous = qc.getQueryData(tablesKey);
@@ -295,13 +308,22 @@ export default function TablesPage() {
   // Generate the bill for a table's active order, then jump to the POS payment screen
   // for that order. (Served/ready orders leave Live Orders, so billing happens here.)
   const billMut = useMutation({
-    mutationFn: (orderId) => api.post(`/orders/${orderId}/bill`, { outlet_id: outletId }),
+    networkMode: 'always',
+    mutationFn: async (orderId) => {
+      if (!isOnline) return hybridAPI.generateBill(orderId);
+      try {
+        return await api.post(`/orders/${orderId}/bill`, { outlet_id: outletId });
+      } catch (err) {
+        if (!isNetworkError(err)) throw err;
+        return hybridAPI.generateBill(orderId);
+      }
+    },
     onSuccess: (_data, orderId) => {
       toast.success('Bill generated');
       setDetailOpen(false);
       navigate(`/pos?order_id=${orderId}&pay=true`);
     },
-    onError: (e) => toast.error(e?.response?.data?.message || 'Could not generate bill'),
+    onError: (e) => toast.error(e?.response?.data?.message || e?.message || 'Could not generate bill'),
   });
 
   /* ── multi-select: tick tables → bulk mark free / change status ── */
@@ -316,7 +338,12 @@ export default function TablesPage() {
   const exitSelectMode = () => { setSelectMode(false); clearSelection(); };
 
   const bulkStatusMut = useMutation({
-    mutationFn: ({ ids, status }) => api.patch('/kitchen/tables/bulk-status', { table_ids: ids, status }),
+    networkMode: 'always',
+    mutationFn: async ({ ids, status }) => {
+      if (isOnline) return api.patch('/kitchen/tables/bulk-status', { table_ids: ids, status });
+      for (const id of ids) await hybridAPI.setTableStatus(outletId, id, status);
+      return { message: `${ids.length} table(s) updated` };
+    },
     onSuccess: (res) => {
       toast.success(res?.data?.message || res?.message || 'Tables updated');
       qc.invalidateQueries({ queryKey: ['tables', outletId] });
@@ -338,11 +365,24 @@ export default function TablesPage() {
      seat the next customer within the 10-min window.
   ══════════════════════════════════════════════════════ */
   const [cleaningPopup, setCleaningPopup] = useState(null); // { table, mode: 'start'|'reminder' }
-  const closeCleaning = useCallback(() => setCleaningPopup(null), []);
   // Start-popups the operator dismissed (keyed per cleaning session so a fresh
   // payment re-prompts), and reminders already surfaced (keyed per timer).
   const cleaningDismissed = useRef(new Set());
   const reminderShown = useRef(new Set());
+  // Closing handles this cleaning session for good: without remembering it, the
+  // popup reopened at once from the not-yet-refreshed "dirty" table.
+  const closeCleaning = useCallback(() => setCleaningPopup((open) => {
+    if (open?.table?.cleaning_started_at) {
+      cleaningDismissed.current.add(`${open.table.id}:${open.table.cleaning_started_at}`);
+    }
+    return null;
+  }), []);
+  // Freed from another terminal or the KDS while the popup is open.
+  useEffect(() => {
+    if (!cleaningPopup) return;
+    const live = serverTables.find((t) => t.id === cleaningPopup.table.id);
+    if (live && live.status !== 'dirty') setCleaningPopup(null);
+  }, [serverTables, cleaningPopup]);
   const [nowTick, setNowTick] = useState(Date.now());
 
   // Re-evaluate reminder due-times on a light interval (poll keeps data fresh).
@@ -358,10 +398,13 @@ export default function TablesPage() {
       qc.invalidateQueries({ queryKey: ['tables', outletId] });
       closeCleaning();
     },
-    onError: (e) => toast.error(e?.response?.data?.message || e.message || 'Failed to set reminder'),
+    onError: (e) => toast.error(isNetworkError(e) ? 'Cleaning reminders need internet' : (e?.response?.data?.message || e.message || 'Failed to set reminder')),
   });
   const markFreeMut = useMutation({
-    mutationFn: (id) => api.post(`/kitchen/tables/${id}/mark-free`),
+    networkMode: 'always',
+    mutationFn: (id) => (isOnline
+      ? api.post(`/kitchen/tables/${id}/mark-free`)
+      : hybridAPI.setTableStatus(outletId, id, 'available')),
     onSuccess: () => {
       toast.success('Table marked free');
       qc.invalidateQueries({ queryKey: ['tables', outletId] });
@@ -370,7 +413,11 @@ export default function TablesPage() {
     onError: (e) => toast.error(e?.response?.data?.message || e.message || 'Failed to free table'),
   });
   const stopRemindersMut = useMutation({
-    mutationFn: (id) => api.post(`/kitchen/tables/${id}/stop-reminders`),
+    networkMode: 'always',
+    mutationFn: (id) => offlineWrite({
+      method: 'POST', url: `/kitchen/tables/${id}/stop-reminders`, body: {},
+      apiCall: () => api.post(`/kitchen/tables/${id}/stop-reminders`),
+    }),
     onSuccess: () => {
       toast.success('Reminders stopped — table stays dirty');
       qc.invalidateQueries({ queryKey: ['tables', outletId] });
@@ -379,7 +426,10 @@ export default function TablesPage() {
     onError: (e) => toast.error(e?.response?.data?.message || e.message || 'Failed to stop reminders'),
   });
   const assignCleaningMut = useMutation({
-    mutationFn: (id) => api.post(`/kitchen/tables/${id}/assign-cleaning`),
+    networkMode: 'always',
+    mutationFn: (id) => (isOnline
+      ? api.post(`/kitchen/tables/${id}/assign-cleaning`)
+      : hybridAPI.setTableStatus(outletId, id, 'available')),
     onSuccess: (_res, id) => {
       const t = serverTables.find((x) => x.id === id);
       qc.invalidateQueries({ queryKey: ['tables', outletId] });
@@ -454,6 +504,7 @@ export default function TablesPage() {
     if (!voidReason || voidReason.trim().length < 3) return toast.error('Reason must be at least 3 characters');
     const orderId = focusTable?.orders?.[0]?.id;
     if (!orderId) return toast.error('No active order');
+    if (!isOnline) return toast.error('Voiding needs internet to check the manager PIN. Reconnect and try again.');
     try {
       await api.post(`/orders/${orderId}/void`, { manager_pin: voidPin, reason: voidReason });
       toast.success('Order voided');
@@ -1764,14 +1815,7 @@ export default function TablesPage() {
           onMarkFree={() => markFreeMut.mutate(cleaningPopup.table.id)}
           onStopReminders={() => stopRemindersMut.mutate(cleaningPopup.table.id)}
           onAssign={() => assignCleaningMut.mutate(cleaningPopup.table.id)}
-          onClose={() => {
-            // Dismissing the initial "set a timer" prompt shouldn't nag again for
-            // this same cleaning session (a fresh payment gets a new key).
-            if (cleaningPopup.mode === 'start' && cleaningPopup.table?.cleaning_started_at) {
-              cleaningDismissed.current.add(`${cleaningPopup.table.id}:${cleaningPopup.table.cleaning_started_at}`);
-            }
-            closeCleaning();
-          }}
+          onClose={closeCleaning}
         />
       )}
     </div>

@@ -2,6 +2,7 @@ import { outletNow } from '../lib/outletDate';
 import { useState, useEffect, useRef } from 'react';
 import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
+import { useQueryClient } from '@tanstack/react-query';
 import { useCurrency } from '../hooks/useCurrency';
 import { useRegion } from '../hooks/useRegion';
 import { connectOutletSocket } from '../lib/socket';
@@ -211,6 +212,7 @@ function isFeatureEnabled(user, featureKey) {
 }
 
 export default function DashboardLayout() {
+  const queryClient = useQueryClient();
   const { toggleTheme, isDark } = useTheme();
   const [collapsed, setCollapsed] = useState(false);
   const [openGroups, setOpenGroups] = useState({}); // expandable nav sub-menus (e.g. Accounting)
@@ -278,8 +280,21 @@ export default function DashboardLayout() {
         (o.order_id || o.id) !== (d.order_id || d.id)
       ))
     );
-    return () => socket.disconnect();
-  }, [user?.outlet_id, token]);
+    // Any order or table change: refresh table state on screen and, on desktop,
+    // copy it to the device so open bills can still be settled if the internet
+    // drops a moment later.
+    let timer;
+    const liveChange = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        queryClient.invalidateQueries({ queryKey: ['tables'] });
+        window.electron?.refreshLiveOrders?.(user.outlet_id)?.catch(() => {});
+      }, 800);
+    };
+    ['connect', 'new_order', 'order_status_change', 'order_partial_payment', 'order_complete',
+      'table_status_change', 'tables_changed'].forEach((event) => socket.on(event, liveChange));
+    return () => { clearTimeout(timer); socket.disconnect(); };
+  }, [user?.outlet_id, token, queryClient]);
 
   const handleLogout = () => { dispatch(logout()); navigate('/login'); };
 

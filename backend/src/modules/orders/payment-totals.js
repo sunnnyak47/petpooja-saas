@@ -59,4 +59,37 @@ async function getPaymentTotals(prisma, orderId) {
   return { paid, refunded, net: round2(paid - refunded), payments };
 }
 
-module.exports = { getPaymentTotals };
+/**
+ * A refund is stored twice: as a negative Payment row (the money going out, on
+ * the day it went out) and as refund_amount on the payment it reverses. Money
+ * reports net both, so each refund was deducted twice. Returns the payments
+ * with refund_amount reduced to the part no negative row accounts for.
+ * @param {object} prisma
+ * @param {object[]} payments - rows with order_id, status, refund_amount
+ * @returns {Promise<object[]>}
+ */
+async function dropMirroredRefunds(prisma, payments) {
+  const isMirrorable = (p) => p.status !== 'refunded' && Number(p.refund_amount) > 0 && p.order_id;
+  const orderIds = [...new Set((payments || []).filter(isMirrorable).map((p) => p.order_id))];
+  if (!orderIds.length) return payments || [];
+
+  // Looked up by order, not by date: the refund may fall on another day.
+  const reversals = await prisma.payment.findMany({
+    where: { order_id: { in: orderIds }, is_deleted: false, status: 'refunded', amount: { lt: 0 } },
+    select: { order_id: true, amount: true, status: true },
+  });
+  const reversed = new Map();
+  for (const row of reversals) {
+    if (row.status !== 'refunded' || !(Number(row.amount) < 0)) continue;
+    reversed.set(row.order_id, round2((reversed.get(row.order_id) || 0) - Number(row.amount)));
+  }
+  return payments.map((p) => {
+    if (!isMirrorable(p)) return p;
+    const left = reversed.get(p.order_id) || 0;
+    const mirrored = Math.min(Number(p.refund_amount), left);
+    reversed.set(p.order_id, round2(left - mirrored));
+    return { ...p, refund_amount: round2(Number(p.refund_amount) - mirrored) };
+  });
+}
+
+module.exports = { getPaymentTotals, dropMirroredRefunds };

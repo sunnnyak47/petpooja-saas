@@ -476,6 +476,12 @@ async function main() {
   sync.isOnline = false;
   sync.clearRetryTimer();
 
+  check('offline order items carry the price bills and split screens read', () => {
+    const all = OrderDB.getAll(OUT).map((o) => OrderDB.getById(o.id)).filter((o) => o.order_items.length);
+    return all.length > 0 && all.every((o) => o.order_items
+      .every((i) => i.name && i.item_total != null && i.item_total === i.line_total));
+  });
+
   console.log('── restart ──');
   closeDB();
   const child = spawnSync(process.execPath, [__filename], {

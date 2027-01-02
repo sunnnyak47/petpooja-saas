@@ -533,6 +533,17 @@ async function markTableFree(tableId, caller = null) {
   // Tenant guard: a restricted caller may only free its own outlet's tables.
   const table = await assertTableAccess(prisma, tableId, caller);
 
+  // A "free" tapped offline can arrive after the table was seated again: an
+  // open, unpaid order on the table always wins.
+  const seated = await prisma.order.findFirst({
+    where: {
+      table_id: tableId, outlet_id: table.outlet_id, is_deleted: false, is_paid: false,
+      status: { notIn: ['cancelled', 'voided', 'completed', 'refunded', 'paid'] },
+    },
+    select: { id: true },
+  });
+  if (seated) return table;
+
   const updated = await prisma.table.update({
     where: { id: tableId },
     data: {

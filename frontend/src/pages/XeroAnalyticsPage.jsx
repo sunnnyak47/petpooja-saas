@@ -1861,7 +1861,7 @@ function PredictionsTab({ data, loading }) {
       {section === 'channels' && <ChannelGrowthSection data={data} />}
       {section === 'staffing' && <StaffingSection data={data} />}
       {section === 'tax'      && <TaxForecastSection data={data} />}
-      {section === 'scenario' && <ScenarioSection data={data} sc={sc} updateScenario={updateScenario} />}
+      {section === 'scenario' && <ScenarioSection data={data} sc={sc} updateScenario={updateScenario} resetScenario={setScenario} />}
     </div>
   );
 }
@@ -2467,7 +2467,7 @@ function TaxForecastSection({ data }) {
 }
 
 /* ── 8. Scenario (What-If) ───────────────────────────────────────────────── */
-function ScenarioSection({ data, sc, updateScenario }) {
+function ScenarioSection({ data, sc, updateScenario, resetScenario }) {
   const { scenario_defaults: sd } = data;
   if (!sd) return <EmptyState message="No scenario data." />;
 
@@ -2535,7 +2535,7 @@ function ScenarioSection({ data, sc, updateScenario }) {
           ))}
 
           <button
-            onClick={() => updateScenario('revenue_growth', sd.revenue_growth) || setScenario({
+            onClick={() => resetScenario({
               revenue_growth: sd.revenue_growth, labour_cut: 0, rent_change: 0, cogs_improvement: 0,
             })}
             className="text-xs font-semibold px-4 py-2 rounded-lg border transition-colors"

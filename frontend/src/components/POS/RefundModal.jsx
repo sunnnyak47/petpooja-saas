@@ -1,6 +1,6 @@
 /**
  * RefundModal — Process full or partial refunds on paid POS orders.
- * Supports: Full Refund · Partial Refund · Original Method · Cash Override · Loyalty Credit
+ * Supports: Full Refund · Partial Refund · Original Method · Cash Override
  * · Refund to card via Tyro EFTPOS terminal (AU, when the original payment ran
  *   through a paired Tyro terminal — detected via the order's approved
  *   TerminalTransaction). The terminal refund runs FIRST (money moves at the
@@ -15,7 +15,7 @@ import toast from 'react-hot-toast';
 import { useCurrency } from '../../hooks/useCurrency';
 import TyroIClient from './TyroIClient';
 import { isOfflineMode } from '../../lib/connectivity';
-import { RotateCcw, CreditCard, Banknote, Star, AlertTriangle, Check } from 'lucide-react';
+import { RotateCcw, CreditCard, Banknote, AlertTriangle, Check } from 'lucide-react';
 
 const REFUND_REASONS = [
   { value: 'customer_request', label: 'Customer request' },
@@ -83,6 +83,8 @@ function StepConnector({ active }) {
 export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
   const { format } = useCurrency();
   const outletId = useSelector((s) => s.auth?.user?.outlet_id);
+  // Same rule as the server: managers and owners refund on their own login.
+  const needsPin = !['super_admin', 'owner', 'manager'].includes(useSelector((s) => s.auth?.user?.role));
 
   /* wizard state */
   const [step, setStep] = useState(1);
@@ -92,7 +94,7 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
   const [customAmount, setCustomAmount] = useState('');
 
   /* step-2 */
-  const [refundMethod, setRefundMethod] = useState('original');  // 'original' | 'tyro_terminal' | 'cash' | 'loyalty'
+  const [refundMethod, setRefundMethod] = useState('original');  // 'original' | 'tyro_terminal' | 'cash'
 
   /* step-3 */
   const [reason, setReason]   = useState('');
@@ -128,6 +130,8 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
     : Math.min(parseFloat(customAmount || '0'), maxAmount);
 
   const primaryPayment = order?.payments?.[0];
+  // A bill split between guests has no single original method to return to.
+  const canRefundToOriginal = !!primaryPayment && primaryPayment.method !== 'split';
   const originalMethodLabel = primaryPayment
     ? methodLabel(primaryPayment.method)
     : 'Original Method';
@@ -212,7 +216,7 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
   }
 
   function canSubmit() {
-    return !!reason && refundAmount > 0 && /^\d{4,6}$/.test(managerPin);
+    return !!reason && refundAmount > 0 && (!needsPin || /^\d{4,6}$/.test(managerPin));
   }
 
   /* Submit: Tyro path verifies the manager PIN FIRST (so the terminal never
@@ -222,7 +226,7 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
     if (refundMethod !== 'tyro_terminal') return processRefund({});
     setPinChecking(true);
     try {
-      await api.post('/staff/verify-pin', { outlet_id: outletId, pin: managerPin });
+      if (needsPin) await api.post('/staff/verify-pin', { outlet_id: outletId, pin: managerPin });
       setShowTyroTerminal(true);
     } catch (err) {
       toast.error(err?.response?.data?.message ?? 'Invalid manager PIN');
@@ -414,7 +418,7 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
             )}
 
             <button
-              onClick={() => setStep(2)}
+              onClick={() => { if (!canRefundToOriginal) setRefundMethod('cash'); setStep(2); }}
               disabled={!canAdvanceStep1()}
               className="w-full py-3 rounded-xl text-sm font-bold transition-opacity"
               style={{
@@ -450,7 +454,7 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
             </div>
 
             {/* Option: original method */}
-            {primaryPayment && (
+            {canRefundToOriginal && (
               <MethodOption
                 id="original"
                 selected={refundMethod === 'original'}
@@ -488,18 +492,6 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
               description="Issue cash from the register"
               iconColor="var(--success)"
               iconBg="color-mix(in srgb, var(--success) 15%, transparent)"
-            />
-
-            {/* Option: loyalty */}
-            <MethodOption
-              id="loyalty"
-              selected={false}
-              onSelect={() => toast.error('Loyalty-credit refunds are not available yet — refund to original method or cash')}
-              Icon={Star}
-              label="Credit to Loyalty (not available)"
-              description="Not wired yet — use original method or cash"
-              iconColor="var(--warning)"
-              iconBg="color-mix(in srgb, var(--warning) 15%, transparent)"
             />
 
             <div className="flex gap-3 mt-1">
@@ -552,9 +544,7 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
                     ? `${originalMethodLabel} (original)`
                     : refundMethod === 'tyro_terminal'
                     ? 'Card via Tyro terminal'
-                    : refundMethod === 'cash'
-                    ? 'Cash'
-                    : 'Loyalty Credit'}
+                    : 'Cash'}
                 </span>
               </div>
             </div>
@@ -581,28 +571,6 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
               </select>
             </div>
 
-            {/* Manager PIN — the backend authorises every refund against a
-                manager PIN scoped to this outlet. */}
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                Manager PIN <span style={{ color: 'var(--danger)' }}>*</span>
-              </label>
-              <input
-                type="password"
-                inputMode="numeric"
-                maxLength={6}
-                value={managerPin}
-                onChange={(e) => setManagerPin(e.target.value.replace(/\D/g, ''))}
-                placeholder="4–6 digit manager PIN"
-                className="rounded-xl px-4 py-3 text-sm outline-none text-center tracking-[0.5em]"
-                style={{
-                  background: 'var(--bg-hover)',
-                  border:     `1px solid ${/^\d{4,6}$/.test(managerPin) ? 'var(--accent)' : 'var(--border)'}`,
-                  color:      'var(--text-primary)',
-                }}
-              />
-            </div>
-
             {/* Notes */}
             <div className="flex flex-col gap-1.5">
               <label className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
@@ -622,10 +590,10 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
               />
             </div>
 
-            {/* Manager PIN — required for cashier logins; manager/owner may skip */}
-            <div className="flex flex-col gap-1.5">
+            {/* Manager PIN — only a cashier's login needs one */}
+            {needsPin && <div className="flex flex-col gap-1.5">
               <label className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                Manager PIN (cashier logins)
+                Manager PIN <span style={{ color: 'var(--danger)' }}>*</span>
               </label>
               <input
                 type="password"
@@ -638,7 +606,7 @@ export default function RefundModal({ isOpen, onClose, order, onSuccess }) {
                 className="rounded-xl px-4 py-3 text-sm outline-none"
                 style={{ background: 'var(--bg-hover)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
               />
-            </div>
+            </div>}
 
             {/* Warning if partial */}
             {refundType === 'partial' && (

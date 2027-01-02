@@ -73,6 +73,8 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
     return () => { cancelled = true; };
   }, [isOpen, orderId]);
 
+  const total = Number(orderTotal) || 0;
+
   const itemPortions = useMemo(() => {
     const subtotal = orderItems.reduce((sum, i) => sum + Number(i.item_total || 0), 0);
     if (!(subtotal > 0)) return [0, 0];
@@ -84,8 +86,6 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
   }, [orderItems, itemGuest, total]);
   const itemsValid = orderItems.length > 0
     && [0, 1].every((g) => orderItems.some((i) => (itemGuest[i.id] || 0) === g));
-
-  const total = Number(orderTotal) || 0;
 
   // ── Keep slotMethods in sync when splitCount changes ──
   useEffect(() => {
@@ -174,8 +174,7 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
     try {
       // The order is created ONLY now, when the split is confirmed — so opening and
       // cancelling the split never leaves a stray order in Live Orders.
-      let id = orderId;
-      if (!id && ensureOrder) id = await ensureOrder();
+      const id = ensureOrder ? await ensureOrder() : orderId;
       if (!id) { toast.error('No active order found'); setIsProcessing(false); return; }
       if (splitMode === 'items') {
         const groups = [0, 1].map((g) => ({
@@ -250,7 +249,8 @@ export default function SplitBillModal({ isOpen, onClose, orderTotal, orderId, e
     }
   };
 
-  const fmt = (n) => isAU ? n.toFixed(2) : String(Math.round(n));
+  // Show exactly what each guest is charged, paise included.
+  const fmt = (n) => (isAU || !Number.isInteger(n) ? n.toFixed(2) : String(n));
 
   return (
     <Modal isOpen={isOpen} onClose={() => onClose()} title="Split Bill" size="lg">

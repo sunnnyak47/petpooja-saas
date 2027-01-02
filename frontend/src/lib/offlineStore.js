@@ -74,6 +74,14 @@ export const cacheTables = (outletId, tables) => {
   // orders are pending: merge status from local orders on read instead.
   storage.set(`tables:${outletId}`, { tables, cached_at: new Date().toISOString() });
 };
+/** Changes one cached table's status, so it holds until the cloud is back. */
+export const setCachedTableStatus = (outletId, tableId, status) => {
+  const entry = storage.get(`tables:${outletId}`);
+  if (!entry) return;
+  storage.set(`tables:${outletId}`, {
+    ...entry, tables: entry.tables.map((t) => (t.id === tableId ? { ...t, status } : t)),
+  });
+};
 export const cacheCustomers = (outletId, customers) => storage.set(`customers:${outletId}`, customers);
 export const cacheOutlet = (outlet) => { if (outlet?.id) storage.set(`outlet:${outlet.id}`, outlet); };
 export const getCachedOutlet = (outletId) => storage.get(`outlet:${outletId}`);
@@ -225,7 +233,7 @@ export function createOrder(data) {
     notes: i.notes || null,
     kot_status: 'pending',
   }));
-  items.forEach((i) => { i.line_total = fromPaise((toPaise(i.unit_price) + toPaise(i.addon_total)) * i.quantity); i.total_price = i.line_total; });
+  items.forEach((i) => { i.line_total = fromPaise((toPaise(i.unit_price) + toPaise(i.addon_total)) * i.quantity); i.total_price = i.line_total; i.item_total = i.line_total; });
   const outlet = getCachedOutlet(data.outlet_id);
   const isAU = outlet?.country_code === 'AU' || outlet?.region === 'AU' || outlet?.currency === 'AUD';
   const bill = computeBill(items, {
@@ -286,6 +294,7 @@ export function addOrderItem(itemData) {
     };
     item.line_total = fromPaise((toPaise(item.unit_price) + toPaise(item.addon_total)) * item.quantity);
     item.total_price = item.line_total;
+    item.item_total = item.line_total;
     order.items = [...order.items, item];
     order.order_items = order.items;
     return recompute(order);
@@ -646,6 +655,7 @@ export function seedOrder(order) {
     addon_total: Number(i.addons_total ?? i.addon_total) || 0,
     line_total: Number(i.line_total ?? i.item_total ?? i.total_price) || 0,
     total_price: Number(i.line_total ?? i.item_total ?? i.total_price) || 0,
+    item_total: Number(i.line_total ?? i.item_total ?? i.total_price) || 0,
     notes: i.notes || null, kot_status: i.is_kot_sent ? 'sent' : 'pending',
   }));
   const seeded = {
