@@ -1,3 +1,4 @@
+import { todayKey } from '../lib/outletDate';
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -47,7 +48,7 @@ export default function RosteringPage() {
   const qc = useQueryClient();
   const outletId = user?.outlet_id;
   const { format: formatCurrency, currency } = useCurrency();
-  const today = new Date().toISOString().split('T')[0];
+  const today = todayKey();
 
   const [activeTab, setActiveTab] = useState('roster'); // roster | availability | certifications
   const [weekBase, setWeekBase] = useState(new Date());

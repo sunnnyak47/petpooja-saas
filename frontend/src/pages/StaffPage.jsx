@@ -1,3 +1,4 @@
+import { outletNow, ymd } from '../lib/outletDate';
 import { useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -241,9 +242,9 @@ function StaffModal({ isOpen, onClose, staff, outletId, onSuccess }) {
 
 // ── Attendance / Shift Report Tab ───────────────────────────────
 function AttendanceTab({ outletId }) {
-  const now = new Date();
-  const [from, setFrom] = useState(new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0]);
-  const [to, setTo] = useState(now.toISOString().split('T')[0]);
+  const now = outletNow();
+  const [from, setFrom] = useState(ymd(new Date(now.getFullYear(), now.getMonth(), 1)));
+  const [to, setTo] = useState(ymd(now));
   const [expanded, setExpanded] = useState(null);
 
   const { data: report, isLoading, refetch } = useQuery({

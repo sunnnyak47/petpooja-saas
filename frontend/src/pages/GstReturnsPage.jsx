@@ -5,6 +5,7 @@
  *   GET /gst/gstr1?outlet_id&from&to  → { period, gstin, b2cs[], hsn[], docs, totals }
  *   GET /gst/gstr3b?outlet_id&from&to → { period, gstin, section_3_1_a, section_3_1_c|null, section_4_itc, tax_payable, notes[] }
  */
+import { outletNow, todayKey, ymd } from '../lib/outletDate';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -17,13 +18,13 @@ const inr = n =>
 
 function startOfMonth(d) {
   const x = new Date(d.getFullYear(), d.getMonth(), 1);
-  return x.toISOString().split('T')[0];
+  return ymd(x);
 }
 function endOfMonth(d) {
   const x = new Date(d.getFullYear(), d.getMonth() + 1, 0);
-  return x.toISOString().split('T')[0];
+  return ymd(x);
 }
-const TODAY = () => new Date().toISOString().split('T')[0];
+const TODAY = () => todayKey();
 
 /* ── Primitives (mirror BusinessHealthPage) ────────────────────────────────── */
 function Card({ children, className = '', style = {} }) {
@@ -111,16 +112,16 @@ export default function GstReturnsPage() {
   const outletId = user?.outlet_id;
 
   const [activeTab, setActiveTab] = useState('gstr1');
-  const now = new Date();
+  const now = outletNow();
   const [range, setRange] = useState({ from: startOfMonth(now), to: TODAY() });
   const { from, to } = range;
 
   const setThisMonth = () => {
-    const d = new Date();
+    const d = outletNow();
     setRange({ from: startOfMonth(d), to: TODAY() });
   };
   const setLastMonth = () => {
-    const d = new Date();
+    const d = outletNow();
     const last = new Date(d.getFullYear(), d.getMonth() - 1, 1);
     setRange({ from: startOfMonth(last), to: endOfMonth(last) });
   };
@@ -158,13 +159,13 @@ export default function GstReturnsPage() {
       <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-wrap">
         <div className="inline-flex rounded-md border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
           {[
-            { label: 'This month', onClick: setThisMonth, active: from === startOfMonth(new Date()) && to === TODAY() },
+            { label: 'This month', onClick: setThisMonth, active: from === startOfMonth(outletNow()) && to === TODAY() },
             {
               label: 'Last month',
               onClick: setLastMonth,
               active:
-                from === startOfMonth(new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1)) &&
-                to === endOfMonth(new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1)),
+                from === startOfMonth(new Date(outletNow().getFullYear(), outletNow().getMonth() - 1, 1)) &&
+                to === endOfMonth(new Date(outletNow().getFullYear(), outletNow().getMonth() - 1, 1)),
             },
           ].map(b => (
             <button

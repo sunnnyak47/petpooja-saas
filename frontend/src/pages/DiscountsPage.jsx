@@ -1,3 +1,4 @@
+import { todayKey } from '../lib/outletDate';
 import { useState, useMemo, lazy, Suspense } from 'react';
 import { useSelector } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -34,7 +35,7 @@ export default function DiscountsPage() {
   const fmtPct = (v) => `${Number(v)}%`;
   const region = useRegion();
   const isAU = region === 'AU';
-  const today = new Date().toISOString().split('T')[0];
+  const today = todayKey();
   const [hubTab, setHubTab] = useState('deals'); // deals | holiday
 
   const [showModal, setShowModal] = useState(false);

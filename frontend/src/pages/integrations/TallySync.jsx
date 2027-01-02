@@ -1,3 +1,4 @@
+import { todayKey } from '../../lib/outletDate';
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../../lib/api';
@@ -34,8 +35,8 @@ export default function TallySync() {
     });
 
     const [dateRange, setDateRange] = useState({
-        start: new Date().toISOString().split('T')[0],
-        end: new Date().toISOString().split('T')[0]
+        start: todayKey(),
+        end: todayKey()
     });
 
     const [editingLedger, setEditingLedger] = useState({ method: '', name: '' });

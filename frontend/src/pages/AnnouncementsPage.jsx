@@ -1,3 +1,4 @@
+import { todayKey } from '../lib/outletDate';
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
@@ -30,7 +31,7 @@ export default function AnnouncementsPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [form, setForm] = useState(emptyForm);
   const [deleteConfirm, setDeleteConfirm] = useState(null);
-  const today = new Date().toISOString().split('T')[0];
+  const today = todayKey();
 
   const { data: announcements = [], isLoading } = useQuery({
     queryKey: ['announcements'],

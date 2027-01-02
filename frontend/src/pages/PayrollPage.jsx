@@ -2,6 +2,7 @@
  * PayrollPage — Pay runs, PAYG & superannuation
  * Route: /payroll
  */
+import { todayKey } from '../lib/outletDate';
 import { useState, useEffect } from 'react';
 import { useSelector } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -128,7 +129,7 @@ export default function PayrollPage() {
   });
 
   /* ── New pay-run form state ────────────────────────────────────────────── */
-  const today = new Date().toISOString().split('T')[0];
+  const today = todayKey();
   const [form, setForm] = useState({ period_start: today, period_end: today, pay_date: today });
   const [lines, setLines] = useState([{ staff_name: '', gross: '', hours: '', working_days: 26, present_days: 26 }]);
 

@@ -1,3 +1,4 @@
+import { todayKey } from '../lib/outletDate';
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -72,8 +73,8 @@ export default function AUIntegrationsPage() {
   const [myobExportType, setMyobExportType] = useState('sales');
   const [myobExportModal, setMyobExportModal] = useState(false);
   const [exportDateRange, setExportDateRange] = useState({
-    from: new Date(Date.now() - 7 * 86400000).toISOString().split('T')[0],
-    to: new Date().toISOString().split('T')[0],
+    from: todayKey(-7),
+    to: todayKey(),
   });
 
   const { data: status = {} } = useQuery({
@@ -222,8 +223,8 @@ export default function AUIntegrationsPage() {
   const exportXeroMut = useMutation({
     mutationFn: () => api.post('/integrations/au/xero/export-sales', {
       outlet_id: outletId,
-      from_date: new Date(Date.now() - 7 * 86400000).toISOString().split('T')[0],
-      to_date: new Date().toISOString().split('T')[0],
+      from_date: todayKey(-7),
+      to_date: todayKey(),
     }).then(r => r.data),
     onSuccess: d => {
       if (d?.mock) toast.error('Xero is not configured — no orders were synced to Xero.', { duration: 6000 });

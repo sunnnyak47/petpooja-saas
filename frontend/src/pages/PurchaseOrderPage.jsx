@@ -2,6 +2,7 @@
  * Purchase Order Page — full PO workflow with preset item chips, live totals,
  * PDF download, and WhatsApp send.
  */
+import { todayKey } from '../lib/outletDate';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
@@ -219,13 +220,13 @@ function CreatePOView({ isDark, card, border, text, muted, bg, isAU, suppliers, 
   const { symbol, format } = useCurrency();
   const CATEGORIES = isAU ? AU_CATEGORIES : IN_CATEGORIES;
   const TAX_RATES  = isAU ? AU_TAX_RATES  : IN_TAX_RATES;
-  const today = new Date().toISOString().split('T')[0];
+  const today = todayKey();
   const [activeCategory, setActiveCategory] = useState('ALL');
   const [search, setSearch]     = useState('');
   const [lineItems, setLineItems] = useState([]);
   const [form, setForm] = useState({
     supplier_id: '',
-    order_date: new Date().toISOString().split('T')[0],
+    order_date: todayKey(),
     delivery_date: '',
     reference_number: '',
     terms: 'Payment due within 30 days of delivery.',

@@ -1,3 +1,4 @@
+import { outletDayRange, outletNow } from '../lib/outletDate';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -28,17 +29,13 @@ const CONFIDENCE_META = {
 };
 
 function greeting() {
-  const h = new Date().getHours();
+  const h = outletNow().getHours();
   return h < 12 ? 'Good Morning' : h < 17 ? 'Good Afternoon' : 'Good Evening';
 }
 
 /* today's ISO date range */
 function todayRange() {
-  const from = new Date();
-  from.setHours(0, 0, 0, 0);
-  const to = new Date();
-  to.setHours(23, 59, 59, 999);
-  return { from: from.toISOString(), to: to.toISOString() };
+  return outletDayRange();
 }
 
 /* order status → label + colour */

@@ -1,3 +1,4 @@
+import { outletNow, todayKey } from '../lib/outletDate';
 import { useState, useMemo } from 'react';
 import { useSelector } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -52,7 +53,7 @@ export default function PaymentsPage() {
   const [managerPin, setManagerPin] = useState('');
 
   const getDateParams = () => {
-    const today = new Date();
+    const today = outletNow();
     // TZ-safe: build YYYY-MM-DD from local date components, not UTC (toISOString).
     const fmt = (d) => {
       const y = d.getFullYear();
@@ -137,7 +138,7 @@ export default function PaymentsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `payments_${dateRange}_${new Date().toISOString().split('T')[0]}.csv`;
+    a.download = `payments_${dateRange}_${todayKey()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     toast.success('Exported!');

@@ -2,6 +2,7 @@
  * PaymentBreakdown — Dashboard widget showing today's payment method breakdown.
  * Displays Cash / Card / UPI / Other with amounts, percentages, and proportion bars.
  */
+import { outletDayRange } from '../../lib/outletDate';
 import { useQuery } from '@tanstack/react-query';
 import api from '../../lib/api';
 import { useCurrency } from '../../hooks/useCurrency';
@@ -12,9 +13,7 @@ import { Banknote, CreditCard, Smartphone, MoreHorizontal, Wallet } from 'lucide
 // ---------------------------------------------------------------------------
 
 function todayRange() {
-  const from = new Date(); from.setHours(0, 0, 0, 0);
-  const to   = new Date(); to.setHours(23, 59, 59, 999);
-  return { from: from.toISOString(), to: to.toISOString() };
+  return outletDayRange();
 }
 
 function formatPct(amount, total) {

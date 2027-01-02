@@ -3,6 +3,7 @@
  * Route: /xero-analytics
  * Tabs: Overview, P&L, Expenses, Labour, Seasonal
  */
+import { todayKey } from '../lib/outletDate';
 import { useState, useMemo } from 'react';
 import { useSelector } from 'react-redux';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -137,8 +138,8 @@ export default function XeroAnalyticsPage() {
   const [showExport, setShowExport] = useState(false);
   const [exportOpts, setExportOpts] = useState({ itemised: true, channel_tracking: true, reconcile: false, per_order: false });
   const [exporting, setExporting] = useState(false);
-  const [exportFrom, setExportFrom] = useState(() => new Date(Date.now() - 7 * 86400000).toISOString().split('T')[0]);
-  const [exportTo, setExportTo] = useState(() => new Date().toISOString().split('T')[0]);
+  const [exportFrom, setExportFrom] = useState(() => todayKey(-7));
+  const [exportTo, setExportTo] = useState(() => todayKey());
 
   /* ── API Queries ──────────────────────────────────────────────────────── */
   const { data: connection, isLoading: connLoading } = useQuery({

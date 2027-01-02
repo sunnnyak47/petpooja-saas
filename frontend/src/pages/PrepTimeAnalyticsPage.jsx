@@ -3,6 +3,7 @@
  * Routes: /prep-analytics
  */
 
+import { dateKey } from '../lib/outletDate';
 import { useState, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -141,10 +142,10 @@ export default function PrepTimeAnalyticsPage() {
   /* ── date range from preset ── */
   const { from, to } = useMemo(() => {
     const now = new Date();
-    const to  = now.toISOString().slice(0, 10);
+    const to  = dateKey(now);
     const days = range === '1d' ? 1 : range === '7d' ? 7 : range === '30d' ? 30 : 90;
     const f = new Date(now); f.setDate(f.getDate() - days);
-    return { from: f.toISOString().slice(0, 10), to };
+    return { from: dateKey(f), to };
   }, [range]);
 
   /* ── fetch all analytics in one shot ── */

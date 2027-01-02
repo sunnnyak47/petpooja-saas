@@ -1,3 +1,4 @@
+import { todayKey } from '../lib/outletDate';
 import { useSelector } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
@@ -112,7 +113,7 @@ function buildCustomerPdfHtml(bundle, { format, locale } = {}) {
       ).join('')}</div>`
     : '';
 
-  const fileTitle = `Customer_${String(name).replace(/[^a-z0-9]+/gi, '_')}_${new Date().toISOString().slice(0, 10)}`;
+  const fileTitle = `Customer_${String(name).replace(/[^a-z0-9]+/gi, '_')}_${todayKey()}`;
 
   return `<!DOCTYPE html>
 <html>

@@ -12,6 +12,7 @@
  *   GET /channel-analytics/trend?from=&to=
  *     → { data: { days: ['YYYY-MM-DD'...], series: { '<channel>': [n...] } } }
  */
+import { dateKey } from '../lib/outletDate';
 import React, { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import api from '../lib/api';
@@ -57,7 +58,7 @@ function defaultRange() {
   const to = new Date();
   const from = new Date();
   from.setDate(from.getDate() - 29);
-  const iso = (d) => d.toISOString().slice(0, 10);
+  const iso = (d) => dateKey(d);
   return { from: iso(from), to: iso(to) };
 }
 

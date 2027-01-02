@@ -1,3 +1,4 @@
+import { outletNow } from '../lib/outletDate';
 import { useState, useEffect, useRef } from 'react';
 import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
@@ -557,7 +558,7 @@ export default function DashboardLayout() {
               <div>
                 <p className="text-sm font-semibold leading-tight" style={{ color: 'var(--text-primary)' }}>{outletName}</p>
                 <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                  {new Date().toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })}
+                  {outletNow().toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })}
                 </p>
               </div>
             </div>

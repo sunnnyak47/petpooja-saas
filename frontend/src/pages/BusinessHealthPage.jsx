@@ -3,6 +3,7 @@
  * Route: /business-health
  * Data: GET /performance/health, POST /performance/refresh, GET /performance/status
  */
+import { dateKey, todayKey } from '../lib/outletDate';
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -22,9 +23,9 @@ const pct = n => `${Number(n || 0).toFixed(1)}%`;
 function isoDaysAgo(days) {
   const d = new Date();
   d.setDate(d.getDate() - days);
-  return d.toISOString().split('T')[0];
+  return dateKey(d);
 }
-const TODAY = () => new Date().toISOString().split('T')[0];
+const TODAY = () => todayKey();
 const fmtDate = s => {
   if (!s) return '';
   const d = new Date(s);

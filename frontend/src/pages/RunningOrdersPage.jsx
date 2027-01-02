@@ -7,6 +7,7 @@
  * All 36 operational features implemented with real backend integration.
  */
 
+import { dateKey } from '../lib/outletDate';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -251,7 +252,7 @@ function exportShiftReport(orders, format) {
   const blob = new Blob([lines.join('\n')], { type: 'text/plain' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `shift-report-${now.toISOString().slice(0, 10)}.txt`;
+  a.download = `shift-report-${dateKey(now)}.txt`;
   a.click();
   URL.revokeObjectURL(a.href);
 }

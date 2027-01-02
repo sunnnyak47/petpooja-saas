@@ -1,3 +1,4 @@
+import { todayKey } from '../lib/outletDate';
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -327,7 +328,7 @@ function ConfigureModal({ festival, savedConfig, outletId, onClose, onSave }) {
     outlet_id:        outletId,
   });
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = todayKey();
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
   return (

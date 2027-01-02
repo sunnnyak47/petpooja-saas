@@ -2,6 +2,7 @@
  * FixedAssetsPage — Asset register & depreciation
  * Route: /fixed-assets
  */
+import { todayKey } from '../lib/outletDate';
 import { useState } from 'react';
 import { useSelector } from 'react-redux';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -65,7 +66,7 @@ function EmptyState({ message }) {
 const emptyForm = {
   name: '',
   category: '',
-  purchase_date: new Date().toISOString().split('T')[0],
+  purchase_date: todayKey(),
   cost: '',
   salvage_value: '',
   useful_life_months: 60,
@@ -82,7 +83,7 @@ export default function FixedAssetsPage() {
   const [saving, setSaving] = useState(false);
 
   const [showDep, setShowDep] = useState(false);
-  const [period, setPeriod] = useState(() => new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [period, setPeriod] = useState(() => todayKey().slice(0, 7)); // YYYY-MM
   const [running, setRunning] = useState(false);
 
   const { data, isLoading } = useQuery({

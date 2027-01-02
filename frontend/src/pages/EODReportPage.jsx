@@ -4,6 +4,7 @@
  * Route: /eod-report
  */
 
+import { todayKey } from '../lib/outletDate';
 import { useState, useMemo, useRef, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -211,7 +212,7 @@ function PrintPreview({ report, snap, outletName, user, fmt, upiLabel = 'UPI' })
         <div className="text-center mb-4">
           <h2 className="text-lg font-bold">{outletName || 'Restaurant'}</h2>
           <p className="text-secondary">Close-of-Day Report</p>
-          <p className="text-secondary">{d.report_date || new Date().toISOString().slice(0, 10)}</p>
+          <p className="text-secondary">{d.report_date || todayKey()}</p>
         </div>
 
         <div className="border-t border-dashed border-border my-3"/>
@@ -294,7 +295,7 @@ export default function EODReportPage() {
 
   const [step,        setStep]        = useState(1);
   const [activeView,  setActiveView]  = useState('wizard'); // wizard | history
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().slice(0, 10));
+  const [selectedDate, setSelectedDate] = useState(todayKey());
 
   // Desktop offline mode: source the day summary from local SQLite instead of cloud.
   const isOnline = useOnlineStatus();
@@ -497,7 +498,7 @@ export default function EODReportPage() {
         </div>
         <div className="flex items-center gap-3">
           <input type="date" value={selectedDate} onChange={e => { setSelectedDate(e.target.value); setStep(1); }}
-            className="input text-sm py-2" max={new Date().toISOString().slice(0,10)}/>
+            className="input text-sm py-2" max={todayKey()}/>
           <button onClick={() => setActiveView(v => v === 'wizard' ? 'history' : 'wizard')}
             className="btn-secondary flex items-center gap-2 text-sm">
             {activeView === 'wizard' ? <><History size={14}/> History</> : <><ClipboardList size={14}/> Today's EOD</>}

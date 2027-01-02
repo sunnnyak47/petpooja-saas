@@ -1,3 +1,4 @@
+import { outletNow } from '../lib/outletDate';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 import api from '../lib/api';
@@ -108,7 +109,7 @@ export default function OrdersPage() {
      strings passed to the backend (listOrders supports query.from + query.to,
      both required together, and expands them to full-day UTC bounds). */
   const dateBounds = (() => {
-    const now = new Date();
+    const now = outletNow();
     const startOf = (d) => { const x = new Date(d); x.setHours(0,0,0,0); return x; };
     const endOf   = (d) => { const x = new Date(d); x.setHours(23,59,59,999); return x; };
     const ymd     = (d) => { const x = new Date(d); return `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,'0')}-${String(x.getDate()).padStart(2,'0')}`; };
@@ -332,9 +333,9 @@ export default function OrdersPage() {
     const diffMin = Math.floor(diffMs / 60000);
     if (diffMin < 1)  return 'just now';
     if (diffMin < 60) return `${diffMin}m ago`;
-    const today  = new Date(); today.setHours(0,0,0,0);
-    const ymd    = new Date(t); ymd.setHours(0,0,0,0);
-    const todayDiff = (today - ymd) / 86400000;
+    const today  = outletNow(); today.setHours(0,0,0,0);
+    const day    = outletNow(t); day.setHours(0,0,0,0);
+    const todayDiff = Math.round((today - day) / 86400000);
     const tStr = t.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
     if (todayDiff === 0) return `${tStr}`;
     if (todayDiff === 1) return `Yesterday ${tStr}`;
