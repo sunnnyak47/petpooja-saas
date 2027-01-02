@@ -2545,6 +2545,9 @@ async function syncOfflineOrders(orders, caller) {
               if (becomesPaid) {
                 orderUpdateData.is_paid = true;
                 orderUpdateData.paid_at = o.paid_at ? new Date(o.paid_at) : new Date();
+                if (!o.invoice_number && !existing.invoice_number) {
+                  orderUpdateData.invoice_number = await generateInvoiceNumber(tx, existing.outlet_id);
+                }
               }
               if (incomingStatus === 'cancelled') {
                 orderUpdateData.cancelled_at = o.cancelled_at ? new Date(o.cancelled_at) : new Date();
@@ -2903,7 +2906,8 @@ async function syncOfflineOrders(orders, caller) {
             source: o.source || 'pos',
             notes,
             daily_sequence: dailySequence,
-            invoice_number: o.invoice_number || null,
+            // Older apps send paid orders without one.
+            invoice_number: o.invoice_number || (isPaid ? await generateInvoiceNumber(tx, o.outlet_id) : null),
             is_paid: isPaid,
             paid_at: isPaid ? (o.paid_at ? new Date(o.paid_at) : new Date()) : null,
             ...(o.created_at ? { created_at: new Date(o.created_at) } : {}),

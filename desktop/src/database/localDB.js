@@ -687,8 +687,20 @@ function nextOfflineInvoiceNumber(outlet) {
     ? `FY${String(now.getFullYear()).slice(2)}${String(now.getFullYear() + 1).slice(2)}`
     : `FY${String(now.getFullYear() - 1).slice(2)}${String(now.getFullYear()).slice(2)}`
   const code = (outlet?.code || (outlet?.name || 'POS').slice(0, 3)).toUpperCase()
-  const seq = String(nextLocalSequence('invoice_seq')).padStart(4, '0')
-  return `${fy}-${code}-D${getDeviceId()}-${seq}`
+  const prefix = `${fy}-${code}-D${getDeviceId()}-`
+  // The number carries no date, so the count runs for the whole financial
+  // year. A daily count repeated yesterday's numbers and the cloud refused
+  // those orders.
+  return getDB().transaction(() => {
+    const key = `invoice_seq:${prefix}`
+    const used = getDB().prepare(`
+      SELECT MAX(CAST(substr(invoice_number, ?) AS INTEGER)) AS n FROM orders
+      WHERE substr(invoice_number, 1, ?) = ?
+    `).get(prefix.length + 1, prefix.length, prefix).n || 0
+    const next = Math.max(Number(SettingsDB.get(key)) || 0, used) + 1
+    SettingsDB.set(key, next)
+    return `${prefix}${String(next).padStart(4, '0')}`
+  })()
 }
 
 // ─────────────────────────────────────
@@ -1116,7 +1128,7 @@ const OrderDB = {
     const database = getDB()
     const now = new Date().toISOString()
     const current = database.prepare(
-      `SELECT table_id, total_amount, gratuity FROM orders WHERE id = ?`,
+      `SELECT table_id, outlet_id, invoice_number, total_amount, gratuity FROM orders WHERE id = ?`,
     ).get(orderId)
     if (!current) return false
 
@@ -1190,6 +1202,11 @@ const OrderDB = {
             `Split payment legs (${fromPaise(legsP)}) do not sum to order total (${round2(row.total_amount)})`,
           )
         }
+      }
+      // Paid without printing a bill first: it still needs an invoice number.
+      if (['paid', 'completed'].includes(status) && !extra.invoice_number && !current.invoice_number) {
+        fields.push('invoice_number = @invoice_number')
+        params.invoice_number = nextOfflineInvoiceNumber(OutletDB.get(current.outlet_id))
       }
       database.prepare(`UPDATE orders SET ${fields.join(', ')} WHERE id = @orderId`).run(params)
       // Free the table on terminal states, atomically, unless another live

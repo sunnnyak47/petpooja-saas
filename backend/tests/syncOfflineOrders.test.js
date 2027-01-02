@@ -87,6 +87,8 @@ function makeTx() {
   return {
     // nextDailySequence allocates via $queryRawUnsafe — return a fixed seq.
     $queryRawUnsafe: jest.fn().mockResolvedValue([{ seq: 7 }]),
+    invoiceSequence: { upsert: jest.fn().mockResolvedValue({ last_sequence: 12 }) },
+    outlet: { findUnique: jest.fn().mockResolvedValue({ code: 'SIL9SW' }) },
     order: {
       create: jest.fn(async ({ data }) => ({ ...data })),
       // Forward-merge path re-applies a newer offline state onto the cloud row.

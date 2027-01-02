@@ -488,6 +488,24 @@ async function main() {
       && rows.every((o) => (o.table_id ? o.table?.table_number === o.table_number : o.table === null));
   });
 
+  check('offline invoice numbers keep counting on the next day', () => {
+    const first = nextOfflineInvoiceNumber(OutletDB.get(OUT));
+    const RealDate = Date;
+    global.Date = class extends RealDate {
+      constructor(...a) { super(...(a.length ? a : [RealDate.now() + 86400000])); }
+    };
+    let second;
+    try { second = nextOfflineInvoiceNumber(OutletDB.get(OUT)); } finally { global.Date = RealDate; }
+    const seq = (n) => Number(n.split('-').pop());
+    return first !== second && (seq(second) === seq(first) + 1 || first.slice(0, 6) !== second.slice(0, 6));
+  });
+
+  check('every order paid offline has an invoice number', () => {
+    const paid = OrderDB.getAll(OUT).filter((o) => ['paid', 'completed'].includes(o.status));
+    return paid.length > 0 && paid.every((o) => o.invoice_number)
+      && new Set(paid.map((o) => o.invoice_number)).size === paid.length;
+  });
+
   check('an order sent to the kitchen offline becomes confirmed', () => OrderDB.getAll(OUT)
     .every((o) => !(o._count.kots > 0 && o.status === 'created')));
 

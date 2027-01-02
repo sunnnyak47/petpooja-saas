@@ -397,15 +397,15 @@ export function updateKotStatus(kotId, status) {
 }
 
 // ── Billing / payment ───────────────────────────────────────────────────────
+function nextInvoiceNumber() {
+  const { today, n } = nextSeq('invoice');
+  return `OFF-${deviceId()}-${today}-${String(n).padStart(4, '0')}`;
+}
 export function generateBill(orderId) {
   const order = getOrder(orderId);
   if (!order) throw new Error('Order not found in offline storage.');
   if (!order.items.length) throw new Error('Cannot bill an order with no items.');
-  let invoice = order.invoice_number;
-  if (!invoice) {
-    const { today, n } = nextSeq('invoice');
-    invoice = `OFF-${deviceId()}-${today}-${String(n).padStart(4, '0')}`;
-  }
+  const invoice = order.invoice_number || nextInvoiceNumber();
   const billed = mutateOrder(orderId, (o) => ({
     ...recompute(o), status: 'billed', invoice_number: invoice,
     billed_at: o.billed_at || new Date().toISOString(),
@@ -451,6 +451,7 @@ export function processPayment(orderId, payment = {}) {
       !closed ? `offline_part_payment:${record.amount}` : null,
     ].filter(Boolean).join(' | ') || null,
     status: closed ? 'paid' : o.status,
+    invoice_number: o.invoice_number || (closed ? nextInvoiceNumber() : null),
     paid_at: closed ? new Date().toISOString() : o.paid_at,
     balance_due: fromPaise(dueP - amountP),
   }));
