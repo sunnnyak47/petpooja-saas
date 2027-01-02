@@ -33,6 +33,7 @@ protocol.registerSchemesAsPrivileged([
   },
 ])
 const path = require('path')
+const { buildBillPrint } = require('./printing/billPrint')
 const { autoUpdater } = require('electron-updater')
 const Store = require('electron-store')
 const syncEngine = require('./sync/syncEngine')
@@ -1293,99 +1294,6 @@ async function buildKOTPrint(printer, kot) {
   })
 
   printer.drawLine()
-  printer.cut()
-}
-
-/**
- * Builds the customer bill layout on the thermal printer object.
- * Includes GST breakdown, outlet GSTIN, and FSSAI.
- * @param {object} printer - node-thermal-printer instance
- * @param {object} bill - Full bill data from backend
- */
-async function buildBillPrint(printer, bill) {
-  // Region + amount normalisation. The OFFLINE biller passes a local order row
-  // (total_amount / cgst_amount / sgst_amount / tax_amount) which may be an AU
-  // outlet, while the cloud bill uses grand_total / cgst / sgst. Read both, and
-  // detect AU so we print a single 'GST (10%)' line in A$ instead of Indian
-  // CGST/SGST in ₹.
-  const o = bill.outlet || {}
-  const isAU = o.country_code === 'AU' || o.region === 'AU'
-    || o.currency === 'AUD' || bill.currency === 'AUD'
-  const sym = isAU ? 'A$' : 'Rs'
-  const subtotalAmt = bill.subtotal ?? 0
-  const cgstAmt = bill.cgst ?? bill.cgst_amount ?? 0
-  const sgstAmt = bill.sgst ?? bill.sgst_amount ?? 0
-  const taxAmt = bill.tax_amount ?? bill.igst ?? (cgstAmt + sgstAmt)
-  const grandTotal = bill.grand_total ?? bill.total_amount ?? 0
-
-  printer.alignCenter()
-  printer.bold(true)
-  printer.setTextSize(1, 1)
-  printer.println(bill.outlet?.name || 'Restaurant')
-  printer.bold(false)
-  if (bill.outlet?.address) printer.println(bill.outlet.address)
-  if (bill.outlet?.city) printer.println(bill.outlet.city)
-  if (bill.outlet?.phone) printer.println(`Ph: ${bill.outlet.phone}`)
-  if (bill.outlet?.gstin) printer.println(`GSTIN: ${bill.outlet.gstin}`)
-  printer.drawLine()
-
-  printer.alignLeft()
-  printer.println(`Invoice : ${bill.invoice_number}`)
-  printer.println(`Date    : ${new Date().toLocaleDateString('en-IN')}`)
-  printer.println(`Table   : ${bill.table_number || 'Takeaway'}`)
-  if (bill.customer?.full_name) printer.println(`Customer: ${bill.customer.full_name}`)
-  printer.drawLine()
-
-  ;(bill.items || []).forEach((item) => {
-    // Use the stored line_total (already includes addons) rather than
-    // unit_price × qty, which drops addon money from the printed amount.
-    const lineTotal = (item.line_total ?? item.total_price
-      ?? ((item.unit_price || 0) * (item.quantity || 1))).toFixed(2)
-    printer.tableCustom([
-      { text: item.name, align: 'LEFT', width: 0.55 },
-      { text: `${item.quantity}x`, align: 'CENTER', width: 0.1 },
-      { text: `${sym}${lineTotal}`, align: 'RIGHT', width: 0.35 },
-    ])
-  })
-
-  printer.drawLine()
-  printer.tableCustom([
-    { text: 'Subtotal', align: 'LEFT', width: 0.6 },
-    { text: `${sym}${(subtotalAmt || 0).toFixed(2)}`, align: 'RIGHT', width: 0.4 },
-  ])
-  if (isAU) {
-    // AU: single inclusive GST line, no CGST/SGST split.
-    printer.tableCustom([
-      { text: 'GST (10%)', align: 'LEFT', width: 0.6 },
-      { text: `${sym}${(taxAmt || 0).toFixed(2)}`, align: 'RIGHT', width: 0.4 },
-    ])
-  } else {
-    printer.tableCustom([
-      { text: 'CGST', align: 'LEFT', width: 0.6 },
-      { text: `${sym}${(cgstAmt || 0).toFixed(2)}`, align: 'RIGHT', width: 0.4 },
-    ])
-    printer.tableCustom([
-      { text: 'SGST', align: 'LEFT', width: 0.6 },
-      { text: `${sym}${(sgstAmt || 0).toFixed(2)}`, align: 'RIGHT', width: 0.4 },
-    ])
-  }
-  if (bill.service_charge) {
-    printer.tableCustom([
-      { text: 'Service Charge', align: 'LEFT', width: 0.6 },
-      { text: `${sym}${(bill.service_charge || 0).toFixed(2)}`, align: 'RIGHT', width: 0.4 },
-    ])
-  }
-  printer.bold(true)
-  printer.tableCustom([
-    { text: 'TOTAL', align: 'LEFT', width: 0.6 },
-    { text: `${sym}${(grandTotal || 0).toFixed(2)}`, align: 'RIGHT', width: 0.4 },
-  ])
-  printer.bold(false)
-  printer.drawLine()
-
-  printer.alignCenter()
-  if (bill.outlet?.fssai) printer.println(`FSSAI: ${bill.outlet.fssai}`)
-  printer.println('Thank you! Visit Again 🙏')
   printer.cut()
 }
 

@@ -1,3 +1,4 @@
+import { outletPrefs } from '../lib/outletPrefs';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useSelector } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -88,7 +89,7 @@ function fmtTime(s) {
 function KOTCard({ kot, col, onBump, onItemReady, onServeItem, onMarkAllReady, onServeAll, loading, hideAction }) {
   const secs    = useElapsed(kot.created_at);
   const mins    = Math.floor(secs / 60);
-  const alertMins = (() => { try { const v = Number(JSON.parse(localStorage.getItem('msrm_settings') || '{}').kds_alert_threshold); return v > 0 ? v : 15; } catch { return 15; } })();
+  const alertMins = Number(outletPrefs().kds_alert_threshold) > 0 ? Number(outletPrefs().kds_alert_threshold) : 15;
   const urgent  = mins >= alertMins;
   const warn    = mins >= Math.max(1, Math.round(alertMins / 2)) && !urgent;
 
@@ -551,9 +552,7 @@ export default function KitchenDisplayPage() {
   const isOnline    = useOnlineStatus();
 
   const [activeStation, setActiveStation] = useState('ALL');
-  const [soundEnabled,  setSoundEnabled]  = useState(() => {
-    try { return JSON.parse(localStorage.getItem('msrm_settings') || '{}').kds_sound !== false; } catch { return true; }
-  });
+  const [soundEnabled,  setSoundEnabled]  = useState(() => outletPrefs().kds_sound !== false);
   const soundRef = useRef(soundEnabled);
   const [showCompleted, setShowCompleted] = useState(false);
   const [confirmClear,  setConfirmClear]  = useState(null);

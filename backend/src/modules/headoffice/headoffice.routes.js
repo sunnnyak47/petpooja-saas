@@ -392,6 +392,8 @@ router.get('/settings', authenticate, async (req, res, next) => {
     // Convert to a flat key-value object
     const result = {};
     rows.forEach(r => {
+      // Setup-wizard drafts hold staff PINs; only onboarding reads them.
+      if (r.setting_key.startsWith('wizard_')) return;
       result[r.setting_key] = r.data_type === 'boolean'
         ? r.setting_value === 'true'
         : r.data_type === 'number'
@@ -422,7 +424,7 @@ router.get('/settings', authenticate, async (req, res, next) => {
     // the cashier and service_charge_pct could never reach the till.
     if (!['super_admin', 'owner', 'manager'].includes(req.user?.role)) {
       for (const k of Object.keys(result)) {
-        if (/key|secret|token|password/i.test(k)) delete result[k];
+        if (k !== 'razorpay_key' && /key|secret|token|password|pin$/i.test(k)) delete result[k];
       }
     }
 

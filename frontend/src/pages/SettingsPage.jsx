@@ -1,3 +1,4 @@
+import { saveOutletPrefs } from '../lib/outletPrefs';
 import { useState, useEffect } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -225,27 +226,9 @@ export default function SettingsPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['outlet-settings', outletId] });
-      // Persist payment settings locally for PaymentModal
-      try {
-        const saved = JSON.parse(localStorage.getItem('msrm_settings') || '{}');
-        localStorage.setItem('msrm_settings', JSON.stringify({
-          ...saved,
-          upi_vpa: settings.upi_vpa,
-          merchant_name: settings.merchant_name,
-          razorpay_key: settings.razorpay_key,
-          razorpay_enabled: settings.razorpay_enabled,
-          accept_cash: settings.accept_cash,
-          accept_card: settings.accept_card,
-          accept_upi: settings.accept_upi,
-          accept_eftpos: settings.accept_eftpos,
-          paper_width: settings.paper_width,
-          print_logo: settings.print_logo,
-          print_address: settings.print_address,
-          footer_text: settings.footer_text,
-          kds_sound: settings.kds_sound,
-          kds_alert_threshold: settings.kds_alert_threshold,
-        }));
-      } catch {}
+      // The till, printer and kitchen screens on this device use them at once.
+      const { primary_color, dark_mode, ...prefs } = settings;
+      saveOutletPrefs(outletId, prefs);
       toast.success('Settings saved successfully');
     },
     onError: (e) => toast.error(e.message || 'Failed to save settings'),

@@ -9,6 +9,8 @@
  * All HTML generators use inline styles only (no external CSS dependencies).
  * Paper widths: 58mm (narrow thermal) and 80mm (wide thermal / desk printers).
  */
+import { normalizeBill, billAdjustments } from './billData';
+import { outletPrefs, receiptFooter } from './outletPrefs';
 
 // ---------------------------------------------------------------------------
 // ESC/POS byte constants
@@ -99,17 +101,14 @@ function taxLabel(name, explicitRate, amount, taxBase) {
  * @param {object} options — { paperWidth: 58|80, region: 'IN'|'AU', currency: '₹'|'A$' }
  * @returns {string} HTML string ready for window.open + document.write
  */
-function savedPrintSettings() {
-  try { return JSON.parse(localStorage.getItem('msrm_settings') || '{}'); } catch { return {}; }
-}
-
-function generateBillHTML(order, outlet, options = {}) {
-  const saved = savedPrintSettings();
+function generateBillHTML(rawOrder, rawOutlet, options = {}) {
+  const order = normalizeBill(rawOrder, rawOutlet);
+  const { outlet } = order;
+  const saved = outletPrefs(order?.outlet_id || undefined);
   // Region resolution order: explicit option/outlet.region → the order's outlet currency
   // (AUD) → IN. Falling back to the order's currency means even a caller that forgets to
   // pass region still prints the right symbol.
-  const resolvedRegion = outlet?.region
-    ?? ((order?.outlet?.currency || order?.currency) === 'AUD' ? 'AU' : 'IN');
+  const resolvedRegion = order.isAU ? 'AU' : 'IN';
   const {
     paperWidth = Number(saved.paper_width) === 80 ? 80 : 58,
     region = resolvedRegion,
@@ -128,7 +127,6 @@ function generateBillHTML(order, outlet, options = {}) {
 
   const items = order?.order_items ?? [];
   const subtotal   = Number(order?.subtotal   ?? 0);
-  const discount   = Number(order?.discount   ?? 0);
   const cgst       = Number(order?.cgst       ?? 0);
   const sgst       = Number(order?.sgst       ?? 0);
   const igst       = Number(order?.igst       ?? order?.gst ?? 0);
@@ -211,7 +209,7 @@ function generateBillHTML(order, outlet, options = {}) {
   </div>
 
   ${divider}
-  <div style="font-weight:bold;text-align:center;text-decoration:underline;margin-bottom:4px;">TAX INVOICE</div>
+  <div style="font-weight:bold;text-align:center;text-decoration:underline;margin-bottom:4px;">${(isAU ? outletABN : outletGSTIN) ? 'TAX INVOICE' : 'BILL'}</div>
   ${divider}
 
   <!-- Order meta -->
@@ -249,12 +247,13 @@ function generateBillHTML(order, outlet, options = {}) {
       <td colspan="2">Subtotal</td>
       <td style="text-align:right;">${currency}${subtotal.toFixed(2)}</td>
     </tr>
-    ${discount > 0 ? `<tr><td colspan="2" style="opacity:.8;">Discount</td><td style="text-align:right;opacity:.8;">-${currency}${discount.toFixed(2)}</td></tr>` : ''}
-    ${taxSection}
+    ${isAU ? '' : taxSection}
+    ${billAdjustments(order).map(([label, amount]) => `<tr><td colspan="2" style="opacity:.8;">${label}</td><td style="text-align:right;opacity:.8;">${amount < 0 ? '-' : ''}${currency}${Math.abs(amount).toFixed(2)}</td></tr>`).join('')}
     <tr style="font-weight:bold;border-top:2px solid #000;">
       <td colspan="2" style="padding-top:4px;font-size:${paperWidth === 80 ? '15px' : '13px'};">TOTAL</td>
       <td style="text-align:right;padding-top:4px;font-size:${paperWidth === 80 ? '15px' : '13px'};">${currency}${grandTotal.toFixed(2)}</td>
     </tr>
+    ${isAU ? taxSection : ''}
   </table>
 
   ${divider}
@@ -270,7 +269,7 @@ function generateBillHTML(order, outlet, options = {}) {
 
   <!-- Footer -->
   <div style="text-align:center;margin-top:6px;font-size:9px;">
-    <p style="font-weight:bold;text-transform:uppercase;letter-spacing:1px;">${saved.footer_text || 'Thank You! Visit Again'}</p>
+    <p style="font-weight:bold;text-transform:uppercase;letter-spacing:1px;">${receiptFooter(saved)}</p>
     <p>Order #${order?.order_number ?? ''}</p>
   </div>
 
@@ -423,11 +422,13 @@ function encodeEFTPOSReceiptESCPOS(receiptText) {
  * @param {number} paperWidth — 58 or 80 (mm)
  * @returns {Uint8Array}
  */
-function encodeBillESCPOS(order, outlet, paperWidth = 58) {
+function encodeBillESCPOS(rawOrder, rawOutlet, paperWidth = 58) {
+  const order = normalizeBill(rawOrder, rawOutlet);
+  const { outlet } = order;
   const lineWidth  = paperWidth === 80 ? 48 : 32;
   const dividerStr = '-'.repeat(lineWidth);
   // Same region resolution as the HTML bill: outlet.region → order's AUD currency → IN.
-  const auRegion   = outlet?.region === 'AU' || (order?.outlet?.currency || order?.currency) === 'AUD';
+  const auRegion   = order.isAU;
   const currency   = auRegion ? 'A$' : 'Rs';
 
   const outletName  = (outlet?.name ?? order?.outlet?.name ?? 'Restaurant').toUpperCase();
@@ -454,11 +455,14 @@ function encodeBillESCPOS(order, outlet, paperWidth = 58) {
   if (outletPhone) {
     append(buf, ...encodeText(`Tel: ${outletPhone}`), LF);
   }
+  const registration = auRegion ? outlet?.abn : outlet?.gstin;
+  if (registration) append(buf, ...encodeText(`${auRegion ? 'ABN' : 'GSTIN'}: ${registration}`), LF);
+  if (!auRegion && outlet?.fssai_number) append(buf, ...encodeText(`FSSAI: ${outlet.fssai_number}`), LF);
   append(buf, ...encodeText(dividerStr), LF);
 
   // ---- Title ----
   append(buf, ESC, 0x45, 1);                  // ESC E 1 — bold on
-  append(buf, ...encodeText('TAX INVOICE'), LF);
+  append(buf, ...encodeText(registration ? 'TAX INVOICE' : 'BILL'), LF);
   append(buf, ESC, 0x45, 0);                  // ESC E 0 — bold off
   append(buf, ...encodeText(dividerStr), LF);
 
@@ -487,7 +491,6 @@ function encodeBillESCPOS(order, outlet, paperWidth = 58) {
 
   // ---- Totals ----
   const subtotal   = Number(order?.subtotal   ?? 0);
-  const discount   = Number(order?.discount   ?? 0);
   const cgst       = Number(order?.cgst       ?? 0);
   const sgst       = Number(order?.sgst       ?? 0);
   const igst       = Number(order?.igst       ?? order?.gst ?? 0);
@@ -495,10 +498,6 @@ function encodeBillESCPOS(order, outlet, paperWidth = 58) {
   const isAU       = auRegion;
 
   append(buf, ...encodeText(alignColumns('Subtotal', `${currency} ${subtotal.toFixed(2)}`, lineWidth)), LF);
-
-  if (discount > 0) {
-    append(buf, ...encodeText(alignColumns('Discount', `-${currency} ${discount.toFixed(2)}`, lineWidth)), LF);
-  }
 
   if (isAU) {
     if (grandTotal > 0) {
@@ -512,6 +511,10 @@ function encodeBillESCPOS(order, outlet, paperWidth = 58) {
     if (cgst > 0) append(buf, ...encodeText(alignColumns(taxLabel('CGST', order?.cgst_rate ?? order?.cgst_percent, cgst, taxBase), `${currency} ${cgst.toFixed(2)}`, lineWidth)), LF);
     if (sgst > 0) append(buf, ...encodeText(alignColumns(taxLabel('SGST', order?.sgst_rate ?? order?.sgst_percent, sgst, taxBase), `${currency} ${sgst.toFixed(2)}`, lineWidth)), LF);
     if (igst > 0) append(buf, ...encodeText(alignColumns(taxLabel('IGST', order?.igst_rate ?? order?.igst_percent, igst, taxBase), `${currency} ${igst.toFixed(2)}`, lineWidth)), LF);
+  }
+
+  for (const [label, amount] of billAdjustments(order)) {
+    append(buf, ...encodeText(alignColumns(label, `${amount < 0 ? '-' : ''}${currency} ${Math.abs(amount).toFixed(2)}`, lineWidth)), LF);
   }
 
   append(buf, ...encodeText(dividerStr), LF);
@@ -555,7 +558,7 @@ function encodeBillESCPOS(order, outlet, paperWidth = 58) {
   append(buf, ESC, 0x61, ALIGN_CENTER);        // ESC a 1 — center
   append(buf, LF);
   append(buf, ESC, 0x45, 1);                  // bold on
-  append(buf, ...encodeText('Thank You! Visit Again'), LF);
+  append(buf, ...encodeText(receiptFooter(outletPrefs(order?.outlet_id || undefined))), LF);
   append(buf, ESC, 0x45, 0);                  // bold off
   append(buf, ...encodeText(`Order #${order?.order_number ?? ''}`), LF);
   append(buf, LF, LF, LF);                    // feed 3 lines before cut

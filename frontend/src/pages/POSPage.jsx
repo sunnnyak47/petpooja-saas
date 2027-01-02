@@ -1,3 +1,4 @@
+import { saveOutletPrefs } from '../lib/outletPrefs';
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useSelector, useDispatch } from 'react-redux';
@@ -318,7 +319,7 @@ export default function POSPage() {
       try {
         const res = await api.get(`/ho/settings?outlet_id=${outletId}`);
         const data = res.data?.data || res.data || {};
-        try { localStorage.setItem(`msrm_outlet_settings_${outletId}`, JSON.stringify(data)); } catch { /* ignore */ }
+        saveOutletPrefs(outletId, data);
         return data;
       } catch (err) {
         const cached = JSON.parse(localStorage.getItem(`msrm_outlet_settings_${outletId}`) || 'null');

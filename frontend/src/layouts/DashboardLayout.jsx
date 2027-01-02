@@ -1,3 +1,4 @@
+import { saveOutletPrefs } from '../lib/outletPrefs';
 import { outletNow } from '../lib/outletDate';
 import { useState, useEffect, useRef } from 'react';
 import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
@@ -270,6 +271,14 @@ export default function DashboardLayout() {
       document.documentElement.style.setProperty('--accent-hover', user.primary_color + 'dd');
     }
   }, [user]);
+
+  // Keep this outlet's settings on the device for every screen, online or not.
+  useEffect(() => {
+    if (!user?.outlet_id || !token) return;
+    api.get(`/ho/settings?outlet_id=${user.outlet_id}`)
+      .then((r) => saveOutletPrefs(user.outlet_id, r?.data))
+      .catch(() => { /* offline: the last copy stays in use */ });
+  }, [user?.outlet_id, token]);
 
   useEffect(() => {
     if (!user?.outlet_id || !token) return;

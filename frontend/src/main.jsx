@@ -9,7 +9,10 @@ import { ThemeProvider } from './themes/ThemeContext';
 import App from './App';
 import { store } from './store';
 import { queryClient, persistOptions, IS_ELECTRON } from './lib/queryPersist';
+import { resetOnSessionChange } from './lib/sessionReset';
 import './index.css';
+
+resetOnSessionChange(store, queryClient);
 
 // Mark <body> when running inside Electron so CSS can add traffic-light safe area
 if (typeof window !== 'undefined' &&

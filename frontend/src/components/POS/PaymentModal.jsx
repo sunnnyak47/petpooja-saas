@@ -12,6 +12,7 @@ import {
 import toast from 'react-hot-toast';
 import { useSelector } from 'react-redux';
 import api from '../../lib/api';
+import { outletPrefs } from '../../lib/outletPrefs';
 import { errorMessage } from '../../lib/errorMessage';
 import { useCurrency } from '../../hooks/useCurrency';
 import { useRegion } from '../../hooks/useRegion';
@@ -111,25 +112,22 @@ export default function PaymentModal({
   const [showTyroTerminal, setShowTyroTerminal] = useState(false);
   const tyroReady = isAU && !!tyroCfg?.mid && !!tyroCfg?.tid && !!tyroCfg?.paired;
 
-  // Load settings from localStorage (set in SettingsPage)
+  // This outlet's payment settings, from the device copy
   useEffect(() => {
-    try {
-      const s = JSON.parse(localStorage.getItem('msrm_settings') || '{}');
-      if (s.upi_vpa)          setUpiVpa(s.upi_vpa);
-      if (s.merchant_name)    setMerchantName(s.merchant_name);
-      if (s.razorpay_key)     setRazorpayKey(s.razorpay_key);
-      if (s.razorpay_enabled) setRazorpayEnabled(!!s.razorpay_enabled);
-      setAccepted(s);
-    } catch {}
-  }, [isOpen]);
+    if (!isOpen) return;
+    const s = outletPrefs(outletId);
+    setUpiVpa(s.upi_vpa || '');
+    setMerchantName(s.merchant_name || s.outlet_name || 'Restaurant');
+    setRazorpayKey(s.razorpay_key || '');
+    setRazorpayEnabled(!!s.razorpay_enabled);
+    setAccepted(s);
+  }, [isOpen, outletId]);
 
   // Reset on open
   useEffect(() => {
     if (isOpen) {
-      try {
-        const s = JSON.parse(localStorage.getItem('msrm_settings') || '{}');
-        setMethod(s.accept_cash === false ? (s.accept_upi !== false && !isAU ? 'upi' : 'card') : 'cash');
-      } catch { setMethod('cash'); }
+      const s = outletPrefs(outletId);
+      setMethod(s.accept_cash === false ? (s.accept_upi !== false && !isAU ? 'upi' : 'card') : 'cash');
       setPartAmount('');
       setPartMethod('cash');
       setProcessing(false);

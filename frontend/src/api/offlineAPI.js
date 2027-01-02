@@ -13,6 +13,7 @@
  *     make a cold offline start work after one online session.
  */
 
+import { outletPrefs, receiptFooter } from '../lib/outletPrefs';
 import api from '../lib/api'
 import { hasDesktopBridge, isOfflineMode, isTransportError } from '../lib/connectivity'
 import { offlineWrite } from '../lib/offlineMutate'
@@ -73,82 +74,6 @@ function generateInvoiceNumber(outlet) {
   const seq = String(Date.now()).slice(-6)
   const shortName = (outlet?.name || 'POS').slice(0, 3).toUpperCase()
   return `${fyYear}-${shortName}-${seq}`
-}
-
-// ─────────────────────────────────────
-// HTML RECEIPT GENERATOR
-// Used as fallback when thermal printer is not configured
-// ─────────────────────────────────────
-function generateReceiptHTML(bill) {
-  const items = bill.items || bill.order_items || []
-  const outlet = bill.outlet || {}
-  const isAU = outlet.country_code === 'AU' || outlet.region === 'AU' || outlet.currency === 'AUD'
-  const locale = isAU ? 'en-AU' : 'en-IN'
-  const fmt = (n) => isAU
-    ? `A$${parseFloat(n || 0).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-    : `₹${parseFloat(n || 0).toFixed(2)}`
-  const itemRows = items.map(i => {
-    // Use the stored line total so addons are included and rows sum to subtotal.
-    const amt = i.line_total ?? ((Number(i.unit_price || i.base_price || 0) + Number(i.addon_total || 0)) * i.quantity)
-    return `
-    <tr>
-      <td style="padding:3px 0;font-size:12px">${i.menu_item_name || i.name}</td>
-      <td style="text-align:center;font-size:12px">${i.quantity}</td>
-      <td style="text-align:right;font-size:12px">${fmt(amt)}</td>
-    </tr>`
-  }).join('')
-
-  return `<!DOCTYPE html><html><head><meta charset="utf-8">
-  <title>Bill ${bill.invoice_number || ''}</title>
-  <style>
-    body { font-family: 'Courier New', monospace; max-width: 300px; margin: 0 auto; padding: 16px; font-size: 13px; }
-    h2 { text-align: center; margin: 0 0 4px; font-size: 16px; }
-    .center { text-align: center; }
-    .line { border-top: 1px dashed #000; margin: 8px 0; }
-    table { width: 100%; border-collapse: collapse; }
-    .total { font-weight: bold; font-size: 14px; }
-    .footer { text-align: center; margin-top: 12px; font-size: 11px; }
-    @media print { body { margin: 0; } }
-  </style>
-  </head><body>
-  <h2>${outlet.name || 'Restaurant'}</h2>
-  ${outlet.address ? `<p class="center" style="margin:2px 0;font-size:11px">${outlet.address}${outlet.city ? ', ' + outlet.city : ''}</p>` : ''}
-  ${outlet.phone ? `<p class="center" style="margin:2px 0;font-size:11px">Ph: ${outlet.phone}</p>` : ''}
-  ${isAU
-    ? (outlet.abn ? `<p class="center" style="margin:2px 0;font-size:11px">ABN: ${outlet.abn}</p>` : '')
-    : `${outlet.gstin ? `<p class="center" style="margin:2px 0;font-size:11px">GSTIN: ${outlet.gstin}</p>` : ''}${outlet.fssai_number ? `<p class="center" style="margin:2px 0;font-size:11px">FSSAI: ${outlet.fssai_number}</p>` : ''}`
-  }
-  <div class="line"></div>
-  <table><tr>
-    <td style="font-size:11px">Invoice: <b>${bill.invoice_number || 'N/A'}</b></td>
-    <td style="text-align:right;font-size:11px">${new Date().toLocaleDateString(locale)}</td>
-  </tr></table>
-  ${bill.table_number ? `<p style="margin:2px 0;font-size:11px">Table: ${bill.table_number}</p>` : ''}
-  <div class="line"></div>
-  <table>
-    <thead><tr>
-      <th style="text-align:left;font-size:11px">Item</th>
-      <th style="text-align:center;font-size:11px">Qty</th>
-      <th style="text-align:right;font-size:11px">Amount</th>
-    </tr></thead>
-    <tbody>${itemRows}</tbody>
-  </table>
-  <div class="line"></div>
-  <table>
-    <tr><td style="font-size:12px">Subtotal</td><td style="text-align:right;font-size:12px">${fmt(bill.subtotal)}</td></tr>
-    ${isAU
-      ? (bill.tax_amount ? `<tr><td style="font-size:12px">GST (10%)</td><td style="text-align:right;font-size:12px">${fmt(bill.tax_amount)}</td></tr>` : '')
-      : `${bill.cgst_amount || bill.cgst ? `<tr><td style="font-size:12px">CGST</td><td style="text-align:right;font-size:12px">${fmt(bill.cgst_amount || bill.cgst)}</td></tr>` : ''}${bill.sgst_amount || bill.sgst ? `<tr><td style="font-size:12px">SGST</td><td style="text-align:right;font-size:12px">${fmt(bill.sgst_amount || bill.sgst)}</td></tr>` : ''}`
-    }
-    ${bill.service_charge ? `<tr><td style="font-size:12px">Service Charge</td><td style="text-align:right;font-size:12px">${fmt(bill.service_charge)}</td></tr>` : ''}
-    ${bill.discount_amount ? `<tr><td style="font-size:12px">Discount</td><td style="text-align:right;font-size:12px">-${fmt(bill.discount_amount)}</td></tr>` : ''}
-    <tr class="total"><td>TOTAL</td><td style="text-align:right">${fmt(bill.grand_total || bill.total_amount)}</td></tr>
-  </table>
-  <div class="line"></div>
-  ${!isAU && outlet.fssai ? `<p class="footer">FSSAI: ${outlet.fssai}</p>` : ''}
-  <p class="footer">Thank you! Visit Again 🙏</p>
-  <script>window.onload=()=>window.print()</script>
-  </body></html>`
 }
 
 /**
@@ -216,10 +141,10 @@ function cachedOutlet(outletId) {
 
 async function printBillLocal(billData) {
   if (hasDesktopBridge() && window.electron.printBill) {
-    const r = await window.electron.printBill(billData).catch((e) => ({ success: false, error: e.message }));
+    const r = await window.electron.printBill({ ...billData, footer_text: receiptFooter(outletPrefs(billData.outlet_id || undefined)) }).catch((e) => ({ success: false, error: e.message }));
     if (r?.success) return { ok: true, via: 'thermal' };
     try {
-      await window.electron.printReceiptHTML(generateReceiptHTML(billData), `Bill ${billData.invoice_number || ''}`);
+      await window.electron.printReceiptHTML(PrintService.generateBillHTML(billData, billData.outlet), `Bill ${billData.invoice_number || ''}`);
       return { ok: true, via: 'desktop-dialog' };
     } catch (e) { return { ok: false, via: 'thermal', error: r?.error || e.message }; }
   }
