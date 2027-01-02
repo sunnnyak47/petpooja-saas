@@ -1,5 +1,5 @@
 /**
- * Printer abstraction for PetPooja mobile.
+ * Printer abstraction for MSRM mobile.
  *
  * Strategy:
  *  - `expo-print` for PDF/HTML print (works on iOS & Android, no native rebuild)
@@ -10,6 +10,14 @@ import * as Print from 'expo-print';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const STORAGE_KEY = 'printer_settings';
+
+// Menu/customer text is operator- and guest-controlled; interpolating it raw
+// into print HTML lets a name like `<b>x</b>` (or worse) corrupt the bill.
+export function escapeHtml(v) {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
 
 // ─── Settings ────────────────────────────────────────────────────────────────
 
@@ -36,7 +44,7 @@ export function buildKotHtml({ table, orderType, items, notes, outletName, order
       (item) =>
         `<tr>
       <td class="qty">${item.qty}x</td>
-      <td class="name">${item.name}${item.variant ? ` (${item.variant})` : ''}</td>
+      <td class="name">${escapeHtml(item.name)}${item.variant ? ` (${escapeHtml(item.variant)})` : ''}</td>
     </tr>`
     )
     .join('');
@@ -61,15 +69,15 @@ export function buildKotHtml({ table, orderType, items, notes, outletName, order
 </head>
 <body>
   <div class="header">
-    <div class="outlet">${outletName || 'Kitchen Order'}</div>
+    <div class="outlet">${escapeHtml(outletName || 'Kitchen Order')}</div>
     <div class="kot-title">*** KOT ***</div>
-    <div class="meta">${table ? `Table: ${table}` : orderType || 'Takeaway'} &nbsp;|&nbsp; ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div>
-    ${orderId ? `<div class="meta">Order #${orderId}</div>` : ''}
+    <div class="meta">${table ? `Table: ${escapeHtml(table)}` : orderType || 'Takeaway'} &nbsp;|&nbsp; ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div>
+    ${orderId ? `<div class="meta">Order #${escapeHtml(orderId)}</div>` : ''}
   </div>
   <table>
     ${itemsHtml}
   </table>
-  ${notes ? `<div class="notes">Note: ${notes}</div>` : ''}
+  ${notes ? `<div class="notes">Note: ${escapeHtml(notes)}</div>` : ''}
   <div class="footer">${new Date().toLocaleString('en-IN')}</div>
 </body>
 </html>`;
@@ -101,7 +109,7 @@ export function buildReceiptHtml({
     .map(
       (item) =>
         `<tr>
-      <td>${item.name}${item.variant ? ` (${item.variant})` : ''} x${item.qty}</td>
+      <td>${escapeHtml(item.name)}${item.variant ? ` (${escapeHtml(item.variant)})` : ''} x${item.qty}</td>
       <td class="right">${currencySymbol}${(item.price * item.qty).toLocaleString(locale)}</td>
     </tr>`
     )
@@ -127,14 +135,14 @@ export function buildReceiptHtml({
 </head>
 <body>
   <div class="header">
-    <div class="outlet">${outletName || 'Restaurant'}</div>
-    <div class="sub">${outletAddress || ''}</div>
-    ${outletPhone ? `<div class="sub">Tel: ${outletPhone}</div>` : ''}
-    ${outletGstin ? `<div class="sub">${taxIdLabel}: ${outletGstin}</div>` : ''}
+    <div class="outlet">${escapeHtml(outletName || 'Restaurant')}</div>
+    <div class="sub">${escapeHtml(outletAddress || '')}</div>
+    ${outletPhone ? `<div class="sub">Tel: ${escapeHtml(outletPhone)}</div>` : ''}
+    ${outletGstin ? `<div class="sub">${taxIdLabel}: ${escapeHtml(outletGstin)}</div>` : ''}
   </div>
   <div class="sub" style="margin-bottom:6px">
-    ${orderId ? `Bill #${orderId} &nbsp;` : ''}${table ? `Table: ${table} &nbsp;` : ''}${orderType || ''}
-    ${customerName ? `<br>Customer: ${customerName}` : ''}
+    ${orderId ? `Bill #${escapeHtml(orderId)} &nbsp;` : ''}${table ? `Table: ${escapeHtml(table)} &nbsp;` : ''}${escapeHtml(orderType || '')}
+    ${customerName ? `<br>Customer: ${escapeHtml(customerName)}` : ''}
   </div>
   <table>
     <tr><td colspan="2" class="divider"></td></tr>
@@ -146,12 +154,12 @@ export function buildReceiptHtml({
     <tr><td colspan="2" class="divider"></td></tr>
     <tr class="total-row"><td>TOTAL</td><td class="right">${currencySymbol}${total?.toLocaleString(locale) || 0}</td></tr>
     <tr><td colspan="2" style="height:4px"></td></tr>
-    <tr><td>Payment</td><td class="right">${paymentMode || 'Cash'}</td></tr>
+    <tr><td>Payment</td><td class="right">${escapeHtml(paymentMode || 'Cash')}</td></tr>
   </table>
   <div class="footer">
     <div>Thank you for visiting!</div>
     <div>${new Date().toLocaleString(locale)}</div>
-    <div style="margin-top:4px">Powered by MS-RM</div>
+    <div style="margin-top:4px">Powered by MSRM</div>
   </div>
 </body>
 </html>`;
@@ -170,9 +178,9 @@ export async function printKot(data) {
       return { success: true, method: 'airprint' };
     }
 
-    // Bluetooth stub — in future replace with actual BLE printer SDK
-    console.log('[Printer] Bluetooth print KOT:', data.orderId);
-    return { success: true, method: 'bluetooth_stub' };
+    // Bluetooth printing is NOT implemented (no BLE printer SDK yet).
+    // Report failure honestly — never claim a KOT printed when it did not.
+    return { success: false, method: 'bluetooth', error: 'Bluetooth printing is not supported yet. Use AirPrint/system print, or the kitchen display.' };
   } catch (err) {
     console.warn('[Printer] KOT print failed:', err.message);
     return { success: false, error: err.message };
@@ -189,21 +197,15 @@ export async function printReceipt(data) {
       return { success: true, method: 'airprint' };
     }
 
-    console.log('[Printer] Bluetooth print receipt:', data.orderId);
-    return { success: true, method: 'bluetooth_stub' };
+    return { success: false, method: 'bluetooth', error: 'Bluetooth printing is not supported yet. Use AirPrint/system print.' };
   } catch (err) {
     console.warn('[Printer] Receipt print failed:', err.message);
     return { success: false, error: err.message };
   }
 }
 
-// ─── Bluetooth device discovery (stub) ───────────────────────────────────────
-
+// ─── Bluetooth device discovery ──────────────────────────────────────────────
+// Not implemented: returns no devices rather than invented printers.
 export async function discoverBluetoothPrinters() {
-  // Stub — returns mock devices for UI demo
-  // In production, replace with react-native-ble-plx scan
-  return [
-    { id: 'mock_1', name: 'EPSON TM-T82', address: '00:11:22:33:44:55', rssi: -60 },
-    { id: 'mock_2', name: 'Generic Printer', address: 'AA:BB:CC:DD:EE:FF', rssi: -75 },
-  ];
+  return [];
 }

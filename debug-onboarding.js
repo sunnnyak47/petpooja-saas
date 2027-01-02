@@ -1,8 +1,12 @@
 const axios = require('axios');
+const crypto = require('crypto');
 
 async function debugOnboarding() {
-  const BASE_URL = 'https://petpooja-saas.onrender.com/api/superadmin';
-  const LOGIN_DATA = { email: 'admin@admin.com', password: 'password' };
+  const BASE_URL = process.env.DEBUG_BASE_URL || '';
+  const LOGIN_DATA = { email: process.env.DEBUG_EMAIL || '', password: process.env.DEBUG_PASSWORD || '' };
+  if (!BASE_URL || !LOGIN_DATA.email || !LOGIN_DATA.password) {
+    throw new Error('Set DEBUG_BASE_URL, DEBUG_EMAIL and DEBUG_PASSWORD in the environment. No default credentials exist.');
+  }
 
   try {
     console.log('1. Logging in...');
@@ -23,7 +27,7 @@ async function debugOnboarding() {
       contact_email: `agent_${Date.now()}@test.com`,
       contact_phone: String(Math.floor(7000000000 + Math.random() * 2999999999)),
       owner_name: 'Debug Agent',
-      password: 'Password123',
+      password: `Aa1@${crypto.randomBytes(9).toString('hex')}`,
       plan: 'TRIAL',
       city: 'Mumbai',
       address: '123 Debug Lane'

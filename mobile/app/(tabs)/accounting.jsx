@@ -19,6 +19,7 @@ import {
   ActivityIndicator,
   RefreshControl,
   ScrollView,
+  Share,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -105,7 +106,7 @@ export default function AccountingScreen() {
   const s = useMemo(() => makeStyles(colors), [colors]);
 
   const {
-    dashboard, receivables, isLoading, isError, error,
+    dashboard, receivables, profitLoss, isLoading, isError, error,
     isRefetching, refetch, hasOutlet, outletName,
   } = useAccounting();
 
@@ -244,6 +245,45 @@ export default function AccountingScreen() {
             <Text style={s.basAmount}>{fmt(d.tax.amount)}</Text>
           </Animated.View>
         ) : null}
+
+        {/* P&L detail (ledger profit-loss, all-time) + top expenses */}
+        {profitLoss ? (
+          <Animated.View entering={FadeInDown.duration(340).delay(140)}>
+            <View style={s.sectionHead}>
+              <Text style={s.sectionTitle}>Profit & Loss</Text>
+              <TouchableOpacity hitSlop={8} accessibilityLabel="Share P&L summary"
+                onPress={() => Share.share({ title: 'P&L summary', message:
+                  `P&L — ${outletTitle}\nRevenue ${fmt(profitLoss.revenue)}\nCOGS ${fmt(profitLoss.cogs)}\nGross profit ${fmt(profitLoss.grossProfit)}\nExpenses ${fmt(profitLoss.expenses)}\nNet profit ${fmt(profitLoss.netProfit)}` }).catch(() => {})}>
+                <Ionicons name="share-outline" size={19} color={colors.accent} />
+              </TouchableOpacity>
+            </View>
+            <View style={s.recCard}>
+              {[['Revenue', profitLoss.revenue], ['COGS', -profitLoss.cogs],
+                ['Gross profit', profitLoss.grossProfit], ['Expenses', -profitLoss.expenses],
+                ['Net profit', profitLoss.netProfit]].map(([label, amt], i, arr) => (
+                <View key={label}>
+                  {i > 0 ? <View style={s.recDivider} /> : null}
+                  <View style={s.recRow}>
+                    <Text style={[s.recCustomer, i === arr.length - 1 && { fontWeight: '800' }]}>{label}</Text>
+                    <Text style={[s.recAmount, { color: amt < 0 ? colors.error : colors.text }]}>{fmt(amt)}</Text>
+                  </View>
+                </View>))}
+            </View>
+            {(d?.expenses?.top || []).length ? (
+              <>
+                <View style={s.sectionHead}><Text style={s.sectionTitle}>Top expenses this month</Text></View>
+                <View style={s.recCard}>
+                  {d.expenses.top.map((e, i) => (
+                    <View key={`${e.code}-${i}`}>
+                      {i > 0 ? <View style={s.recDivider} /> : null}
+                      <View style={s.recRow}>
+                        <Text style={s.recCustomer} numberOfLines={1}>{e.name}</Text>
+                        <Text style={s.recAmount}>{fmt(e.amount)}</Text>
+                      </View>
+                    </View>))}
+                </View>
+              </>) : null}
+          </Animated.View>) : null}
 
         {d?.generated_at ? (
           <Text style={s.freshness}>Updated {timeAgo(d.generated_at)}</Text>

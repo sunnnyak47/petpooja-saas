@@ -633,7 +633,7 @@ function CustomersTab({ outletId }) {
       if (segment) p.set('segment', segment);
       return api.get(`/customers?${p}`).then(r => r.data);
     },
-    keepPreviousData: true,
+    placeholderData: (prev) => prev,
   });
 
   const deleteMut = useMutation({

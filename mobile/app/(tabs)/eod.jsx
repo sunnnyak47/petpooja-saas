@@ -1,5 +1,5 @@
 /**
- * End of Day (EOD) Summary Screen — PetPooja ERP
+ * End of Day (EOD) Summary Screen — MSRM ERP
  * Phase 4: Connected to real /reports/eod API
  * Expo SDK 54 · Expo Router 6 · Reanimated v4 · JSX
  */
@@ -29,6 +29,7 @@ import { useAuth } from '../../src/context/AuthContext';
 import { useOutlet } from '../../src/context/OutletContext';
 import { useCurrency } from '../../src/hooks/useCurrency';
 import { useEOD, useCloseDay } from '../../src/hooks/useApi';
+import api from '../../src/lib/api';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 const CHART_W = SCREEN_W - 40;
@@ -258,9 +259,21 @@ export default function EODScreen() {
   const {
     data: rawCurrent,
     isLoading,
+    isError,
+    error: eodError,
     isRefetching,
     refetch,
   } = useEOD(isToday ? undefined : currentStr, outletId);
+  const [reconcile, setReconcile] = useState(null);
+  const [reconciling, setReconciling] = useState(false);
+  async function checkReconcile() {
+    setReconciling(true);
+    try {
+      const res = await api.get('/reports/eod/reconcile', { params: { outlet_id: outletId, date: currentStr } });
+      setReconcile(res?.data ?? res);
+    } catch (e) { Alert.alert('Reconcile check failed', e?.message || 'Please try again.'); }
+    finally { setReconciling(false); }
+  }
 
   const { data: rawPrev } = useEOD(prevStr, outletId);
 
@@ -284,7 +297,7 @@ export default function EODScreen() {
   const buildShareText = useCallback(() => {
     if (!data) return '';
     return (
-      `*MS-RM EOD Report — ${displayDate(currentDate)}*\n\n` +
+      `*MSRM EOD Report — ${displayDate(currentDate)}*\n\n` +
       `Revenue: ${symbol}${data.revenue.toLocaleString('en-IN')}\n` +
       `Orders: ${data.orders}\n` +
       `Avg Order: ${symbol}${data.avgOrderValue}\n\n` +
@@ -365,12 +378,34 @@ export default function EODScreen() {
           />
         }
       >
+        {isError ? (
+          <View style={[styles.closeDayBtn, { backgroundColor: '#fef2f2', marginBottom: 12 }]}>
+            <Text style={{ color: '#b91c1c', fontWeight: '700', flex: 1 }}>
+              Couldn't load this day{eodError?.message ? ` — ${eodError.message}` : ''}. Figures below may be stale; do not close the day until it loads.
+            </Text>
+            <TouchableOpacity onPress={refetch} hitSlop={8}><Text style={{ color: '#b91c1c', fontWeight: '800' }}>Retry</Text></TouchableOpacity>
+          </View>
+        ) : null}
+        <TouchableOpacity style={[styles.closeDayBtn, { backgroundColor: T.accent, marginBottom: 12 }]}
+          onPress={checkReconcile} disabled={reconciling || isError} activeOpacity={0.85}>
+          <Ionicons name="git-compare-outline" size={18} color="#fff" />
+          <Text style={styles.closeDayText}>{reconciling ? 'Checking…' : 'Reconcile payments vs orders'}</Text>
+        </TouchableOpacity>
+        {reconcile ? (
+          <View style={[styles.closeDayBtn, { backgroundColor: reconcile.reconciled ? '#f0fdf4' : '#fef2f2', marginBottom: 12, alignItems: 'flex-start' }]}>
+            <Text style={{ color: reconcile.reconciled ? '#15803d' : '#b91c1c', fontWeight: '700', flex: 1, lineHeight: 19 }}>
+              {reconcile.reconciled ? 'Reconciled — payments, refunds, due and tax match order totals.'
+                : `Mismatches:\n${(reconcile.mismatches || []).map((m) => `• ${m.message}: expected ${symbol}${m.expected}, actual ${symbol}${m.actual}`).join('\n')}`}
+            </Text>
+          </View>
+        ) : null}
+
         {/* ── Close Day CTA ── */}
         {isToday && (
           <Animated.View entering={enter ? FadeInDown.delay(0).springify() : undefined}>
             <TouchableOpacity
               style={[styles.closeDayBtn, isClosed && styles.closeDayBtnDone]}
-              onPress={() => !isClosed && setShowCloseModal(true)}
+              onPress={() => !isClosed && !isError && setShowCloseModal(true)}
               activeOpacity={0.85}
               disabled={isClosed || isClosing}
             >

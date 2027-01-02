@@ -4,7 +4,8 @@
  */
 import React, { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import toast from 'react-hot-toast';
 import api from '../lib/api';
 import {
   ArrowLeft, Store, TrendingUp, ShoppingCart, Activity,
@@ -46,6 +47,41 @@ export default function ChainDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [sort, setSort] = useState('revenue_30d');
+  const [reason, setReason] = useState('');
+  const queryClient = useQueryClient();
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: ['chain-detail', id] });
+    queryClient.invalidateQueries({ queryKey: ['admin-chains'] });
+  };
+  const statusMut = useMutation({
+    mutationFn: (action) => api.patch(`/superadmin/chains/${id}/status`, { action, reason }),
+    onSuccess: () => { toast.success('Chain status updated'); setReason(''); invalidate(); },
+    onError: (e) => toast.error(e.response?.data?.message || 'Status update failed'),
+  });
+  const planMut = useMutation({
+    mutationFn: (plan) => api.patch(`/superadmin/chains/${id}/plan`, { plan, reason }),
+    onSuccess: () => { toast.success('Plan updated'); invalidate(); },
+    onError: (e) => toast.error(e.response?.data?.message || 'Plan update failed'),
+  });
+  const featureMut = useMutation({
+    mutationFn: ({ key, value }) => api.patch(`/superadmin/chains/${id}/features`, { features: { [key]: value } }),
+    onSuccess: () => { toast.success('Feature flag updated'); invalidate(); },
+    onError: (e) => toast.error(e.response?.data?.message || 'Feature update failed'),
+  });
+  const impersonateMut = useMutation({
+    mutationFn: () => api.post('/superadmin/impersonate', { head_office_id: id, reason }),
+    onSuccess: (res) => {
+      const { token, user: impUser } = res.data;
+      localStorage.setItem('impersonate_token', token);
+      localStorage.setItem('admin_restore_token', localStorage.getItem('accessToken'));
+      localStorage.setItem('admin_restore_user', localStorage.getItem('user') || '');
+      localStorage.setItem('accessToken', token);
+      localStorage.setItem('user', JSON.stringify({ ...(impUser || {}), role: 'owner', head_office_id: id, impersonated: true }));
+      window.location.href = window.location.origin + window.location.pathname + '#/';
+      window.location.reload();
+    },
+    onError: (e) => toast.error(e.response?.data?.message || 'Impersonation failed'),
+  });
 
   const { data: chainData, isLoading: chainLoading, isError: chainError } = useQuery({
     queryKey: ['chain-detail', id],
@@ -143,6 +179,89 @@ export default function ChainDetailPage() {
         <StatCard icon={DollarSign} label="Revenue (30d)" value={fmt(totalRevenue30d)} sub="Across all outlets" color="#16a34a" />
         <StatCard icon={ShoppingCart} label="Orders (30d)" value={totalOrders30d.toLocaleString()} sub={`Avg ${outlets.length ? Math.round(totalOrders30d / outlets.length) : 0}/outlet`} color="#f59e0b" />
         <StatCard icon={Activity} label="Avg Health Score" value={`${avgHealth}/100`} sub={SCORE_LABEL(avgHealth)} color={SCORE_COLOR(avgHealth)} />
+      </div>
+
+
+      {/* ── Tenant hub (Batch 5): subscription, users, features, audit, actions ── */}
+      <div className="rounded-xl p-5 space-y-4" style={{ border: '1px solid var(--border)', background: 'var(--bg-secondary)' }}>
+        <h2 className="font-semibold" style={{ color: 'var(--text-primary)' }}>Subscription &amp; usage</h2>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 text-sm" style={{ color: 'var(--text-primary)' }}>
+          <div>Plan<br /><strong>{chainData?.plan || 'TRIAL'}</strong></div>
+          <div>Status<br /><strong>{chainData?.subscription?.status || '—'}</strong></div>
+          <div>Expires / trial ends<br /><strong>{(chainData?.subscription?.trial_ends_at || chainData?.subscription?.expires_at || '—')?.toString().slice(0, 10)}</strong></div>
+          <div>Next billing<br /><strong>{chainData?.subscription?.next_billing_at?.slice(0, 10) || '—'}</strong></div>
+          <div>Orders (30d)<br /><strong>{chainData?.usage?.orders_30d ?? '—'}</strong></div>
+          <div>Active staff<br /><strong>{chainData?.usage?.active_staff ?? '—'}</strong></div>
+          <div>Metered events (month)<br /><strong>{chainData?.usage?.metered_events_this_month ?? '—'}</strong></div>
+          <div>Metered fees (month)<br /><strong>{chainData?.usage?.metered_fees_this_month ?? '—'}</strong></div>
+        </div>
+        {(chainData?.invoices || []).length > 0 && (
+          <div className="overflow-x-auto"><table className="w-full text-sm">
+            <thead><tr>{['Invoice','Period','Total','Status','Paid'].map(h => <th key={h} className="text-left py-2 text-xs uppercase" style={{ color: 'var(--text-secondary)' }}>{h}</th>)}</tr></thead>
+            <tbody>{chainData.invoices.map(inv => (
+              <tr key={inv.id} style={{ borderTop: '1px solid var(--border)', color: 'var(--text-primary)' }}>
+                <td className="py-2">{inv.invoice_number}</td><td>{inv.billing_period}</td>
+                <td>{inv.currency} {inv.total}</td><td>{inv.status}</td><td>{inv.paid_at?.slice(0,10) || '—'}</td>
+              </tr>))}</tbody>
+          </table></div>
+        )}
+        <div className="flex flex-wrap gap-2 items-center">
+          <input value={reason} onChange={e => setReason(e.target.value)}
+            placeholder="Reason (required to suspend / impersonate — audit-logged)"
+            className="flex-1 min-w-[240px] px-3 py-2 rounded-lg text-sm border outline-none"
+            style={{ background: 'var(--bg-primary)', borderColor: 'var(--border)', color: 'var(--text-primary)' }} />
+          <select defaultValue={chainData?.plan || 'TRIAL'} aria-label="Assign plan"
+            onChange={e => planMut.mutate(e.target.value)}
+            className="px-3 py-2 rounded-lg text-sm border outline-none"
+            style={{ background: 'var(--bg-primary)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}>
+            {['TRIAL','STARTER','PRO','ENTERPRISE'].map(pl => <option key={pl} value={pl}>{pl}</option>)}
+          </select>
+          {chainData?.is_active
+            ? <button disabled={reason.trim().length < 3 || statusMut.isPending} onClick={() => statusMut.mutate('suspend')}
+                className="px-3 py-2 rounded-lg text-sm font-medium text-white disabled:opacity-50" style={{ background: '#ef4444' }}>Suspend</button>
+            : <button disabled={statusMut.isPending} onClick={() => statusMut.mutate('activate')}
+                className="px-3 py-2 rounded-lg text-sm font-medium text-white disabled:opacity-50" style={{ background: '#16a34a' }}>Activate</button>}
+          <button disabled={reason.trim().length < 3 || impersonateMut.isPending} onClick={() => impersonateMut.mutate()}
+            className="px-3 py-2 rounded-lg text-sm font-medium text-white disabled:opacity-50" style={{ background: 'var(--accent)' }}>
+            Login as owner (15 min)
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="rounded-xl p-5" style={{ border: '1px solid var(--border)', background: 'var(--bg-secondary)' }}>
+          <h2 className="font-semibold mb-3" style={{ color: 'var(--text-primary)' }}>Users ({chainData?.users?.length || 0})</h2>
+          {(chainData?.users || []).map(u => (
+            <div key={u.id} className="flex justify-between py-2 text-sm" style={{ borderTop: '1px solid var(--border)', color: 'var(--text-primary)' }}>
+              <span>{u.full_name}<span className="block text-xs" style={{ color: 'var(--text-secondary)' }}>{u.email}</span></span>
+              <span className="text-xs">{u.user_roles?.find(r => r.is_primary)?.role?.name || u.user_roles?.[0]?.role?.name || '—'}{u.is_active ? '' : ' · inactive'}</span>
+            </div>
+          ))}
+          {!(chainData?.users || []).length && <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>No users</p>}
+        </div>
+        <div className="rounded-xl p-5" style={{ border: '1px solid var(--border)', background: 'var(--bg-secondary)' }}>
+          <h2 className="font-semibold mb-3" style={{ color: 'var(--text-primary)' }}>Feature flags</h2>
+          <div className="grid grid-cols-2 gap-2">
+            {Object.entries(chainData?.features || {}).map(([key, value]) => (
+              <label key={key} className="flex items-center justify-between gap-2 text-xs py-1" style={{ color: 'var(--text-primary)' }}>
+                {key}
+                <input type="checkbox" checked={!!value} disabled={featureMut.isPending}
+                  onChange={e => featureMut.mutate({ key, value: e.target.checked })} />
+              </label>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="rounded-xl p-5" style={{ border: '1px solid var(--border)', background: 'var(--bg-secondary)' }}>
+        <h2 className="font-semibold mb-3" style={{ color: 'var(--text-primary)' }}>Recent audit</h2>
+        {(chainData?.audit_log || []).map(r => (
+          <div key={r.id} className="flex justify-between py-2 text-sm" style={{ borderTop: '1px solid var(--border)', color: 'var(--text-primary)' }}>
+            <span>{r.action}<span className="block text-xs" style={{ color: 'var(--text-secondary)' }}>{r.actor}</span></span>
+            <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>{r.created_at?.slice(0, 16).replace('T', ' ')}</span>
+          </div>
+        ))}
+        {!(chainData?.audit_log || []).length && <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>No audit rows for this chain yet</p>}
       </div>
 
       {/* Sort + Table */}

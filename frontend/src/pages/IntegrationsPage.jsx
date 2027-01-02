@@ -3,6 +3,7 @@ import { useSelector } from 'react-redux';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '../lib/api';
 import toast from 'react-hot-toast';
+import SimulationBanner from '../components/SimulationBanner';
 import { useRegion } from '../hooks/useRegion';
 import {
   Puzzle, ToggleLeft, ToggleRight, Settings, CheckCircle2,
@@ -161,6 +162,11 @@ export default function IntegrationsPage() {
           <p className="text-sm text-surface-400 mt-1">Connect your restaurant to third-party services</p>
         </div>
       </div>
+
+      <SimulationBanner title="Zomato / Swiggy / Google Reviews:">
+        These partner integrations are not live yet — saving IDs here does not
+        connect a live account, sync menus, or bring in real orders/reviews.
+      </SimulationBanner>
 
       {/* Category Tabs */}
       <div className="flex gap-2 overflow-x-auto scrollbar-none">

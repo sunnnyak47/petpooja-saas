@@ -22,6 +22,7 @@ const { authenticate } = require('../../middleware/auth.middleware');
 const { hasPermission, enforceOutletScope } = require('../../middleware/rbac.middleware');
 const { validate } = require('../../middleware/validate.middleware');
 const { sendSuccess, sendError } = require('../../utils/response');
+const { isOwned } = require('../../utils/tenant-scope');
 const tyroService = require('./tyro.service');
 const logger = require('../../config/logger');
 
@@ -193,7 +194,7 @@ router.post('/transactions', hasPermission('MANAGE_POS'), validate(startTxSchema
 /** PATCH /api/integrations/tyro/transactions/:id — finalise with iClient result. */
 router.patch('/transactions/:id', hasPermission('MANAGE_POS'), validate(finaliseTxSchema), enforceOutletScope, async (req, res, next) => {
   try {
-    const row = await tyroService.finaliseTransaction(req.params.id, req.body.raw);
+    const row = await tyroService.finaliseTransaction(req.params.id, req.body.raw, req.user);
     // Optional linking to a Payment record — set by the POS once it records the
     // customer money side of the transaction. We just persist the FK here.
     if (req.body.payment_id) {
@@ -237,11 +238,8 @@ router.get('/transactions/:id', hasPermission('MANAGE_POS'), enforceOutletScope,
   try {
     const { getDbClient } = require('../../config/database');
     const row = await getDbClient().terminalTransaction.findUnique({ where: { id: req.params.id } });
-    if (!row) return sendError(res, 404, 'Not found');
-    // Tenant guard: never leak another outlet's txn
-    const outletId = req.query.outlet_id || req.user.outlet_id;
-    if (row.outlet_id !== outletId && !['super_admin', 'owner'].includes(req.user.role))
-      return sendError(res, 403, 'Access denied');
+    // Tenant guard: never leak another tenant's txn (owner = own chain only)
+    if (!(await isOwned(row, req.user))) return sendError(res, 404, 'Not found');
     sendSuccess(res, row);
   } catch (err) { next(err); }
 });
@@ -285,7 +283,7 @@ router.post('/transactions/:id/mock-complete', hasPermission('MANAGE_POS'), enfo
   try {
     const { getDbClient } = require('../../config/database');
     const row = await getDbClient().terminalTransaction.findUnique({ where: { id: req.params.id } });
-    if (!row) return sendError(res, 404, 'Not found');
+    if (!(await isOwned(row, req.user))) return sendError(res, 404, 'Not found');
     const cfg = await tyroService.loadConfig(row.outlet_id);
     if (cfg.mock_mode !== 'true')
       return sendError(res, 403, 'Mock complete only available when integration mock_mode=true');
@@ -298,7 +296,7 @@ router.post('/transactions/:id/mock-complete', hasPermission('MANAGE_POS'), enfo
       tipping_enabled: req.body?.tipping_enabled ?? (cfg.tipping_enabled === 'true'),
       surcharge_enabled: req.body?.surcharge_enabled ?? (cfg.surcharge_enabled === 'true'),
     });
-    const finalRow = await tyroService.finaliseTransaction(row.id, raw);
+    const finalRow = await tyroService.finaliseTransaction(row.id, raw, req.user);
     sendSuccess(res, finalRow, `Mock transaction ${finalRow.status}`);
   } catch (err) { next(err); }
 });

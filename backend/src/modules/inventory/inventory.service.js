@@ -8,6 +8,7 @@ const { getIO } = require('../../socket/index');
 const logger = require('../../config/logger');
 const { NotFoundError, BadRequestError } = require('../../utils/errors');
 const { parsePagination } = require('../../utils/helpers');
+const { assertOwned } = require('../../utils/tenant-scope');
 
 /**
  * Gets inventory item definitions (raw materials).
@@ -42,7 +43,9 @@ async function listInventoryItems(outletId, query = {}) {
  */
 async function createInventoryItem(outletId, data) {
   const prisma = getDbClient();
-  return await prisma.inventoryItem.create({
+  const opening = Number(data.opening_stock ?? data.current_stock ?? 0);
+  if (!Number.isFinite(opening) || opening < 0) throw new BadRequestError('Opening stock cannot be negative');
+  const item = await prisma.inventoryItem.create({
     data: {
       outlet_id: outletId,
       name: data.name,
@@ -58,6 +61,15 @@ async function createInventoryItem(outletId, data) {
       is_active: data.is_active ?? true,
     },
   });
+  if (opening > 0) {
+    await prisma.inventoryStock.create({
+      data: { outlet_id: outletId, inventory_item_id: item.id, current_stock: opening },
+    });
+    await prisma.stockTransaction.create({
+      data: { outlet_id: outletId, inventory_item_id: item.id, transaction_type: 'adjustment', quantity: opening, reason: 'Opening stock' },
+    });
+  }
+  return item;
 }
 
 /**
@@ -85,7 +97,7 @@ async function updateInventoryItem(id, data, outletId) {
     is_active: data.is_active,
     auto_order_enabled: data.auto_order_enabled,
     reorder_qty: data.reorder_qty !== undefined ? Number(data.reorder_qty) : undefined,
-    preferred_supplier_id: data.preferred_supplier_id || null,
+    preferred_supplier_id: data.preferred_supplier_id !== undefined ? (data.preferred_supplier_id || null) : undefined,
   };
   // Remove undefined keys
   Object.keys(updateData).forEach(k => updateData[k] === undefined && delete updateData[k]);
@@ -126,18 +138,16 @@ async function getStock(outletId, query = {}) {
     if (query.category) itemWhere.category = query.category;
     if (query.search) itemWhere.name = { contains: query.search, mode: 'insensitive' };
 
-    const [items, total] = await Promise.all([
-      prisma.inventoryItem.findMany({
-        where: itemWhere,
-        skip: offset,
-        take: limit,
-        include: {
-          stock: { where: { outlet_id: outletId, is_deleted: false } },
-        },
-        orderBy: { name: 'asc' },
-      }),
-      prisma.inventoryItem.count({ where: itemWhere }),
-    ]);
+    // Fetch full matching set first: low_stock/status filtering and
+    // quantity sorting must happen before pagination, otherwise low items
+    // beyond page 1 vanish and total describes the unfiltered set.
+    const items = await prisma.inventoryItem.findMany({
+      where: itemWhere,
+      include: {
+        stock: { where: { outlet_id: outletId, is_deleted: false } },
+      },
+      orderBy: { name: 'asc' },
+    });
 
     const enriched = items.map((item) => {
       const stockRecord = item.stock[0];
@@ -151,12 +161,17 @@ async function getStock(outletId, query = {}) {
       return { ...item, current_stock: currentStock, stock_status: stockStatus };
     });
 
-    if (query.low_stock === 'true') {
-      const filtered = enriched.filter((i) => ['LOW', 'CRITICAL', 'OUT'].includes(i.stock_status));
-      return { items: filtered, total: filtered.length, page, limit };
+    let filtered = enriched;
+    if (query.low_stock === 'true' || query.low_stock === true) {
+      filtered = filtered.filter((i) => ['LOW', 'CRITICAL', 'OUT'].includes(i.stock_status));
     }
-
-    return { items: enriched, total, page, limit };
+    if (query.status) filtered = filtered.filter((i) => i.stock_status === String(query.status).toUpperCase());
+    const sort = String(query.sort || 'name');
+    if (sort === 'quantity_asc') filtered.sort((a,b)=>a.current_stock-b.current_stock);
+    else if (sort === 'quantity_desc') filtered.sort((a,b)=>b.current_stock-a.current_stock);
+    else if (sort === 'value_desc') filtered.sort((a,b)=>b.current_stock*Number(b.cost_per_unit||0)-a.current_stock*Number(a.cost_per_unit||0));
+    else if (sort === 'name_desc') filtered.sort((a,b)=>String(b.name).localeCompare(String(a.name)));
+    return { items: filtered.slice(offset, offset + limit), total: filtered.length, page, limit };
   } catch (error) {
     logger.error('Get stock failed', { error: error.message });
     throw error;
@@ -174,130 +189,80 @@ async function getStock(outletId, query = {}) {
  */
 async function adjustStock(outletId, itemId, quantity, reason, userId) {
   const prisma = getDbClient();
-  try {
-    const item = await prisma.inventoryItem.findFirst({
-      where: { id: itemId, outlet_id: outletId, is_deleted: false },
+  const item = await prisma.inventoryItem.findFirst({
+    where: { id: itemId, outlet_id: outletId, is_deleted: false },
+  });
+  if (!item) throw new NotFoundError('Inventory item not found');
+
+  const result = await prisma.$transaction(async (tx) => {
+    const existingStock = await tx.inventoryStock.findFirst({
+      where: { outlet_id: outletId, inventory_item_id: itemId, is_deleted: false },
     });
-    if (!item) throw new NotFoundError('Inventory item not found');
-
-    const result = await prisma.$transaction(async (tx) => {
-      const stock = await tx.inventoryStock.upsert({
-        where: { outlet_id_inventory_item_id: { outlet_id: outletId, inventory_item_id: itemId } },
-        create: { outlet_id: outletId, inventory_item_id: itemId, current_stock: quantity, last_updated_by: userId },
-        update: { current_stock: { increment: quantity }, last_updated_by: userId },
-      });
-
-      await tx.stockTransaction.create({
-        data: {
-          outlet_id: outletId, inventory_item_id: itemId,
-          transaction_type: 'adjustment', quantity, reason,
-          performed_by: userId,
-        },
-      });
-
-      return stock;
-    });
-
-    const newStock = Number(result.current_stock);
-    if (newStock <= Number(item.min_threshold) && newStock > 0) {
-      const io = getIO();
-      if (io) {
-        io.of('/orders').to(`outlet:${outletId}`).emit('low_stock_alert', {
-          item_name: item.name, current_stock: newStock, min_threshold: Number(item.min_threshold),
-        });
-      }
+    const currentQty = existingStock ? Number(existingStock.current_stock) : 0;
+    if (currentQty + Number(quantity) < 0) {
+      throw new BadRequestError(`Adjustment would make stock negative (${currentQty} ${Number(quantity)>=0?'+':''}${Number(quantity)} = ${currentQty+Number(quantity)}). Adjust to zero or receive stock first.`);
     }
+    const stock = await tx.inventoryStock.upsert({
+      where: { outlet_id_inventory_item_id: { outlet_id: outletId, inventory_item_id: itemId } },
+      create: { outlet_id: outletId, inventory_item_id: itemId, current_stock: quantity, last_updated_by: userId },
+      update: { current_stock: { increment: quantity }, last_updated_by: userId },
+    });
 
-    logger.info('Stock adjusted', { itemId, quantity, reason, newStock });
-    return result;
-  } catch (error) {
-    if (error instanceof NotFoundError) throw error;
-    throw error;
+    await tx.stockTransaction.create({
+      data: {
+        outlet_id: outletId, inventory_item_id: itemId,
+        transaction_type: 'adjustment', quantity, reason,
+        performed_by: userId,
+      },
+    });
+
+    return stock;
+  });
+
+  const newStock = Number(result.current_stock);
+  if (newStock <= Number(item.min_threshold) && newStock > 0) {
+    const io = getIO();
+    if (io) {
+      io.of('/orders').to(`outlet:${outletId}`).emit('low_stock_alert', {
+        item_name: item.name, current_stock: newStock, min_threshold: Number(item.min_threshold),
+      });
+    }
   }
+
+  logger.info('Stock adjusted', { itemId, quantity, reason, newStock });
+  return result;
 }
 
 /**
  * Auto-deducts inventory based on recipe when an order is paid.
+ * Delegates to the shared exactly-once deduction service — calling this
+ * twice (or after POS/QR/offline already deducted) is a no-op.
  * @param {string} orderId - Order UUID
- * @returns {Promise<{deducted: number, alerts: object[]}>}
+ * @param {object} [opts] - {channel, forceAllowNegative, performedBy}
+ * @returns {Promise<{deducted: number, alerts: object[], warnings: object[]}>}
  */
-async function deductByRecipe(orderId) {
+async function deductByRecipe(orderId, opts = {}) {
   const prisma = getDbClient();
-  try {
-    const order = await prisma.order.findFirst({
-      where: { id: orderId, is_deleted: false },
-      include: { order_items: { where: { is_deleted: false } } },
-    });
-    if (!order) throw new NotFoundError('Order not found');
-
-    const alerts = [];
-    let deducted = 0;
-
-    await prisma.$transaction(async (tx) => {
-      for (const orderItem of order.order_items) {
-        const recipe = await tx.recipe.findFirst({
-          where: { menu_item_id: orderItem.menu_item_id, is_deleted: false },
-          include: { ingredients: { include: { inventory_item: true } } },
-        });
-
-        if (!recipe) continue;
-
-        for (const ingredient of recipe.ingredients) {
-          const consumeQty = Number(ingredient.quantity) * orderItem.quantity;
-
-          const stock = await tx.inventoryStock.upsert({
-            where: {
-              outlet_id_inventory_item_id: {
-                outlet_id: order.outlet_id,
-                inventory_item_id: ingredient.inventory_item_id,
-              },
-            },
-            create: {
-              outlet_id: order.outlet_id, inventory_item_id: ingredient.inventory_item_id,
-              current_stock: -consumeQty,
-            },
-            update: { current_stock: { decrement: consumeQty } },
-          });
-
-          await tx.stockTransaction.create({
-            data: {
-              outlet_id: order.outlet_id, inventory_item_id: ingredient.inventory_item_id,
-              transaction_type: 'consumption', quantity: -consumeQty,
-              reference_type: 'order', reference_id: orderId,
-            },
-          });
-
-          deducted++;
-          const newStock = Number(stock.current_stock);
-          const minThreshold = Number(ingredient.inventory_item.min_threshold);
-
-          if (newStock <= minThreshold) {
-            alerts.push({
-              item_name: ingredient.inventory_item.name,
-              current_stock: newStock,
-              min_threshold: minThreshold,
-              unit: ingredient.inventory_item.unit,
-            });
-          }
-        }
-      }
-    });
-
-    if (alerts.length > 0) {
-      const io = getIO();
-      if (io) {
-        for (const alert of alerts) {
-          io.of('/orders').to(`outlet:${order.outlet_id}`).emit('low_stock_alert', alert);
-        }
+  const order = await prisma.order.findFirst({
+    where: { id: orderId, is_deleted: false },
+    select: { id: true, outlet_id: true },
+  });
+  if (!order) throw new NotFoundError('Order not found');
+  const { ensureInventoryDeducted } = require('./inventory-deduction.service');
+  const result = await ensureInventoryDeducted(prisma, orderId, order.outlet_id, {
+    channel: opts.channel || 'pos',
+    forceAllowNegative: opts.forceAllowNegative,
+    performedBy: opts.performedBy,
+  });
+  if (result.alerts?.length > 0) {
+    const io = getIO();
+    if (io) {
+      for (const alert of result.alerts) {
+        io.of('/orders').to(`outlet:${order.outlet_id}`).emit('low_stock_alert', alert);
       }
     }
-
-    logger.info('Recipe deduction completed', { orderId, deducted, alerts: alerts.length });
-    return { deducted, alerts };
-  } catch (error) {
-    if (error instanceof NotFoundError) throw error;
-    throw error;
   }
+  return result;
 }
 
 /**
@@ -313,6 +278,19 @@ async function recordWastage(outletId, items, userId) {
     let logged = 0;
     await prisma.$transaction(async (tx) => {
       for (const item of items) {
+        const owned = await tx.inventoryItem.findFirst({
+          where: { id: item.item_id, outlet_id: outletId, is_deleted: false },
+          select: { id: true, name: true },
+        });
+        if (!owned) throw new NotFoundError('Inventory item not found for this outlet');
+        if (!(Number(item.quantity) > 0)) throw new BadRequestError('Wastage quantity must be positive');
+        const stockRow = await tx.inventoryStock.findFirst({
+          where: { outlet_id: outletId, inventory_item_id: item.item_id, is_deleted: false },
+        });
+        const onHand = stockRow ? Number(stockRow.current_stock) : 0;
+        if (Number(item.quantity) > onHand) {
+          throw new BadRequestError(`Wastage (${item.quantity}) exceeds stock on hand (${onHand}) for ${owned.name}`);
+        }
         await tx.wastageLog.create({
           data: {
             outlet_id: outletId, inventory_item_id: item.item_id,
@@ -347,27 +325,18 @@ async function recordWastage(outletId, items, userId) {
  * @param {object} data - Recipe data with ingredients array
  * @returns {Promise<object>} Created recipe
  */
-async function createRecipe(menuItemId, data) {
+async function createRecipe(menuItemId, data, actor = null) {
   const prisma = getDbClient();
   try {
-    const recipe = await prisma.recipe.create({
-      data: {
-        menu_item_id: menuItemId,
-        name: data.name,
-        yield_quantity: data.yield_quantity || 1,
-        yield_unit: data.yield_unit || 'pcs',
-        instructions: data.instructions,
-        ingredients: {
-          create: data.ingredients.map((ing) => ({
-            inventory_item_id: ing.inventory_item_id,
-            quantity: ing.quantity,
-            unit: ing.unit,
-          })),
-        },
-      },
-      include: { ingredients: { include: { inventory_item: true } } },
+    const parent = await prisma.menuItem.findFirst({
+      where: { id: menuItemId, is_deleted: false }, select: { outlet_id: true },
     });
-    return recipe;
+    if (!parent) throw new NotFoundError('Menu item not found');
+    if (actor) await assertOwned(parent, actor, { label: 'Menu item' });
+    await assertIngredientsInOutlet(prisma, data.ingredients, parent.outlet_id);
+    // Upsert like variant/addon recipes: re-saving replaces ingredients
+    // instead of a unique-violation 409 with no edit path.
+    return await upsertScopedRecipe(prisma, 'menu_item_id', menuItemId, data);
   } catch (error) {
     logger.error('Create recipe failed', { error: error.message });
     throw error;
@@ -375,18 +344,119 @@ async function createRecipe(menuItemId, data) {
 }
 
 /**
+ * Ingredients must be inventory items of the same outlet as the parent
+ * menu item — otherwise a recipe could deduct (or reference) another
+ * tenant's stock. Unknown/foreign ingredient id -> 404-style error.
+ */
+async function assertIngredientsInOutlet(prisma, ingredients, outletId) {
+  const ids = [...new Set((ingredients || []).map((i) => i.inventory_item_id))];
+  if (!ids.length) throw new BadRequestError('At least one ingredient is required');
+  const found = await prisma.inventoryItem.findMany({
+    where: { id: { in: ids }, outlet_id: outletId, is_deleted: false },
+    select: { id: true },
+  });
+  if (found.length !== ids.length) {
+    throw new NotFoundError('One or more ingredients were not found in this outlet');
+  }
+}
+
+/**
+ * Create-or-replace a variant/addon recipe (Batch 4A UI wiring): saving
+ * from the UI replaces the ingredient list atomically instead of hitting
+ * the unique variant_id/addon_id constraint. Exactly one recipe per
+ * variant/addon is preserved.
+ */
+async function upsertScopedRecipe(prisma, scopeField, scopeId, data) {
+  const ingredientRows = data.ingredients.map((ing) => ({
+    inventory_item_id: ing.inventory_item_id,
+    quantity: ing.quantity,
+    unit: ing.unit,
+  }));
+  const run = async (tx) => {
+    const existing = await tx.recipe.findFirst({
+      where: { [scopeField]: scopeId, is_deleted: false },
+      select: { id: true },
+    });
+    if (existing) {
+      await tx.recipeIngredient.deleteMany({ where: { recipe_id: existing.id } });
+      return tx.recipe.update({
+        where: { id: existing.id },
+        data: {
+          name: data.name,
+          yield_quantity: data.yield_quantity || 1,
+          yield_unit: data.yield_unit || 'pcs',
+          instructions: data.instructions,
+          ingredients: { create: ingredientRows },
+        },
+        include: { ingredients: { include: { inventory_item: true } } },
+      });
+    }
+    return tx.recipe.create({
+      data: {
+        [scopeField]: scopeId,
+        name: data.name,
+        yield_quantity: data.yield_quantity || 1,
+        yield_unit: data.yield_unit || 'pcs',
+        instructions: data.instructions,
+        ingredients: { create: ingredientRows },
+      },
+      include: { ingredients: { include: { inventory_item: true } } },
+    });
+  };
+  return typeof prisma.$transaction === 'function' ? prisma.$transaction(run) : run(prisma);
+}
+
+/**
+ * Creates/replaces a variant delta recipe (Batch 3A): extra ingredients
+ * deducted on top of the base recipe when that variant is ordered.
+ * NOTE delta semantics: quantities are the EXTRA amount for this variant,
+ * not the variant's total recipe (Sunny to confirm before data entry).
+ */
+async function createVariantRecipe(variantId, data, actor = null) {
+  const prisma = getDbClient();
+  const variant = await prisma.itemVariant.findFirst({
+    where: { id: variantId, is_deleted: false },
+    include: { menu_item: { select: { outlet_id: true } } },
+  });
+  if (actor) await assertOwned(variant, actor, { label: 'Variant' });
+  if (!variant) throw new NotFoundError('Variant not found');
+  await assertIngredientsInOutlet(prisma, data.ingredients, variant.menu_item.outlet_id);
+  return upsertScopedRecipe(prisma, 'variant_id', variantId, data);
+}
+
+/**
+ * Creates/replaces an addon recipe (Batch 3A): ingredients deducted per
+ * addon unit ordered.
+ */
+async function createAddonRecipe(addonId, data, actor = null) {
+  const prisma = getDbClient();
+  const addon = await prisma.itemAddon.findFirst({
+    where: { id: addonId, is_deleted: false },
+    include: { menu_item: { select: { outlet_id: true } } },
+  });
+  if (actor) await assertOwned(addon, actor, { label: 'Addon' });
+  if (!addon) throw new NotFoundError('Addon not found');
+  await assertIngredientsInOutlet(prisma, data.ingredients, addon.menu_item.outlet_id);
+  return upsertScopedRecipe(prisma, 'addon_id', addonId, data);
+}
+
+/**
  * Gets recipe cost for a menu item.
  * @param {string} menuItemId - Menu item UUID
  * @returns {Promise<{recipe_cost: number, ingredients: object[]}>}
  */
-async function getRecipeCost(menuItemId) {
+async function getRecipeCost(menuItemId, actor = null) {
   const prisma = getDbClient();
   try {
     const recipe = await prisma.recipe.findFirst({
       where: { menu_item_id: menuItemId, is_deleted: false },
-      include: { ingredients: { include: { inventory_item: true } } },
+      include: {
+        ingredients: { include: { inventory_item: true } },
+        menu_item: { select: { outlet_id: true } },
+      },
     });
     if (!recipe) throw new NotFoundError('Recipe not found for this item');
+    await assertOwned(recipe, actor, { label: 'Recipe' });
 
     let totalCost = 0;
     const ingredientCosts = recipe.ingredients.map((ing) => {
@@ -416,8 +486,11 @@ async function getLowStock(outletId) {
 async function getWastageLogs(outletId, query = {}) {
   const prisma = getDbClient();
   const { offset, limit } = parsePagination(query);
+  const where = { outlet_id: outletId, is_deleted: false };
+  if (query.item_id) where.inventory_item_id = query.item_id;
+  if (query.search) where.reason = { contains: query.search, mode: 'insensitive' };
   return await prisma.wastageLog.findMany({
-    where: { outlet_id: outletId, is_deleted: false },
+    where,
     include: { inventory_item: true },
     orderBy: { created_at: 'desc' },
     skip: offset, take: limit
@@ -429,15 +502,23 @@ async function getWastageLogs(outletId, query = {}) {
  */
 async function getConsumptionReport(outletId, from, to) {
   const prisma = getDbClient();
-  const fromDate = from ? new Date(from) : new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-  const toDate = to ? new Date(to) : new Date();
+  const { getDateRange, safeTz, dayKeyInTz } = require('../reports/report-helpers');
+  let tz = safeTz(null);
+  try {
+    const outlet = await prisma.outlet.findUnique({ where: { id: outletId }, select: { timezone: true } });
+    tz = safeTz(outlet?.timezone);
+  } catch (_) {}
+  const toKey = to || dayKeyInTz(new Date(), tz);
+  const fromKey = from || dayKeyInTz(new Date(Date.now() - 6*86400000), tz);
+  const range = getDateRange(fromKey, toKey, tz);
 
   const txns = await prisma.stockTransaction.groupBy({
     by: ['inventory_item_id'],
-    where: { 
-      outlet_id: outletId, 
+    where: {
+      outlet_id: outletId,
       transaction_type: 'consumption',
-      created_at: { gte: fromDate, lte: toDate }
+      is_deleted: false,
+      created_at: { gte: range.start, lt: range.end }
     },
     _sum: { quantity: true }
   });
@@ -451,7 +532,7 @@ async function getConsumptionReport(outletId, from, to) {
     name: items.find(i => i.id === t.inventory_item_id)?.name || 'Unknown',
     quantity: Math.abs(Number(t._sum.quantity || 0)),
     unit: items.find(i => i.id === t.inventory_item_id)?.unit
-  })).sort((a,b)=>b.quantity - a.quantity).slice(0, 5);
+  })).sort((a,b)=>b.quantity - a.quantity).slice(0, 50);
 }
 
 /**
@@ -583,58 +664,20 @@ async function checkAndAutoOrder(outletId) {
 }
 
 /**
- * Restock raw materials when an order is cancelled (reverse the recipe deduction).
+ * Restock raw materials when an order is cancelled/voided/refunded
+ * (reverse the recipe deduction exactly once — see
+ * inventory-deduction.service.reverseInventoryForOrder).
  * @param {string} orderId
+ * @param {object} [opts] - {reason, performedBy}
  * @returns {Promise<{restocked: number}>}
  */
-async function restockFromCancelledOrder(orderId) {
+async function restockFromCancelledOrder(orderId, opts = {}) {
   const prisma = getDbClient();
-
-  // Get all stock transactions caused by this order
-  const transactions = await prisma.stockTransaction.findMany({
-    where: { reference_id: orderId, reference_type: 'order', transaction_type: 'consumption', is_deleted: false },
-    include: { inventory_item: { include: { stock: true } } },
+  const { reverseInventoryForOrder } = require('./inventory-deduction.service');
+  return reverseInventoryForOrder(prisma, orderId, {
+    reason: opts.reason || 'Order cancelled — restocked',
+    performedBy: opts.performedBy,
   });
-
-  if (!transactions.length) return { restocked: 0 };
-
-  // All-or-nothing: stock restores, reversal rows, and is_deleted flips must
-  // commit together so a mid-loop failure can't leave a partial restock.
-  await prisma.$transaction(async (txc) => {
-    for (const tx of transactions) {
-      const outletId = tx.outlet_id;
-      const qty      = Math.abs(Number(tx.quantity)); // restore this much
-
-      // Add back stock
-      await txc.inventoryStock.upsert({
-        where: { outlet_id_inventory_item_id: { outlet_id: outletId, inventory_item_id: tx.inventory_item_id } },
-        create: { outlet_id: outletId, inventory_item_id: tx.inventory_item_id, current_stock: qty },
-        update: { current_stock: { increment: qty } },
-      });
-
-      // Log reversal transaction
-      await txc.stockTransaction.create({
-        data: {
-          outlet_id: outletId,
-          inventory_item_id: tx.inventory_item_id,
-          transaction_type: 'restock',
-          quantity: qty,
-          reference_type: 'order_cancel',
-          reference_id: orderId,
-          reason: `Order cancelled — restocked ${qty} ${tx.inventory_item?.unit}`,
-        },
-      });
-
-      // Mark original transaction as reversed
-      await txc.stockTransaction.update({
-        where: { id: tx.id },
-        data: { is_deleted: true },
-      });
-    }
-  });
-
-  logger.info(`Restocked ${transactions.length} items from cancelled order ${orderId}`);
-  return { restocked: transactions.length };
 }
 
 // NOTE: Supplier CRUD lives exclusively in modules/inventory/procurement.service.js
@@ -659,8 +702,60 @@ async function listItemTransactions(outletId, itemId, limit = 15) {
   });
 }
 
+
+/** Bulk import inventory items from rows/CSV. Existing name = update metadata. */
+async function importInventoryItems(outletId, rows) {
+  const prisma = getDbClient();
+  if (!Array.isArray(rows) || !rows.length) throw new BadRequestError('Provide rows[] or csv with at least one item');
+  if (rows.length > 1000) throw new BadRequestError('Import is limited to 1000 rows at a time');
+  let created = 0, updated = 0;
+  const errors = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i] || {};
+    try {
+      const name = String(r.name || r.item_name || '').trim();
+      if (!name) throw new Error('name is required');
+      const data = {
+        name, sku: r.sku || null, category: r.category || null,
+        unit: r.unit || 'kg',
+        cost_per_unit: Number(r.cost_per_unit ?? r.rate ?? r.cost ?? 0) || 0,
+        min_threshold: Number(r.min_threshold ?? r.min_stock ?? 0) || 0,
+        max_threshold: Number(r.max_threshold ?? 0) || 0,
+        opening_stock: Number(r.opening_stock ?? r.current_stock ?? r.stock ?? 0) || 0,
+      };
+      if (data.cost_per_unit < 0 || data.opening_stock < 0) throw new Error('cost/stock cannot be negative');
+      const existing = await prisma.inventoryItem.findFirst({
+        where: { outlet_id: outletId, is_deleted: false, name: { equals: name, mode: 'insensitive' } },
+      });
+      if (existing) {
+        await updateInventoryItem(existing.id, data, outletId);
+        updated++;
+      } else {
+        await createInventoryItem(outletId, data);
+        created++;
+      }
+    } catch (e) { errors.push({ row: i + 1, error: e.message }); }
+  }
+  return { created, updated, skipped: errors.length, errors, total: rows.length };
+}
+
+/** Duplicate an inventory item definition (no stock copied). */
+async function duplicateInventoryItem(outletId, itemId) {
+  const prisma = getDbClient();
+  const src = await prisma.inventoryItem.findFirst({ where: { id: itemId, outlet_id: outletId, is_deleted: false } });
+  if (!src) throw new NotFoundError('Inventory item not found');
+  return createInventoryItem(outletId, {
+    name: `${src.name} (copy)`, sku: null, category: src.category, unit: src.unit,
+    cost_per_unit: Number(src.cost_per_unit), min_threshold: Number(src.min_threshold),
+    max_threshold: Number(src.max_threshold), auto_order_enabled: src.auto_order_enabled,
+    reorder_qty: src.reorder_qty ? Number(src.reorder_qty) : null,
+    preferred_supplier_id: src.preferred_supplier_id,
+  });
+}
+
 module.exports = {
-  getStock, adjustStock, deductByRecipe, recordWastage, createRecipe, getRecipeCost,
+  importInventoryItems, duplicateInventoryItem,
+  getStock, adjustStock, deductByRecipe, recordWastage, createRecipe, createVariantRecipe, createAddonRecipe, getRecipeCost,
   listInventoryItems, createInventoryItem, updateInventoryItem, deleteInventoryItem,
   getLowStock, getWastageLogs, getConsumptionReport,
   checkAndAutoOrder, restockFromCancelledOrder,

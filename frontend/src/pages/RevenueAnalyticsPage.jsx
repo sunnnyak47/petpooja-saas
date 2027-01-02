@@ -115,7 +115,7 @@ function MrrLabels({ data }) {
 
 export default function RevenueAnalyticsPage() {
   const { formatShort, symbol } = useCurrency();
-  const { data, isLoading, isFetching, refetch } = useQuery({
+  const { data, isLoading, isError, isFetching, refetch } = useQuery({
     queryKey: ['revenue-analytics'],
     queryFn: () => api.get('/superadmin/revenue-analytics').then(r => r.data),
     // Realtime window: auto-refresh so values update live without a hard reload,
@@ -154,6 +154,13 @@ export default function RevenueAnalyticsPage() {
           <RefreshCw className="w-4 h-4" /> Refresh
         </button>
       </div>
+
+      {isError && (
+        <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-sm flex items-center justify-between" role="alert">
+          <span style={{ color: 'var(--text-primary)' }}>Could not load revenue analytics — figures below may be missing.</span>
+          <button onClick={() => refetch()} className="btn-secondary btn-sm">Retry</button>
+        </div>
+      )}
 
       {/* Top metrics */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

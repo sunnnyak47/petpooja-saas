@@ -66,7 +66,7 @@ function describeDevice(ua) {
   else if (/mobile|iphone|android/i.test(s)) type = 'mobile';
 
   let label;
-  if (isApp) label = `MS-RM Desktop App${os !== 'Unknown' ? ` · ${os}` : ''}`;
+  if (isApp) label = `MSRM Desktop App${os !== 'Unknown' ? ` · ${os}` : ''}`;
   else if (browser !== 'Unknown' && os !== 'Unknown') label = `${browser} on ${os}`;
   else if (browser !== 'Unknown') label = browser;
   else if (os !== 'Unknown') label = os;
@@ -315,6 +315,51 @@ async function logoutOtherDevices(userId, currentSid, auditInfo = {}) {
 }
 
 /**
+ * Revokes ALL of a user's active sessions (optionally sparing one sid, e.g.
+ * the caller's own on password change). Used after password reset/change
+ * (T-P1-6: a reset must kill stolen sessions) and by admin session revoke.
+ * Audit-logged with the actor and reason.
+ * @param {string} userId - target user
+ * @param {object} [opts]
+ * @param {string|null} [opts.exceptSid] - sid to keep alive
+ * @param {string} [opts.reason] - e.g. 'password_reset', 'admin_revoke'
+ * @param {string|null} [opts.actorId] - who triggered it (null = self/system)
+ * @param {object} [opts.auditInfo] - { ip, user_agent }
+ * @returns {Promise<{count:number}>}
+ */
+async function revokeAllSessions(userId, opts = {}) {
+  const prisma = getDbClient();
+  const redis = getRedisClient();
+  const { exceptSid = null, reason = 'revoke_all', actorId = null, auditInfo = {} } = opts;
+
+  const sessions = await listActiveSessions(userId, exceptSid, auditInfo);
+  const targets = sessions.filter((s) => s.sid && s.sid !== exceptSid);
+
+  for (const s of targets) {
+    try {
+      await redis.setex(`${appConfig.redisKeys.revokedSession}${s.sid}`, REVOKE_TTL_SECONDS, 'revoked');
+    } catch (err) {
+      logger.warn('Failed to revoke session during revoke-all', { error: err.message, sid: s.sid });
+    }
+  }
+
+  await prisma.auditLog.create({
+    data: {
+      user_id: actorId || userId,
+      action: actorId && actorId !== userId ? 'SESSIONS_REVOKED_BY_ADMIN' : 'SESSIONS_REVOKED',
+      entity_type: 'user',
+      entity_id: userId,
+      ip_address: auditInfo.ip || null,
+      user_agent: auditInfo.user_agent || null,
+      metadata: { reason, count: targets.length, target_user_id: userId },
+    },
+  }).catch(() => null);
+
+  logger.info('All sessions revoked', { userId, count: targets.length, reason });
+  return { count: targets.length };
+}
+
+/**
  * Whether a session id has been revoked. Used by the auth middleware.
  * @param {string} sid
  * @returns {Promise<boolean>}
@@ -335,6 +380,7 @@ module.exports = {
   listActiveSessions,
   getLoginHistory,
   revokeSession,
+  revokeAllSessions,
   logoutOtherDevices,
   isSessionRevoked,
   sidBelongsToUser,

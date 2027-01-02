@@ -34,7 +34,7 @@ export const T = {
   textOnDark:    '#ffffff',   // text on solid dark/accent buttons
 
   // ── Accents ──────────────────────────────────────────────────────────────
-  accent:        '#2563eb',   // blue-600 — MS-RM primary
+  accent:        '#2563eb',   // blue-600 — MSRM primary
   accentDark:    '#1d4ed8',   // blue-700 — pressed/hover
   accentSoft:    '#eff6ff',   // blue-50 — soft background tint
   accentBlue:    '#2563eb',   // blue-600 — dashboard primary (alias)

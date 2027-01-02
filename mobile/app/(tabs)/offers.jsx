@@ -12,6 +12,7 @@ import {
   StyleSheet,
   TouchableOpacity,
   Switch,
+  Alert,
   Modal,
   TextInput,
   Platform,
@@ -376,7 +377,7 @@ function CreateOfferModal({ visible, onClose, onCreate }) {
 
 // ─── Offer Card ───────────────────────────────────────────────────────────────
 
-function OfferCard({ offer, onToggle, expanded, onExpand }) {
+function OfferCard({ offer, onToggle, expanded, onExpand, onEdit, onDelete }) {
   const { symbol } = useCurrency();
   const typeColor = TYPE_COLORS[offer.type] || '#475569';
   // Support both normalized API shape (type + value) and legacy UI shape (discountType + discountValue)
@@ -491,6 +492,16 @@ function OfferCard({ offer, onToggle, expanded, onExpand }) {
               <Text style={styles.conditionsText}>{conditions}</Text>
             </>
           ) : null}
+          <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+            <TouchableOpacity onPress={() => onEdit && onEdit(offer)}
+              style={{ flex: 1, borderWidth: 1, borderColor: '#2563eb', borderRadius: 10, paddingVertical: 10, alignItems: 'center' }}>
+              <Text style={{ color: '#2563eb', fontWeight: '700' }}>Edit</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => onDelete && onDelete(offer)}
+              style={{ flex: 1, borderWidth: 1, borderColor: '#dc2626', borderRadius: 10, paddingVertical: 10, alignItems: 'center' }}>
+              <Text style={{ color: '#dc2626', fontWeight: '700' }}>Delete</Text>
+            </TouchableOpacity>
+          </View>
           {redemptionHistory.length > 0 && (
             <>
               <Text style={styles.expandSubTitle}>Redemption History</Text>
@@ -552,7 +563,13 @@ export default function OffersScreen() {
     setLocalOffers(prev => (prev ?? []).map(o => o.id === id ? { ...o, is_active: !(o.is_active ?? o.active), active: !(o.is_active ?? o.active) } : o));
     const offer = (localOffers ?? []).find(o => o.id === id);
     if (offer) {
-      updateDiscount.mutate({ id, is_active: !(offer.is_active ?? offer.active), outlet_id: outletId });
+      updateDiscount.mutate(
+        { id, is_active: !(offer.is_active ?? offer.active), outlet_id: outletId },
+        { onError: (e) => {
+            setLocalOffers(prev => (prev ?? []).map(o => o.id === id ? { ...o, is_active: offer.is_active ?? offer.active, active: offer.is_active ?? offer.active } : o));
+            Alert.alert('Could not update offer', e?.response?.data?.message || e?.message || 'Please retry.');
+          } },
+      );
     }
   }, [localOffers, updateDiscount, outletId]);
 
@@ -591,9 +608,66 @@ export default function OffersScreen() {
         code,
         outlet_id: outletId,
       },
-      { onError: () => setLocalOffers(prev => (prev ?? []).filter(o => o.id !== optimisticId)) }
+      { onError: (e) => {
+          setLocalOffers(prev => (prev ?? []).filter(o => o.id !== optimisticId));
+          Alert.alert('Could not create offer', e?.response?.data?.message || e?.message || 'Please retry.');
+        } }
     );
   }, [createDiscount, outletId]);
+
+  const [editing, setEditing] = useState(null);
+  const [editForm, setEditForm] = useState({ name: '', value: '', code: '', min_order_value: '', max_discount: '', auto_apply: false });
+
+  const handleEdit = useCallback((offer) => {
+    setEditing(offer);
+    setEditForm({
+      name: offer.name || '',
+      value: String(offer.value ?? offer.discountValue ?? ''),
+      code: offer.code || '',
+      min_order_value: String(offer.min_order_value ?? ''),
+      max_discount: String(offer.max_discount ?? ''),
+      auto_apply: offer.auto_apply === true,
+    });
+  }, []);
+
+  const handleSaveEdit = useCallback(async () => {
+    if (!editing) return;
+    const value = parseFloat(editForm.value);
+    if (!editForm.name.trim() || Number.isNaN(value) || value <= 0) {
+      Alert.alert('Check offer', 'Name and a value above 0 are required.');
+      return;
+    }
+    try {
+      await updateDiscount.mutateAsync({
+        id: editing.id,
+        outlet_id: outletId,
+        name: editForm.name.trim(),
+        value,
+        code: editForm.code.trim().toUpperCase() || null,
+        min_order_value: parseFloat(editForm.min_order_value) || 0,
+        max_discount: editForm.max_discount.trim() === '' ? null : parseFloat(editForm.max_discount),
+        auto_apply: editForm.auto_apply,
+      });
+      setEditing(null);
+      await refetch();
+    } catch (e) {
+      Alert.alert('Could not save offer', e?.response?.data?.message || e?.message || 'Please retry.');
+    }
+  }, [editing, editForm, updateDiscount, outletId, refetch]);
+
+  const handleDelete = useCallback((offer) => {
+    Alert.alert('Delete offer', `Delete "${offer.name}"? Customers will no longer be able to use it.`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: async () => {
+        try {
+          await deleteDiscount.mutateAsync({ id: offer.id, outlet_id: outletId });
+          setLocalOffers(prev => (prev ?? []).filter(o => o.id !== offer.id));
+        } catch (e) {
+          Alert.alert('Could not delete offer', e?.response?.data?.message || e?.message || 'Please retry.');
+        }
+      } },
+    ]);
+  }, [deleteDiscount, outletId]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -647,7 +721,11 @@ export default function OffersScreen() {
       {/* Header */}
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Offers & Discounts</Text>
-        <TouchableOpacity style={styles.headerBtn}>
+        <TouchableOpacity
+          style={styles.headerBtn}
+          onPress={() => setFilter(FILTERS[(FILTERS.indexOf(filter) + 1) % FILTERS.length])}
+          accessibilityLabel={`Filter offers, currently ${filter}`}
+        >
           <Ionicons name="options-outline" size={20} color="#0f172a" />
         </TouchableOpacity>
       </View>
@@ -783,6 +861,8 @@ export default function OffersScreen() {
                 <OfferCard
                   offer={offer}
                   onToggle={handleToggle}
+                  onEdit={handleEdit}
+                  onDelete={handleDelete}
                   expanded={expandedId === offer.id}
                   onExpand={() => setExpandedId(id => id === offer.id ? null : offer.id)}
                 />
@@ -808,6 +888,46 @@ export default function OffersScreen() {
         onClose={() => setShowCreate(false)}
         onCreate={handleCreate}
       />
+      {/* Edit Offer Modal (Batch 8 — discounts CRUD parity) */}
+      <Modal visible={!!editing} transparent animationType="slide" onRequestClose={() => setEditing(null)}>
+        <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' }}>
+          <View style={{ backgroundColor: '#fff', borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20 }}>
+            <Text style={{ fontSize: 18, fontWeight: '800', color: '#0f172a', marginBottom: 14 }}>Edit offer</Text>
+            {[['name', 'Offer name', 'default'], ['value', 'Value (% or amount)', 'decimal-pad'],
+              ['code', 'Coupon code (blank = auto/no code)', 'default'],
+              ['min_order_value', 'Minimum order value', 'decimal-pad'],
+              ['max_discount', 'Max discount cap (blank = no cap)', 'decimal-pad']].map(([key, label, kb]) => (
+              <View key={key}>
+                <Text style={{ color: '#334155', marginBottom: 6, fontWeight: '600' }}>{label}</Text>
+                <TextInput
+                  style={{ borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: '#0f172a', marginBottom: 12 }}
+                  value={editForm[key]}
+                  onChangeText={(v) => setEditForm((f) => ({ ...f, [key]: key === 'code' ? v.toUpperCase() : v }))}
+                  placeholder={label}
+                  placeholderTextColor="#94a3b8"
+                  keyboardType={kb}
+                  autoCapitalize={key === 'code' ? 'characters' : 'sentences'}
+                />
+              </View>
+            ))}
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+              <Text style={{ color: '#334155', fontWeight: '600' }}>Auto-apply at POS</Text>
+              <Switch value={editForm.auto_apply} onValueChange={(v) => setEditForm((f) => ({ ...f, auto_apply: v }))} />
+            </View>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TouchableOpacity onPress={() => setEditing(null)}
+                style={{ flex: 1, borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10, paddingVertical: 13, alignItems: 'center' }}>
+                <Text style={{ fontWeight: '700', color: '#334155' }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={handleSaveEdit} disabled={updateDiscount.isPending}
+                style={{ flex: 1, backgroundColor: '#2563eb', borderRadius: 10, paddingVertical: 13, alignItems: 'center', opacity: updateDiscount.isPending ? 0.6 : 1 }}>
+                <Text style={{ fontWeight: '700', color: '#fff' }}>{updateDiscount.isPending ? 'Saving…' : 'Save'}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
     </View>
   );
 }

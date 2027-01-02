@@ -11,6 +11,7 @@ const autoFreeService = require('./autofree.service');
 const prepAnalytics = require('./prep-analytics.service');
 const { authenticate } = require('../../middleware/auth.middleware');
 const { enforceOutletScope } = require('../../middleware/rbac.middleware');
+const { requireActiveSubscription, enforceTableLimit } = require('../../middleware/planLimit.middleware');
 const { validate } = require('../../middleware/validate.middleware');
 const { updateKOTStatusSchema, markItemReadySchema } = require('./kot.validation');
 const { sendSuccess } = require('../../utils/response');
@@ -38,11 +39,9 @@ router.put('/kots/:id/status', authenticate, enforceOutletScope, validate(update
 
     // Tenant isolation: non-privileged callers can only touch KOTs in their own
     // outlet. Without this, any outlet could bump/serve another outlet's tickets by ID.
-    const isPrivileged = ['super_admin', 'owner'].includes(req.user.role);
-    const kotWhere = isPrivileged ? { id: kotId } : { id: kotId, outlet_id: req.user.outlet_id };
-
-    const kot = await prisma.kOT.findFirst({ where: kotWhere, include: { order: true } });
-    if (!kot) return next(Object.assign(new Error('KOT not found'), { status: 404 }));
+    const kot = await prisma.kOT.findFirst({ where: { id: kotId, is_deleted: false }, include: { order: true } });
+    const { isOwned } = require('../../utils/tenant-scope');
+    if (!(await isOwned(kot, req.user))) return next(Object.assign(new Error('KOT not found'), { status: 404 }));
 
     const updated = await prisma.kOT.update({
       where: { id: kotId },
@@ -95,13 +94,13 @@ router.put('/kots/:id/status', authenticate, enforceOutletScope, validate(update
   } catch (error) { next(error); }
 });
 
-// Helper: non-privileged callers are scoped to their own outlet; super_admin/owner are not.
+// Helper: pass the actor; services verify ownership (owner = own chain only).
 function scopedOutlet(req) {
-  return ['super_admin', 'owner'].includes(req.user.role) ? null : req.user.outlet_id;
+  return req.user;
 }
 
 // PUT /api/kitchen/kots/:kotId/items/:itemId/ready  ← KDS item tick
-router.put('/kots/:kotId/items/:itemId/ready', authenticate, async (req, res, next) => {
+router.put('/kots/:kotId/items/:itemId/ready', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const result = await kotService.markItemReady(req.params.kotId, req.params.itemId, scopedOutlet(req));
     sendSuccess(res, result, 'Item marked as ready');
@@ -109,7 +108,7 @@ router.put('/kots/:kotId/items/:itemId/ready', authenticate, async (req, res, ne
 });
 
 // PUT /api/kitchen/orders/:orderId/serve  ← expo "serve whole order" (all ready station tickets at once)
-router.put('/orders/:orderId/serve', authenticate, async (req, res, next) => {
+router.put('/orders/:orderId/serve', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const result = await kotService.serveOrder(req.params.orderId, scopedOutlet(req));
     sendSuccess(res, result, 'Order served');
@@ -117,7 +116,7 @@ router.put('/orders/:orderId/serve', authenticate, async (req, res, next) => {
 });
 
 // PUT /api/kitchen/kots/:kotId/items/:itemId/serve  ← per-item hand-off tick (READY → SERVED)
-router.put('/kots/:kotId/items/:itemId/serve', authenticate, async (req, res, next) => {
+router.put('/kots/:kotId/items/:itemId/serve', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const result = await kotService.markItemServed(req.params.kotId, req.params.itemId, scopedOutlet(req));
     sendSuccess(res, result, 'Item served');
@@ -125,14 +124,14 @@ router.put('/kots/:kotId/items/:itemId/serve', authenticate, async (req, res, ne
 });
 
 // Legacy routes (kept for backwards compat)
-router.patch('/kot/:id/item-ready', authenticate, validate(markItemReadySchema), async (req, res, next) => {
+router.patch('/kot/:id/item-ready', authenticate, enforceOutletScope, validate(markItemReadySchema), async (req, res, next) => {
   try {
     const result = await kotService.markItemReady(req.params.id, req.body.kot_item_id, scopedOutlet(req));
     sendSuccess(res, result, 'Item marked as ready');
   } catch (error) { next(error); }
 });
 
-router.patch('/kot/:id/complete', authenticate, async (req, res, next) => {
+router.patch('/kot/:id/complete', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const result = await kotService.completeKOT(req.params.id, scopedOutlet(req));
     sendSuccess(res, result, 'KOT completed');
@@ -148,7 +147,7 @@ router.get('/tables', authenticate, enforceOutletScope, async (req, res, next) =
   } catch (error) { next(error); }
 });
 
-router.post('/tables', authenticate, enforceOutletScope, async (req, res, next) => {
+router.post('/tables', authenticate, enforceOutletScope, requireActiveSubscription(), enforceTableLimit(), async (req, res, next) => {
   try {
     const data = { ...req.body, outlet_id: req.user.outlet_id };
     const table = await tableService.createTable(data);
@@ -157,7 +156,7 @@ router.post('/tables', authenticate, enforceOutletScope, async (req, res, next) 
 });
 
 // Bulk-create multiple tables with different configs in one call.
-router.post('/tables/bulk', authenticate, enforceOutletScope, async (req, res, next) => {
+router.post('/tables/bulk', authenticate, enforceOutletScope, requireActiveSubscription(), enforceTableLimit((req) => (req.body.tables || req.body.rows || []).length), async (req, res, next) => {
   try {
     const outletId = req.body.outlet_id || req.user.outlet_id;
     const result = await tableService.bulkCreateTables(outletId, req.body.tables || req.body.rows);
@@ -174,7 +173,7 @@ router.delete('/tables/:id', authenticate, enforceOutletScope, async (req, res, 
 
 // Bulk status update — tick-select multiple tables → mark free / change status.
 // Defined BEFORE /tables/:id/status so 'bulk-status' isn't captured as an :id.
-router.patch('/tables/bulk-status', authenticate, async (req, res, next) => {
+router.patch('/tables/bulk-status', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const { table_ids, status } = req.body;
     if (!Array.isArray(table_ids) || table_ids.length === 0) {
@@ -189,7 +188,7 @@ router.patch('/tables/bulk-status', authenticate, async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-router.patch('/tables/:id/status', authenticate, async (req, res, next) => {
+router.patch('/tables/:id/status', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const table = await tableService.updateTableStatus(req.params.id, req.body.status, req.user);
     sendSuccess(res, table, 'Table status updated');
@@ -202,7 +201,7 @@ router.patch('/tables/:id/status', authenticate, async (req, res, next) => {
 
 // Start / restart the cleaning reminder timer (initial pick, "take more time",
 // and each next auto-reminder). Body: { minutes: 5|10|15|30 }.
-router.post('/tables/:id/cleaning-timer', authenticate, async (req, res, next) => {
+router.post('/tables/:id/cleaning-timer', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const minutes = Number(req.body.minutes);
     if (!Number.isFinite(minutes) || minutes <= 0) {
@@ -214,7 +213,7 @@ router.post('/tables/:id/cleaning-timer', authenticate, async (req, res, next) =
 });
 
 // Hard "Mark as Free": free immediately + stop the reminder loop.
-router.post('/tables/:id/mark-free', authenticate, async (req, res, next) => {
+router.post('/tables/:id/mark-free', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const table = await tableService.markTableFree(req.params.id, req.user);
     sendSuccess(res, table, 'Table marked free');
@@ -222,7 +221,7 @@ router.post('/tables/:id/mark-free', authenticate, async (req, res, next) => {
 });
 
 // "No more reminders": keep the table dirty but stop the auto-reminder loop.
-router.post('/tables/:id/stop-reminders', authenticate, async (req, res, next) => {
+router.post('/tables/:id/stop-reminders', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const table = await tableService.stopCleaningReminders(req.params.id, req.user);
     sendSuccess(res, table, 'Cleaning reminders stopped');
@@ -231,7 +230,7 @@ router.post('/tables/:id/stop-reminders', authenticate, async (req, res, next) =
 
 // Assign-during-cleaning: hand a still-dirty (within-window) table to the next
 // customer — clears the dirty state so it's immediately assignable in POS.
-router.post('/tables/:id/assign-cleaning', authenticate, async (req, res, next) => {
+router.post('/tables/:id/assign-cleaning', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const table = await tableService.assignTableDuringCleaning(req.params.id, req.user);
     sendSuccess(res, table, 'Table ready for next customer');
@@ -255,14 +254,14 @@ router.post('/table-areas', authenticate, enforceOutletScope, async (req, res, n
 
 router.patch('/table-areas/:id', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
-    const area = await tableService.updateTableArea(req.params.id, req.body);
+    const area = await tableService.updateTableArea(req.params.id, req.body, req.user);
     sendSuccess(res, area, 'Table area updated');
   } catch (error) { next(error); }
 });
 
 router.delete('/table-areas/:id', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
-    await tableService.deleteTableArea(req.params.id);
+    await tableService.deleteTableArea(req.params.id, req.user);
     sendSuccess(res, null, 'Table area deleted');
   } catch (error) { next(error); }
 });

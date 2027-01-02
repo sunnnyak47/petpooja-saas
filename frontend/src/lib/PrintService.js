@@ -1,10 +1,10 @@
 /**
- * PrintService — production-ready print abstraction for MS-RM receipts and KOTs.
+ * PrintService — production-ready print abstraction for MSRM receipts and KOTs.
  *
  * Supports three output paths:
  *   1. Browser print dialog  — window.open() + window.print() (universal fallback)
  *   2. ESC/POS thermal USB  — Web USB API (Chrome/Edge on supported hardware)
- *   3. Electron IPC         — window.electron.print() when running in desktop shell
+ *   3. Electron IPC         — window.electron.printReceiptHTML() in the desktop shell
  *
  * All HTML generators use inline styles only (no external CSS dependencies).
  * Paper widths: 58mm (narrow thermal) and 80mm (wide thermal / desk printers).
@@ -99,14 +99,19 @@ function taxLabel(name, explicitRate, amount, taxBase) {
  * @param {object} options — { paperWidth: 58|80, region: 'IN'|'AU', currency: '₹'|'A$' }
  * @returns {string} HTML string ready for window.open + document.write
  */
+function savedPrintSettings() {
+  try { return JSON.parse(localStorage.getItem('msrm_settings') || '{}'); } catch { return {}; }
+}
+
 function generateBillHTML(order, outlet, options = {}) {
+  const saved = savedPrintSettings();
   // Region resolution order: explicit option/outlet.region → the order's outlet currency
   // (AUD) → IN. Falling back to the order's currency means even a caller that forgets to
   // pass region still prints the right symbol.
   const resolvedRegion = outlet?.region
     ?? ((order?.outlet?.currency || order?.currency) === 'AUD' ? 'AU' : 'IN');
   const {
-    paperWidth = 58,
+    paperWidth = Number(saved.paper_width) === 80 ? 80 : 58,
     region = resolvedRegion,
     currency = region === 'AU' ? 'A$' : '₹',
   } = options;
@@ -200,7 +205,7 @@ function generateBillHTML(order, outlet, options = {}) {
   <!-- Header -->
   <div style="text-align:center;margin-bottom:6px;">
     <div style="font-size:${paperWidth === 80 ? '16px' : '13px'};font-weight:bold;text-transform:uppercase;letter-spacing:1px;">${outletName}</div>
-    ${outletAddr ? `<div style="margin-top:2px;font-size:9px;">${outletAddr}</div>` : ''}
+    ${outletAddr && saved.print_address !== false ? `<div style="margin-top:2px;font-size:9px;">${outletAddr}</div>` : ''}
     ${outletPhone ? `<div style="font-size:9px;">Tel: ${outletPhone}</div>` : ''}
     ${taxId}
   </div>
@@ -265,7 +270,7 @@ function generateBillHTML(order, outlet, options = {}) {
 
   <!-- Footer -->
   <div style="text-align:center;margin-top:6px;font-size:9px;">
-    <p style="font-weight:bold;text-transform:uppercase;letter-spacing:1px;">Thank You! Visit Again</p>
+    <p style="font-weight:bold;text-transform:uppercase;letter-spacing:1px;">${saved.footer_text || 'Thank You! Visit Again'}</p>
     <p>Order #${order?.order_number ?? ''}</p>
   </div>
 
@@ -643,19 +648,23 @@ async function printESCPOS(data) {
 function printBill(order, outlet, options = {}) {
   const html = generateBillHTML(order, outlet, options);
 
-  // Electron: delegate to IPC if available
-  if (typeof window !== 'undefined' && window.electron?.print) {
-    window.electron.print(html);
-    return;
+  // Electron: the preload bridge exposes printBill/printReceiptHTML — there
+  // is no window.electron.print (checking for it silently fell through to a
+  // browser iframe inside the desktop shell). Await the IPC and surface
+  // failure instead of resolving as if printed.
+  if (typeof window !== 'undefined' && window.electron?.printReceiptHTML) {
+    return window.electron.printReceiptHTML(html, `Bill ${order?.invoice_number || ''}`)
+      .then((r) => { if (r && r.success === false) throw new Error(r.error || 'Desktop print failed'); });
   }
 
-  // Web USB ESC/POS: attempt thermal print, fall back on error
-  detectUSBPrinter().then((device) => {
+  // Web USB ESC/POS: attempt thermal print, fall back to browser print.
+  // Always returns a Promise so callers can .catch() print failures.
+  return detectUSBPrinter().then((device) => {
     if (device) {
       const bytes = encodeBillESCPOS(order, outlet, options.paperWidth ?? 58);
       return printESCPOS(bytes).catch(() => _browserPrint(html));
     }
-    _browserPrint(html);
+    return _browserPrint(html);
   }).catch(() => _browserPrint(html));
 }
 
@@ -672,12 +681,12 @@ function printBill(order, outlet, options = {}) {
 function printKOT(order, kotItems, kitchenStation, outlet) {
   const html = generateKOTHTML(order, kotItems, kitchenStation, outlet);
 
-  if (typeof window !== 'undefined' && window.electron?.print) {
-    window.electron.print(html);
-    return;
+  if (typeof window !== 'undefined' && window.electron?.printReceiptHTML) {
+    return window.electron.printReceiptHTML(html, 'KOT')
+      .then((r) => { if (r && r.success === false) throw new Error(r.error || 'Desktop print failed'); });
   }
 
-  _browserPrint(html);
+  return _browserPrint(html);
 }
 
 /**
@@ -691,44 +700,70 @@ function printKOT(order, kotItems, kitchenStation, outlet) {
  */
 function printEFTPOSReceipt(receiptText, opts = {}) {
   // Graceful: no receipt string → nothing to do (e.g. terminal returned none).
-  if (!receiptText || !String(receiptText).trim()) return;
+  if (!receiptText || !String(receiptText).trim()) return Promise.resolve();
   const html = generateEFTPOSReceiptHTML(receiptText, opts);
 
-  // Electron: delegate to IPC if available.
-  if (typeof window !== 'undefined' && window.electron?.print) {
-    window.electron.print(html);
-    return;
+  // Electron: the preload bridge exposes printReceiptHTML (there is no .print).
+  if (typeof window !== 'undefined' && window.electron?.printReceiptHTML) {
+    return window.electron.printReceiptHTML(html, 'EFTPOS receipt')
+      .then((r) => { if (r && r.success === false) throw new Error(r.error || 'Desktop print failed'); });
   }
 
   // Web USB ESC/POS: attempt thermal print, fall back to browser on any error.
-  detectUSBPrinter().then((device) => {
+  return detectUSBPrinter().then((device) => {
     if (device) {
       const bytes = encodeEFTPOSReceiptESCPOS(receiptText);
       return printESCPOS(bytes).catch(() => _browserPrint(html));
     }
-    _browserPrint(html);
+    return _browserPrint(html);
   }).catch(() => _browserPrint(html));
 }
 
 /**
- * _browserPrint — internal helper: open a popup, write HTML, trigger print, close.
+ * _browserPrint — print HTML via a hidden iframe (no popup, so popup
+ * blockers and post-await user-gesture loss cannot silently eat the print).
+ * Resolves once the print dialog has been invoked; rejects if printing
+ * is impossible so callers can warn the cashier instead of fake-succeeding.
  * @param {string} html
+ * @returns {Promise<void>}
  */
 function _browserPrint(html) {
-  if (typeof window === 'undefined') return; // SSR guard
-  const popup = window.open('', '_blank', 'width=400,height=600');
-  if (!popup) {
-    console.error('[PrintService] window.open() was blocked. Allow popups for this site.');
-    return;
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.reject(new Error('Printing is not available in this environment'));
   }
-  popup.document.open();
-  popup.document.write(html);
-  popup.document.close();
-  // Small delay lets the browser finish rendering before print dialog opens
-  setTimeout(() => {
-    popup.print();
-    popup.close();
-  }, 500);
+  return new Promise((resolve, reject) => {
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.setAttribute('aria-hidden', 'true');
+    let settled = false;
+    const cleanup = () => { setTimeout(() => iframe.remove(), 1000); };
+    iframe.onload = () => {
+      try {
+        const win = iframe.contentWindow;
+        if (!win) throw new Error('Print frame unavailable');
+        win.focus();
+        win.print();
+        settled = true;
+        cleanup();
+        resolve();
+      } catch (err) {
+        cleanup();
+        if (!settled) reject(err);
+      }
+    };
+    iframe.onerror = () => { cleanup(); if (!settled) reject(new Error('Print frame failed to load')); };
+    document.body.appendChild(iframe);
+    const doc = iframe.contentWindow?.document;
+    if (!doc) { cleanup(); reject(new Error('Print frame unavailable')); return; }
+    doc.open();
+    doc.write(html);
+    doc.close();
+  });
 }
 
 // ---------------------------------------------------------------------------

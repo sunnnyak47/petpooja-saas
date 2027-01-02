@@ -61,16 +61,15 @@ export default function VoidItemModal({ isOpen, onClose, order, outletId, onSucc
           void_type: voidType,
         });
 
-      // Offline: the verify-pin endpoint is unreachable, so the manager PIN is
-      // accepted locally and the item is voided straight in local SQLite.
-      if (IS_ELECTRON && !isOnline) return offlineVoid();
+      // Offline: a manager PIN cannot be verified — accepting any PIN would
+      // fake authorisation for a revenue write-off. Block honestly.
+      if (!isOnline) throw new Error('Manager PIN cannot be verified offline. Reconnect to void/comp this item.');
 
       // Step 1: verify manager PIN
       try {
         await api.post('/staff/verify-pin', { pin, outlet_id: outletId });
       } catch (err) {
-        // A network blip on the PIN check → accept locally and void offline.
-        if (IS_ELECTRON && isNetworkError(err)) return offlineVoid();
+        if (isNetworkError(err)) throw new Error('Manager PIN cannot be verified — API unreachable. Reconnect to void/comp this item.');
         const msg =
           err?.response?.data?.message ||
           err?.response?.data?.error ||
@@ -89,7 +88,7 @@ export default function VoidItemModal({ isOpen, onClose, order, outletId, onSucc
         return data;
       } catch (err) {
         // Backend briefly unreachable → void locally so a blip never blocks it.
-        if (IS_ELECTRON && isNetworkError(err)) return offlineVoid();
+        if (isNetworkError(err)) return offlineVoid();
         throw err;
       }
     },

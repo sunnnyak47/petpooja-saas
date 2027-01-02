@@ -3,22 +3,21 @@ import { useQueryClient } from '@tanstack/react-query';
 import { AppState } from 'react-native';
 import { OWNER_KEYS } from './useOwnerApi';
 import { getAccessToken } from '../lib/tokenStore';
-
-const WS_URL = 'wss://petpooja-saas.onrender.com/ws';
+// Derived from the configured API origin — a staging/local build must not
+// send its token to (or listen to) production.
+import { WS_URL } from '../lib/api';
 
 // Reconnect backoff config
 const BASE_RECONNECT_MS = 5000;
 const MAX_RECONNECT_MS = 60000;
 
-export function useRealtimeOwner(outletId, onLiveStats) {
+export function useRealtimeOwner(outletId) {
   const qc = useQueryClient();
   const ws = useRef(null);
   const reconnectTimer = useRef(null);
   const reconnectAttempts = useRef(0);
   const unmounted = useRef(false);
   const appState = useRef(AppState.currentState);
-  const onLiveStatsRef = useRef(onLiveStats);
-  useEffect(() => { onLiveStatsRef.current = onLiveStats; }, [onLiveStats]);
 
   function clearReconnectTimer() {
     if (reconnectTimer.current) {
@@ -75,7 +74,6 @@ export function useRealtimeOwner(outletId, onLiveStats) {
               break;
 
             case 'ORDER_UPDATE':
-            case 'NEW_ORDER':
               qc.invalidateQueries({ queryKey: OWNER_KEYS.dashboard(outletId) });
               break;
 
@@ -87,17 +85,10 @@ export function useRealtimeOwner(outletId, onLiveStats) {
               qc.invalidateQueries({ queryKey: OWNER_KEYS.eodPreview(outletId) });
               break;
 
-            case 'APPROVAL_NEW':
-              qc.invalidateQueries({ queryKey: OWNER_KEYS.approvals(outletId) });
-              break;
-
-            case 'LIVE_STATS':
-              if (msg.data && typeof onLiveStatsRef.current === 'function') {
-                onLiveStatsRef.current(msg.data);
-              }
-              // Also invalidate dashboard to keep React Query cache consistent
-              qc.invalidateQueries({ queryKey: OWNER_KEYS.dashboard(outletId) });
-              break;
+            // NOTE: the backend never emits NEW_ORDER / APPROVAL_NEW /
+            // LIVE_STATS on /ws (only ORDER_UPDATE, ALERT_NEW, STAFF_CLOCK,
+            // EOD_STATUS, CHAT_MESSAGE) — approvals/live-stats refresh via
+            // their query polling, not this socket.
 
             default:
               break;

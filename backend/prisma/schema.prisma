@@ -162,6 +162,10 @@ model BillingPlan {
   // Plan limits / gating
   max_outlets       Int?
   max_users         Int?
+  // Additive (Add Batch 1 self-serve signup): per-chain table cap, enforced
+  // by planLimit.middleware. Null = unlimited. Needs a migration / db push
+  // before deploy — code fails open until the column exists in prod.
+  max_tables        Int?
   features          Json?          @default("{}")
   // Lifecycle
   is_active         Boolean        @default(true)
@@ -228,6 +232,12 @@ model SubscriptionInvoice {
   tax_amount          Decimal                   @default(0) @db.Decimal(12, 2)
   total               Decimal                   @default(0) @db.Decimal(12, 2)
   status              String                    @default("draft") @db.VarChar(20)
+  // Additive (Batch 2A): 'usage' = monthly metered rollup, 'upgrade' =
+  // trial->paid plan purchase. Migration: ADD COLUMN invoice_kind
+  // VARCHAR(20) NOT NULL DEFAULT 'usage'; replace unique
+  // (head_office_id, billing_period) with (head_office_id, billing_period,
+  // invoice_kind). Boot ensure in app.js applies both idempotently.
+  invoice_kind        String                    @default("usage") @db.VarChar(20)
   issued_at           DateTime?                 @db.Timestamptz(6)
   due_at              DateTime?                 @db.Timestamptz(6)
   paid_at             DateTime?                 @db.Timestamptz(6)
@@ -244,7 +254,7 @@ model SubscriptionInvoice {
   lines               SubscriptionInvoiceLine[]
   usage_events        BillingUsageEvent[]
 
-  @@unique([head_office_id, billing_period])
+  @@unique([head_office_id, billing_period, invoice_kind])
   @@index([status])
   @@index([head_office_id])
   @@map("subscription_invoices")
@@ -307,6 +317,7 @@ model Outlet {
   tables_count           Int                    @default(0)
   addon_groups           AddonGroup[]
   attendance_logs        AttendanceLog[]
+  guest_invoices         GuestInvoice[]
   attendance_otps        AttendanceOTP[]
   audit_logs             AuditLog[]
   campaigns              Campaign[]
@@ -334,6 +345,7 @@ model Outlet {
   head_office            HeadOffice?            @relation(fields: [head_office_id], references: [id])
   payment_methods_config PaymentMethod[]
   payments               Payment[]
+  refunds                Refund[]
   terminal_transactions  TerminalTransaction[]
   pricing_rules          PricingRule[]
   purchase_orders        PurchaseOrder[]
@@ -357,6 +369,8 @@ model Outlet {
   analytics_cache        AnalyticsCache[]
   item_presets           ItemPreset[]
   whatsapp_send_logs     WhatsAppSendLog[]
+  inventory_deductions   InventoryDeduction[]
+  analytics_events       AnalyticsEvent[]
   xero_connections       XeroConnection[]
   expenses               Expense[]
   chart_accounts         ChartAccount[]
@@ -504,6 +518,17 @@ model PayRun {
   created_by   String?   @db.Uuid
   created_at   DateTime  @default(now()) @db.Timestamptz(6)
   is_deleted   Boolean   @default(false)
+  // ── Batch 3B India payroll (additive; AU rows keep country 'AU') ──
+  country                 String   @default("AU") @db.VarChar(2) // IN | AU
+  config_snapshot         Json?
+  pf_employee_total       Decimal  @default(0) @db.Decimal(14, 2)
+  pf_employer_total       Decimal  @default(0) @db.Decimal(14, 2)
+  esi_employee_total      Decimal  @default(0) @db.Decimal(14, 2)
+  esi_employer_total      Decimal  @default(0) @db.Decimal(14, 2)
+  professional_tax_total  Decimal  @default(0) @db.Decimal(14, 2)
+  tds_total               Decimal  @default(0) @db.Decimal(14, 2)
+  deductions_total        Decimal  @default(0) @db.Decimal(14, 2)
+  employer_cost_total     Decimal  @default(0) @db.Decimal(14, 2)
   payslips     Payslip[]
 
   @@index([outlet_id, period_start])
@@ -522,10 +547,58 @@ model Payslip {
   net        Decimal  @default(0) @db.Decimal(12, 2)
   hours      Decimal  @default(0) @db.Decimal(8, 2)
   created_at DateTime @default(now()) @db.Timestamptz(6)
+  // ── Batch 3B India payroll (additive) ──
+  country    String   @default("AU") @db.VarChar(2) // IN | AU
+  breakdown  Json? // IN: PF/ESI/PT/TDS/attendance breakdown snapshot
   pay_run    PayRun   @relation(fields: [pay_run_id], references: [id])
 
   @@index([pay_run_id])
   @@map("payslips")
+}
+
+/// Batch 3B: one GST tax invoice per guest from a split bill. Guest set
+/// reconciles exactly to the parent order totals. One active set per
+/// order (split_key fingerprint); invoice_number unique per outlet.
+model GuestInvoice {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outlet_id       String   @db.Uuid
+  order_id        String   @db.Uuid
+  guest_index     Int
+  guest_label     String?  @db.VarChar(100)
+  buyer_name      String?  @db.VarChar(150)
+  buyer_gstin     String?  @db.VarChar(20)
+  buyer_phone     String?  @db.VarChar(15)
+  buyer_state     String?  @db.VarChar(100)
+  invoice_number  String   @db.VarChar(60)
+  mode            String   @db.VarChar(20) // equal | amount | items
+  split_key       String   @db.VarChar(100)
+  subtotal        Decimal  @default(0) @db.Decimal(12, 2)
+  discount_amount Decimal  @default(0) @db.Decimal(12, 2)
+  taxable_amount  Decimal  @default(0) @db.Decimal(12, 2)
+  cgst            Decimal  @default(0) @db.Decimal(12, 2)
+  sgst            Decimal  @default(0) @db.Decimal(12, 2)
+  igst            Decimal  @default(0) @db.Decimal(12, 2)
+  total_tax       Decimal  @default(0) @db.Decimal(12, 2)
+  round_off       Decimal  @default(0) @db.Decimal(12, 2)
+  grand_total     Decimal  @default(0) @db.Decimal(12, 2)
+  items           Json?
+  status          String   @default("issued") @db.VarChar(20) // issued | voided (Batch 4A)
+  generation      Int      @default(1) // 1 = first issue, +1 per void/re-issue
+  void_reason     String?  @db.VarChar(500)
+  voided_at       DateTime? @db.Timestamptz(6)
+  voided_by       String?  @db.Uuid
+  created_by      String?  @db.Uuid
+  created_at      DateTime @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime @default(now()) @updatedAt @db.Timestamptz(6)
+  is_deleted      Boolean  @default(false)
+  order           Order    @relation(fields: [order_id], references: [id])
+  outlet          Outlet   @relation(fields: [outlet_id], references: [id])
+
+  @@unique([outlet_id, invoice_number])
+  @@unique([order_id, generation, guest_index])
+  @@index([outlet_id, created_at])
+  @@index([order_id])
+  @@map("guest_invoices")
 }
 
 model FixedAsset {
@@ -790,6 +863,7 @@ model MenuCategory {
   children      MenuCategory[] @relation("category_parent")
   menu_items    MenuItem[]
 
+  @@index([outlet_id])
   @@map("menu_categories")
 }
 
@@ -851,7 +925,9 @@ model ItemVariant {
   external_id    String?     @db.VarChar(100)
   menu_item      MenuItem    @relation(fields: [menu_item_id], references: [id])
   order_items    OrderItem[]
+  recipe         Recipe?
 
+  @@index([menu_item_id])
   @@map("item_variants")
 }
 
@@ -887,7 +963,10 @@ model ItemAddon {
   addon_group       AddonGroup       @relation(fields: [addon_group_id], references: [id])
   menu_item         MenuItem         @relation(fields: [menu_item_id], references: [id])
   order_item_addons OrderItemAddon[]
+  recipe            Recipe?
 
+  @@index([menu_item_id])
+  @@index([addon_group_id])
   @@map("item_addons")
 }
 
@@ -920,6 +999,7 @@ model ComboItem {
   combo        ItemCombo @relation(fields: [combo_id], references: [id])
   menu_item    MenuItem  @relation(fields: [menu_item_id], references: [id])
 
+  @@index([combo_id])
   @@map("combo_items")
 }
 
@@ -979,6 +1059,10 @@ model Table {
   area_id          String?            @db.Uuid
   table_number     String             @db.VarChar(20)
   seating_capacity Int                @default(4)
+  covers           Int                @default(0)
+  waiter_id        String?            @db.Uuid
+  merged_into_table_id String?        @db.Uuid
+  merged_table_ids Json               @default("[]")
   status           String             @default("available") @db.VarChar(20)
   current_order_id String?            @db.Uuid
   auto_free_at     DateTime?          @db.Timestamptz(6)
@@ -1019,8 +1103,15 @@ model Order {
   discount_amount     Decimal              @default(0) @db.Decimal(10, 2)
   discount_reason     String?
   coupon_code         String?              @db.VarChar(50)
+  discount_id         String?              @db.Uuid
+  covers              Int                  @default(0)
+  refunded_amount     Decimal              @default(0) @db.Decimal(12, 2)
+  split_parent_id     String?              @db.Uuid
   loyalty_points_used Int                  @default(0)
   loyalty_discount    Decimal              @default(0) @db.Decimal(10, 2)
+  // Gratuity/tip folded into grand_total (Batch 6: previously tip lived only
+  // in grand_total, so any totals recompute silently dropped it).
+  tip_amount          Decimal              @default(0) @db.Decimal(10, 2)
   taxable_amount      Decimal              @default(0) @db.Decimal(12, 2)
   cgst                Decimal              @default(0) @db.Decimal(10, 2)
   sgst                Decimal              @default(0) @db.Decimal(10, 2)
@@ -1045,6 +1136,10 @@ model Order {
   delivery_address    String?
   invoice_number      String?              @db.VarChar(50)
   invoice_url         String?              @db.VarChar(500)
+  // ── B2B buyer details for GST tax invoice / GSTR-1 (additive, nullable) ──
+  buyer_gstin         String?              @db.VarChar(20)
+  buyer_state         String?              @db.VarChar(100)
+  place_of_supply     String?              @db.VarChar(50)
   daily_sequence      Int?
   created_at          DateTime             @default(now()) @db.Timestamptz(6)
   updated_at          DateTime             @default(now()) @updatedAt @db.Timestamptz(6)
@@ -1060,7 +1155,10 @@ model Order {
   table               Table?               @relation(fields: [table_id], references: [id])
   voided_user         User?                @relation("voided_orders", fields: [voided_by], references: [id])
   payments            Payment[]
+  refunds             Refund[]
   terminal_transactions TerminalTransaction[]
+  inventory_deductions InventoryDeduction[]
+  guest_invoices      GuestInvoice[]
 
   @@index([outlet_id, status])
   @@index([outlet_id, created_at(sort: Desc)])
@@ -1083,6 +1181,7 @@ model OrderItem {
   addons_total    Decimal          @default(0) @db.Decimal(10, 2)
   item_total      Decimal          @db.Decimal(10, 2)
   gst_rate        Decimal          @default(5.00) @db.Decimal(5, 2)
+  hsn_code        String?          @db.VarChar(10)
   item_tax        Decimal          @default(0) @db.Decimal(10, 2)
   discount_amount Decimal          @default(0) @db.Decimal(10, 2)
   notes           String?
@@ -1095,6 +1194,7 @@ model OrderItem {
   is_deleted      Boolean          @default(false)
   kot_items       KOTItem[]
   addons          OrderItemAddon[]
+  inventory_deduction InventoryDeduction?
   menu_item       MenuItem         @relation(fields: [menu_item_id], references: [id])
   order           Order            @relation(fields: [order_id], references: [id])
   variant         ItemVariant?     @relation(fields: [variant_id], references: [id])
@@ -1118,6 +1218,7 @@ model OrderItemAddon {
   addon         ItemAddon @relation(fields: [addon_id], references: [id])
   order_item    OrderItem @relation(fields: [order_item_id], references: [id])
 
+  @@index([order_item_id])
   @@map("order_item_addons")
 }
 
@@ -1133,6 +1234,7 @@ model OrderStatusHistory {
   updated_at  DateTime @default(now()) @updatedAt @db.Timestamptz(6)
   order       Order    @relation(fields: [order_id], references: [id])
 
+  @@index([order_id, created_at])
   @@map("order_status_history")
 }
 
@@ -1195,6 +1297,7 @@ model TableReservation {
   outlet           Outlet   @relation(fields: [outlet_id], references: [id])
   table            Table    @relation(fields: [table_id], references: [id])
 
+  @@index([outlet_id, reservation_date])
   @@map("table_reservations")
 }
 
@@ -1225,6 +1328,7 @@ model InventoryItem {
   stock_transactions    StockTransaction[]
   wastage_logs          WastageLog[]
 
+  @@index([outlet_id])
   @@map("inventory_items")
 }
 
@@ -1304,6 +1408,7 @@ model Supplier {
   preset_items       ItemPreset[]    @relation("preset_supplier")
   outlet             Outlet          @relation(fields: [outlet_id], references: [id])
 
+  @@index([outlet_id])
   @@map("suppliers")
 }
 
@@ -1447,7 +1552,11 @@ model GRNItem {
 
 model Recipe {
   id             String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  menu_item_id   String             @unique @db.Uuid
+  // Exactly one of menu_item_id / variant_id / addon_id is set (Batch 3A):
+  // base recipe, variant delta recipe, or addon recipe.
+  menu_item_id   String?            @unique @db.Uuid
+  variant_id     String?            @unique @db.Uuid
+  addon_id       String?            @unique @db.Uuid
   name           String?            @db.VarChar(200)
   yield_quantity Decimal            @default(1) @db.Decimal(10, 3)
   yield_unit     String             @default("pcs") @db.VarChar(20)
@@ -1456,7 +1565,9 @@ model Recipe {
   updated_at     DateTime           @default(now()) @updatedAt @db.Timestamptz(6)
   is_deleted     Boolean            @default(false)
   ingredients    RecipeIngredient[]
-  menu_item      MenuItem           @relation(fields: [menu_item_id], references: [id])
+  menu_item      MenuItem?          @relation(fields: [menu_item_id], references: [id])
+  variant        ItemVariant?       @relation(fields: [variant_id], references: [id])
+  addon          ItemAddon?         @relation(fields: [addon_id], references: [id])
 
   @@map("recipes")
 }
@@ -1481,6 +1592,7 @@ model Customer {
   phone                String               @unique @db.VarChar(15)
   full_name            String?              @db.VarChar(150)
   email                String?              @db.VarChar(150)
+  gstin                String?              @db.VarChar(20)
   date_of_birth        DateTime?            @db.Date
   anniversary          DateTime?            @db.Date
   gender               String?              @db.VarChar(10)
@@ -1564,6 +1676,7 @@ model LoyaltyTransaction {
   order         Order?    @relation(fields: [order_id], references: [id])
   outlet        Outlet    @relation(fields: [outlet_id], references: [id])
 
+  @@index([customer_id, created_at(sort: Desc)])
   @@map("loyalty_transactions")
 }
 
@@ -1671,6 +1784,7 @@ model StaffProfile {
   user       User     @relation(fields: [user_id], references: [id])
 
   @@unique([user_id, outlet_id])
+  @@index([outlet_id])
   @@map("staff_profiles")
 }
 
@@ -1711,6 +1825,7 @@ model AttendanceLog {
   shift          StaffShift? @relation(fields: [shift_id], references: [id])
   user           User        @relation(fields: [user_id], references: [id])
 
+  @@index([outlet_id, created_at(sort: Desc)])
   @@map("attendance_log")
 }
 
@@ -1804,16 +1919,19 @@ model Payment {
   refund_id        String?        @db.VarChar(100)
   refund_reason    String?
   processed_by     String?        @db.Uuid
+  idempotency_key  String?        @db.VarChar(100)
   processed_at     DateTime?      @db.Timestamptz(6)
   created_at       DateTime       @default(now()) @db.Timestamptz(6)
   updated_at       DateTime       @default(now()) @updatedAt @db.Timestamptz(6)
   is_deleted       Boolean        @default(false)
   splits           PaymentSplit[]
+  refunds          Refund[]
   terminal_transactions TerminalTransaction[]
   order            Order          @relation(fields: [order_id], references: [id])
   outlet           Outlet         @relation(fields: [outlet_id], references: [id])
   processed_user   User?          @relation(fields: [processed_by], references: [id])
 
+  @@unique([outlet_id, idempotency_key])
   @@index([outlet_id, created_at(sort: Desc)])
   @@index([order_id])
   @@map("payments")
@@ -1895,6 +2013,36 @@ model PaymentSplit {
   payment        Payment  @relation(fields: [payment_id], references: [id])
 
   @@map("payment_splits")
+}
+
+
+/// Batch 2 (money): one row per refund event against an order/payment.
+/// Amount is positive; the negative Payment row (status 'refunded') remains
+/// the ledger-facing record. idempotency_key is client-supplied per attempt.
+model Refund {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outlet_id         String   @db.Uuid
+  order_id          String   @db.Uuid
+  payment_id        String?  @db.Uuid
+  amount            Decimal  @db.Decimal(12, 2)
+  method            String   @db.VarChar(30)
+  status            String   @default("processed") @db.VarChar(20)
+  gateway_refund_id String?  @db.VarChar(100)
+  reason            String?
+  idempotency_key   String?  @db.VarChar(100)
+  processed_by      String?  @db.Uuid
+  authorized_by     String?  @db.Uuid
+  created_at        DateTime @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime @default(now()) @updatedAt @db.Timestamptz(6)
+  is_deleted        Boolean  @default(false)
+  order             Order    @relation(fields: [order_id], references: [id])
+  outlet            Outlet   @relation(fields: [outlet_id], references: [id])
+  payment           Payment? @relation(fields: [payment_id], references: [id])
+
+  @@unique([outlet_id, idempotency_key])
+  @@index([outlet_id, created_at(sort: Desc)])
+  @@index([order_id])
+  @@map("refunds")
 }
 
 model TaxConfig {
@@ -1979,7 +2127,7 @@ model EODReport {
   id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   outlet_id   String   @db.Uuid
   report_date DateTime @db.Date
-  status      String   @default("draft") @db.VarChar(20) // draft | locked
+  status      String   @default("draft") @db.VarChar(20) // draft | locked | reopened
 
   // System-calculated from orders
   total_orders   Int     @default(0)
@@ -2020,9 +2168,17 @@ model EODReport {
   discrepancy_reason String?
   notes              String?
 
+  // Due/credit tenders recorded that day (receivable, not collected)
+  due_system Decimal @default(0) @db.Decimal(12, 2)
+
   // Audit
   closed_by  String?   @db.Uuid
   closed_at  DateTime? @db.Timestamptz(6)
+  // Reopen audit (owner/manager + reason; full history in audit_log)
+  reopened_by   String?   @db.Uuid
+  reopened_at   DateTime? @db.Timestamptz(6)
+  reopen_reason String?
+  reopen_count  Int       @default(0)
   created_at DateTime  @default(now()) @db.Timestamptz(6)
   updated_at DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
 
@@ -2168,7 +2324,9 @@ model DiscountUsage {
   updated_at  DateTime @default(now()) @updatedAt @db.Timestamptz(6)
   discount    Discount @relation(fields: [discount_id], references: [id])
 
+  @@unique([discount_id, order_id])
   @@index([discount_id])
+  @@index([discount_id, customer_id])
   @@map("discount_usages")
 }
 
@@ -2997,4 +3155,53 @@ model Document {
   @@index([outlet_id])
   @@index([head_office_id])
   @@map("document")
+}
+
+// ── Batch 2C additive models ─────────────────────────────────────────────
+// Exactly-once recipe deduction claim: one row per order item, created in
+// the same transaction that moves stock. order_item_id UNIQUE is the
+// idempotency key across POS/QR/offline/aggregator/webhook channels.
+model InventoryDeduction {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outlet_id       String    @db.Uuid
+  order_id        String    @db.Uuid
+  order_item_id   String    @unique @db.Uuid
+  channel         String    @default("pos") @db.VarChar(30)
+  status          String    @default("deducted") @db.VarChar(20) // deducted | reversed
+  deducted_at     DateTime  @default(now()) @db.Timestamptz(6)
+  reversed_at     DateTime? @db.Timestamptz(6)
+  reversal_reason String?
+  created_at      DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+  is_deleted      Boolean   @default(false)
+  outlet          Outlet    @relation(fields: [outlet_id], references: [id])
+  order           Order     @relation(fields: [order_id], references: [id])
+  order_item      OrderItem @relation(fields: [order_item_id], references: [id])
+
+  @@index([outlet_id, order_id])
+  @@index([order_id, status])
+  @@map("inventory_deductions")
+}
+
+// Tenant-scoped product analytics events ingested from mobile/web clients
+// (POST /api/analytics/events). outlet/head-office/user are stamped from
+// the caller's token server-side, never trusted from the payload.
+model AnalyticsEvent {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  outlet_id        String?   @db.Uuid
+  head_office_id   String?   @db.Uuid
+  user_id          String?   @db.Uuid
+  event_name       String    @db.VarChar(100)
+  properties       Json?
+  session_duration Int?
+  client_timestamp DateTime? @db.Timestamptz(6)
+  created_at       DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+  is_deleted       Boolean   @default(false)
+  outlet           Outlet?   @relation(fields: [outlet_id], references: [id])
+
+  @@index([outlet_id, created_at(sort: Desc)])
+  @@index([head_office_id, created_at(sort: Desc)])
+  @@index([event_name, created_at(sort: Desc)])
+  @@map("analytics_events")
 }

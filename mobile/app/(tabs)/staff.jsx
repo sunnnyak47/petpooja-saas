@@ -4,6 +4,7 @@ import {
   Text,
   StyleSheet,
   ScrollView,
+  RefreshControl,
   TouchableOpacity,
   TextInput,
   Modal,
@@ -11,6 +12,7 @@ import {
   Platform,
   StatusBar,
   Pressable,
+  Alert,
 } from 'react-native';
 import Animated, {
   useSharedValue,
@@ -26,6 +28,9 @@ import { PressCard } from '../../src/components/PressCard';
 import { EmptyState } from '../../src/components/EmptyState';
 import api from '../../src/lib/api';
 import { useCurrency } from '../../src/hooks/useCurrency';
+import { useAuth } from '../../src/context/AuthContext';
+import { useOutlet } from '../../src/context/OutletContext';
+import { normalizeStaff, mergeAttendance, staffRoleValue } from '../../src/lib/staff';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const C = {
@@ -46,36 +51,13 @@ const ROLE_COLORS = {
   Chef:     { bg: '#fffbeb', text: '#b45309' },
   Waiter:   { bg: '#f0f9ff', text: '#0369a1' },
   Cashier:  { bg: '#f0fdf4', text: '#15803d' },
+  Delivery: { bg: '#fdf4ff', text: '#a21caf' },
+  Owner:    { bg: '#eff6ff', text: '#2563eb' },
 };
 
 const SHIFT_FILTERS = ['All', 'On Shift', 'Off Shift', 'Managers'];
 
-const ROLES = ['Manager', 'Chef', 'Waiter', 'Cashier'];
-
-// ─── Staff normalizer ─────────────────────────────────────────────────────────
-// Maps a raw record from GET /staff into the shape this screen renders.
-// Attendance fields the API doesn't provide default to honest zeros/nulls —
-// never fabricated placeholder values.
-const SHIFT_STATUSES = ['on_shift', 'off_shift', 'on_leave'];
-
-function normalizeStaff(s) {
-  const rawStatus = String(s.status ?? '').toLowerCase();
-  const status = SHIFT_STATUSES.includes(rawStatus) ? rawStatus : 'off_shift';
-  return {
-    id: String(s.id ?? s._id ?? `staff-${Math.random().toString(36).slice(2)}`),
-    name: s.name ?? s.full_name ?? 'Unnamed',
-    phone: s.phone ?? s.phone_number ?? '',
-    role: s.role ?? 'Waiter',
-    status,
-    clock_in: s.clock_in ?? null,
-    hours_today: s.hours_today ?? 0,
-    shift_start: s.shift_start ?? '',
-    shift_end: s.shift_end ?? '',
-    salary: s.salary ?? 0,
-    orders_today: s.orders_today ?? 0,
-    dishes_today: s.dishes_today ?? 0,
-  };
-}
+const ROLES = ['Manager', 'Chef', 'Waiter', 'Cashier', 'Delivery'];
 
 const EMPTY_FORM = {
   name: '',
@@ -87,88 +69,125 @@ const EMPTY_FORM = {
 };
 
 // ─── Hooks ────────────────────────────────────────────────────────────────────
+// Real APIs only: GET /staff (profiles + nested user), GET /staff/attendance
+// (today), POST /staff/clock-in|clock-out (self only — the server clocks the
+// signed-in user), POST /staff (create), PATCH /staff/:id/profile (salary /
+// designation). Nothing here mutates local state as if it saved.
 function useStaff() {
+  const { user } = useAuth();
+  const { outletId } = useOutlet();
   const [staff, setStaff] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [busyId, setBusyId] = useState(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
+  const load = useCallback(async () => {
+    try {
+      setError(null);
+      const params = outletId ? { outlet_id: outletId, limit: 100 } : { limit: 100 };
+      const res = await api.get('/staff', { params });
+      const raw = res?.data?.items ?? res?.data ?? res?.items ?? res;
+      const list = (Array.isArray(raw) ? raw : []).map(normalizeStaff);
+
+      // Today's attendance overlays shift status. Needs MANAGE_ATTENDANCE;
+      // without it status stays honestly 'unknown' rather than invented.
+      let merged = list;
       try {
-        setError(null);
-        const res = await api.get('/staff');
-        const raw = res?.data?.items ?? res?.data ?? res?.items ?? res;
-        const list = Array.isArray(raw) ? raw : [];
-        if (!cancelled) setStaff(list.map(normalizeStaff));
-      } catch (err) {
-        if (!cancelled) {
-          setError(err);
-          setStaff([]);
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
+        const start = new Date(); start.setHours(0, 0, 0, 0);
+        const end = new Date(); end.setHours(23, 59, 59, 999);
+        const att = await api.get('/staff/attendance', {
+          params: { ...params, from: start.toISOString(), to: end.toISOString() },
+        });
+        const logs = att?.data?.items ?? att?.data ?? att?.items ?? att;
+        merged = mergeAttendance(list, Array.isArray(logs) ? logs : [], true);
+      } catch (_) {
+        merged = mergeAttendance(list, [], false);
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+      setStaff(merged);
+    } catch (err) {
+      setError(err);
+      setStaff([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [outletId]);
 
-  const clockToggle = useCallback((id) => {
-    setStaff((prev) =>
-      prev.map((s) => {
-        if (s.id !== id) return s;
-        if (s.status === 'on_shift') {
-          return { ...s, status: 'off_shift', clock_in: null };
-        }
-        const now = new Date();
-        const hh = String(now.getHours()).padStart(2, '0');
-        const mm = String(now.getMinutes()).padStart(2, '0');
-        return { ...s, status: 'on_shift', clock_in: `${hh}:${mm}` };
-      })
-    );
-  }, []);
+  useEffect(() => { load(); }, [load]);
 
-  const addStaff = useCallback((form) => {
-    setStaff((prev) => [
-      ...prev,
-      {
-        id: `s${Date.now()}`,
-        name: form.name.trim(),
-        phone: form.phone.trim(),
-        role: form.role,
-        status: 'off_shift',
-        clock_in: null,
-        hours_today: 0,
-        shift_start: form.shift_start,
-        shift_end: form.shift_end,
-        salary: parseInt(form.salary, 10) || 0,
-        orders_today: 0,
-        dishes_today: 0,
-      },
-    ]);
-  }, []);
+  // Clock in/out applies to the signed-in user only (server-side rule).
+  const clockToggle = useCallback(async (member) => {
+    if (!outletId) { Alert.alert('No outlet selected', 'Select an outlet first, then clock in.'); return; }
+    setBusyId(member.id);
+    try {
+      if (member.status === 'on_shift') {
+        await api.post('/staff/clock-out', { outlet_id: outletId });
+      } else {
+        await api.post('/staff/clock-in', { outlet_id: outletId });
+      }
+      await load();
+    } catch (err) {
+      Alert.alert('Clock failed', err?.response?.data?.message || err?.message || 'Please try again.');
+    } finally {
+      setBusyId(null);
+    }
+  }, [outletId, load]);
 
-  const updateStaff = useCallback((id, form) => {
-    setStaff((prev) =>
-      prev.map((s) =>
-        s.id === id
-          ? {
-              ...s,
-              name: form.name.trim(),
-              phone: form.phone.trim(),
-              role: form.role,
-              shift_start: form.shift_start,
-              shift_end: form.shift_end,
-              salary: parseInt(form.salary, 10) || 0,
-            }
-          : s
-      )
-    );
-  }, []);
+  // Shift start/end persist as weekly availability slots (PUT /staff/:id/availability).
+  const saveShiftAvailability = useCallback(async (userId, form) => {
+    if (!userId || !form.shift_start || !form.shift_end) return;
+    await api.put(`/staff/${userId}/availability`, {
+      slots: [0, 1, 2, 3, 4, 5, 6].map((day) => ({
+        day_of_week: day,
+        available: true,
+        start_time: form.shift_start,
+        end_time: form.shift_end,
+      })),
+      ...(outletId ? { outlet_id: outletId } : {}),
+    });
+  }, [outletId]);
 
-  return { staff, loading, error, clockToggle, addStaff, updateStaff };
+  const addStaff = useCallback(async (form) => {
+    if (!outletId) throw new Error('No outlet selected');
+    const res = await api.post('/staff', {
+      full_name: form.name.trim(),
+      phone: form.phone.trim(),
+      role: staffRoleValue(form.role),
+      designation: form.role,
+      monthly_salary: parseFloat(form.salary) || undefined,
+      outlet_id: outletId,
+    });
+    const created = res?.data?.data ?? res?.data;
+    const newUserId = created?.user_id || created?.user?.id || created?.id;
+    try {
+      await saveShiftAvailability(newUserId, form);
+    } catch (e) {
+      Alert.alert('Staff added, shift not saved', e?.response?.data?.message || 'Set shift times again from Edit.');
+    }
+    await load();
+  }, [outletId, load, saveShiftAvailability]);
+
+  // Name/phone/role are account fields with no update endpoint; only
+  // designation + salary persist here, and the UI says so.
+  const updateStaff = useCallback(async (member, form) => {
+    await api.patch(`/staff/${member.id}/profile`, {
+      designation: form.role,
+      monthly_salary: parseFloat(form.salary) || 0,
+      ...(outletId ? { outlet_id: outletId } : {}),
+    });
+    await saveShiftAvailability(member.id, form);
+    await load();
+  }, [outletId, load, saveShiftAvailability]);
+
+  // Deactivate = soft-delete profile (backend updateStaff honours is_deleted).
+  const deactivateStaff = useCallback(async (member) => {
+    await api.patch(`/staff/${member.id}/profile`, {
+      is_deleted: true,
+      ...(outletId ? { outlet_id: outletId } : {}),
+    });
+    await load();
+  }, [outletId, load]);
+
+  return { staff, loading, error, clockToggle, addStaff, updateStaff, deactivateStaff, reload: load, busyId, currentUserId: user?.id ? String(user.id) : null };
 }
 
 // ─── Avatar ───────────────────────────────────────────────────────────────────
@@ -193,8 +212,9 @@ function StatusBadge({ status }) {
     on_shift:  { label: 'On Shift',  bg: '#f0fdf4', color: C.success },
     off_shift: { label: 'Off Shift', bg: '#f1f5f9', color: C.text3   },
     on_leave:  { label: 'On Leave',  bg: '#fffbeb', color: C.gold    },
+    unknown:   { label: '—',         bg: '#f1f5f9', color: C.text3   },
   };
-  const s = map[status] || map.off_shift;
+  const s = map[status] || map.unknown;
   return (
     <View style={[styles.statusBadge, { backgroundColor: s.bg }]}>
       <Text style={[styles.statusBadgeText, { color: s.color }]}>{s.label}</Text>
@@ -203,14 +223,15 @@ function StatusBadge({ status }) {
 }
 
 // ─── Staff Card ───────────────────────────────────────────────────────────────
-function StaffCard({ member, onClockToggle, onLongPress }) {
-  const canToggle = member.status !== 'on_leave';
+function StaffCard({ member, onClockToggle, onLongPress, isSelf, busy }) {
+  // Server clocks only the signed-in user; other members are read-only here.
+  const canToggle = isSelf && member.status !== 'on_leave';
   const rc = ROLE_COLORS[member.role] || { bg: '#f1f5f9', text: C.text3 };
 
   return (
     <PressCard
       style={styles.staffCard}
-      onPress={() => {}}
+      onPress={() => onLongPress(member)}
       onLongPress={() => onLongPress(member)}
       scaleDown={0.98}
     >
@@ -235,16 +256,6 @@ function StaffCard({ member, onClockToggle, onLongPress }) {
             )}
           </View>
           {/* Performance mini-stats */}
-          {member.role === 'Waiter' && member.orders_today > 0 && (
-            <Text style={styles.perfText}>
-              <Ionicons name="receipt-outline" size={11} color={C.indigo} /> {member.orders_today} orders handled
-            </Text>
-          )}
-          {member.role === 'Chef' && member.dishes_today > 0 && (
-            <Text style={styles.perfText}>
-              <Ionicons name="flame-outline" size={11} color={C.gold} /> {member.dishes_today} dishes prepared
-            </Text>
-          )}
         </View>
         {canToggle && (
           <TouchableOpacity
@@ -252,7 +263,8 @@ function StaffCard({ member, onClockToggle, onLongPress }) {
               styles.clockBtn,
               { backgroundColor: member.status === 'on_shift' ? '#fef2f2' : '#f0fdf4' },
             ]}
-            onPress={() => onClockToggle(member.id)}
+            onPress={() => onClockToggle(member)}
+            disabled={busy}
             activeOpacity={0.75}
           >
             <Ionicons
@@ -266,7 +278,7 @@ function StaffCard({ member, onClockToggle, onLongPress }) {
                 { color: member.status === 'on_shift' ? C.error : C.success },
               ]}
             >
-              {member.status === 'on_shift' ? 'Out' : 'In'}
+              {busy ? '…' : member.status === 'on_shift' ? 'Out' : 'In'}
             </Text>
           </TouchableOpacity>
         )}
@@ -276,7 +288,7 @@ function StaffCard({ member, onClockToggle, onLongPress }) {
 }
 
 // ─── Add/Edit Modal ───────────────────────────────────────────────────────────
-function StaffModal({ visible, editingMember, onClose, onSave }) {
+function StaffModal({ visible, editingMember, onClose, onSave, onDeactivate }) {
   const { symbol } = useCurrency();
   const [form, setForm] = useState(EMPTY_FORM);
 
@@ -311,10 +323,27 @@ function StaffModal({ visible, editingMember, onClose, onSave }) {
   const backdropStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
   const sheetStyle = useAnimatedStyle(() => ({ transform: [{ translateY: slideY.value }] }));
 
-  function handleSave() {
-    if (!form.name.trim()) return;
-    onSave(form);
-    onClose();
+  const [saving, setSaving] = useState(false);
+  async function handleSave() {
+    if (!form.name.trim() || saving) return;
+    if (!editingMember && form.phone.trim().length < 10) {
+      Alert.alert('Phone required', 'Enter the staff member\'s 10-digit phone number — it is their login ID.');
+      return;
+    }
+    const hhmm = /^([01]\d|2[0-3]):[0-5]\d$/;
+    if ((form.shift_start && !hhmm.test(form.shift_start)) || (form.shift_end && !hhmm.test(form.shift_end))) {
+      Alert.alert('Shift time format', 'Use 24-hour HH:MM, e.g. 09:00 to 18:00.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await onSave(form);
+      onClose();
+    } catch (err) {
+      Alert.alert('Could not save', err?.response?.data?.message || err?.message || 'Please try again.');
+    } finally {
+      setSaving(false);
+    }
   }
 
   const setField = (key) => (val) => setForm((f) => ({ ...f, [key]: val }));
@@ -334,24 +363,26 @@ function StaffModal({ visible, editingMember, onClose, onSave }) {
           <Text style={styles.sheetTitle}>{editingMember ? 'Edit Staff' : 'Add Staff'}</Text>
 
           <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-            <Text style={styles.fieldLabel}>Name</Text>
+            <Text style={styles.fieldLabel}>Name{editingMember ? ' (account field)' : ''}</Text>
             <TextInput
-              style={styles.textInput}
+              style={[styles.textInput, editingMember && { opacity: 0.55 }]}
               value={form.name}
               onChangeText={setField('name')}
               placeholder="Full name"
               placeholderTextColor={C.text3}
+              editable={!editingMember}
             />
 
-            <Text style={styles.fieldLabel}>Phone</Text>
+            <Text style={styles.fieldLabel}>Phone{editingMember ? ' (login ID)' : ''}</Text>
             <TextInput
-              style={styles.textInput}
+              style={[styles.textInput, editingMember && { opacity: 0.55 }]}
               value={form.phone}
               onChangeText={setField('phone')}
               placeholder="10-digit number"
               placeholderTextColor={C.text3}
               keyboardType="number-pad"
               maxLength={10}
+              editable={!editingMember}
             />
 
             <Text style={styles.fieldLabel}>Role</Text>
@@ -409,9 +440,33 @@ function StaffModal({ visible, editingMember, onClose, onSave }) {
               keyboardType="number-pad"
             />
 
-            <TouchableOpacity style={styles.saveButton} onPress={handleSave} activeOpacity={0.85}>
-              <Text style={styles.saveButtonText}>{editingMember ? 'Save Changes' : 'Add Staff Member'}</Text>
+            {editingMember && (
+              <Text style={{ color: C.text3, fontSize: 12, marginBottom: 10 }}>
+                Name, phone and login role are account fields — change them from the web dashboard. Role label, salary and shift times (weekly availability) save here.
+              </Text>
+            )}
+            <TouchableOpacity style={styles.saveButton} onPress={handleSave} activeOpacity={0.85} disabled={saving}>
+              <Text style={styles.saveButtonText}>{saving ? 'Saving…' : editingMember ? 'Save Changes' : 'Add Staff Member'}</Text>
             </TouchableOpacity>
+            {editingMember && onDeactivate && (
+              <TouchableOpacity
+                style={[styles.saveButton, { backgroundColor: '#fef2f2', marginTop: 10 }]}
+                activeOpacity={0.85}
+                onPress={() => Alert.alert('Deactivate Staff', `Remove ${editingMember.name} from the staff list? Their account/login is not deleted.`, [
+                  { text: 'Cancel', style: 'cancel' },
+                  {
+                    text: 'Deactivate',
+                    style: 'destructive',
+                    onPress: async () => {
+                      try { await onDeactivate(editingMember); onClose(); }
+                      catch (err) { Alert.alert('Could not deactivate', err?.response?.data?.message || err?.message || 'Please retry.'); }
+                    },
+                  },
+                ])}
+              >
+                <Text style={[styles.saveButtonText, { color: C.error }]}>Deactivate Staff</Text>
+              </TouchableOpacity>
+            )}
             <View style={{ height: 32 }} />
           </ScrollView>
         </Animated.View>
@@ -454,7 +509,9 @@ function AttendanceTimeline({ staff }) {
 // ─── Main Screen ──────────────────────────────────────────────────────────────
 export default function StaffScreen() {
   const insets = useSafeAreaInsets();
-  const { staff, loading, error, clockToggle, addStaff, updateStaff } = useStaff();
+  const { staff, loading, error, clockToggle, addStaff, updateStaff, deactivateStaff, reload, busyId, currentUserId } = useStaff();
+  const [search, setSearch] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
   const [activeFilter, setActiveFilter] = useState('All');
   const [modalVisible, setModalVisible] = useState(false);
   const [editingMember, setEditingMember] = useState(null);
@@ -466,9 +523,13 @@ export default function StaffScreen() {
   const attendancePct = totalStaff > 0 ? Math.round((onShiftCount / totalStaff) * 100) : 0;
 
   const filtered = staff.filter((s) => {
-    if (activeFilter === 'On Shift')  return s.status === 'on_shift';
-    if (activeFilter === 'Off Shift') return s.status === 'off_shift' || s.status === 'on_leave';
-    if (activeFilter === 'Managers')  return s.role === 'Manager';
+    if (activeFilter === 'On Shift' && s.status !== 'on_shift') return false;
+    if (activeFilter === 'Off Shift' && !(s.status === 'off_shift' || s.status === 'on_leave')) return false;
+    if (activeFilter === 'Managers' && s.role !== 'Manager') return false;
+    if (search.trim()) {
+      const q = search.toLowerCase();
+      return s.name.toLowerCase().includes(q) || (s.phone || '').includes(q) || s.role.toLowerCase().includes(q);
+    }
     return true;
   });
 
@@ -477,11 +538,11 @@ export default function StaffScreen() {
     setModalVisible(true);
   }
 
-  function handleSave(form) {
+  async function handleSave(form) {
     if (editingMember) {
-      updateStaff(editingMember.id, form);
+      await updateStaff(editingMember, form);
     } else {
-      addStaff(form);
+      await addStaff(form);
     }
   }
 
@@ -498,6 +559,13 @@ export default function StaffScreen() {
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={async () => { setRefreshing(true); try { await reload(); } finally { setRefreshing(false); } }}
+            tintColor={C.text3}
+          />
+        }
       >
         {/* Header */}
         <View style={styles.header}>
@@ -519,9 +587,30 @@ export default function StaffScreen() {
           </View>
           <View style={[styles.summaryCard, { flex: 1 }]}>
             <Text style={[styles.summaryNum, { color: C.indigo }]}>{attendancePct}%</Text>
-            <Text style={styles.summaryLabel}>Attendance</Text>
+            <Text style={styles.summaryLabel}>On Shift Now</Text>
           </View>
         </View>
+
+        {/* Search */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: C.surface, borderWidth: 1, borderColor: C.border, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9, marginBottom: 12 }}>
+          <Ionicons name="search-outline" size={16} color={C.text3} />
+          <TextInput
+            style={{ flex: 1, marginLeft: 8, color: C.text1 }}
+            placeholder="Search name, phone or role…"
+            placeholderTextColor={C.text3}
+            value={search}
+            onChangeText={setSearch}
+            returnKeyType="search"
+          />
+          {search.length > 0 && (
+            <TouchableOpacity onPress={() => setSearch('')} hitSlop={6}>
+              <Ionicons name="close-circle" size={16} color={C.text3} />
+            </TouchableOpacity>
+          )}
+        </View>
+        {totalStaff >= 100 && (
+          <Text style={{ color: C.text3, fontSize: 12, marginBottom: 8 }}>Showing first 100 staff.</Text>
+        )}
 
         {/* Filter pills */}
         <ScrollView
@@ -571,6 +660,8 @@ export default function StaffScreen() {
               member={member}
               onClockToggle={clockToggle}
               onLongPress={handleLongPress}
+              isSelf={currentUserId != null && String(member.id) === currentUserId}
+              busy={busyId === member.id}
             />
           ))
         )}
@@ -592,6 +683,7 @@ export default function StaffScreen() {
         editingMember={editingMember}
         onClose={() => setModalVisible(false)}
         onSave={handleSave}
+        onDeactivate={deactivateStaff}
       />
     </View>
   );

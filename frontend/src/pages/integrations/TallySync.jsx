@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../../lib/api';
+import toast from 'react-hot-toast';
 import {
   Globe, Save, Download, RefreshCw,
   CheckCircle2, AlertCircle, Calendar,
@@ -21,7 +22,7 @@ export default function TallySync() {
     const queryClient = useQueryClient();
     const outletId = JSON.parse(localStorage.getItem('user'))?.outlet_id;
     
-    const { data: mappings, isLoading } = useQuery({
+    const { data: mappings, isLoading, isError, refetch } = useQuery({
         queryKey: ['tally-mappings', outletId],
         queryFn: () => fetchMappings(outletId),
         enabled: !!outletId
@@ -29,7 +30,7 @@ export default function TallySync() {
 
     const mutation = useMutation({
         mutationFn: updateMapping,
-        onSuccess: () => queryClient.invalidateQueries(['tally-mappings', outletId])
+        onSuccess: () => queryClient.invalidateQueries({ queryKey: ['tally-mappings', outletId] })
     });
 
     const [dateRange, setDateRange] = useState({
@@ -44,11 +45,29 @@ export default function TallySync() {
     };
 
     const handleDownload = async (type) => {
-        const url = `${import.meta.env.VITE_API_URL}/integrations/accounting/tally/export/${type}?outlet_id=${outletId}&start_date=${dateRange.start}&end_date=${dateRange.end}`;
-        window.open(url, '_blank');
+        try {
+            const blob = await api.get(`/integrations/accounting/tally/export/${type}`, {
+                params: { outlet_id: outletId, start_date: dateRange.start, end_date: dateRange.end },
+                responseType: 'blob',
+            });
+            const url = URL.createObjectURL(blob instanceof Blob ? blob : new Blob([blob], { type: 'text/xml' }));
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `Tally_${type}_${dateRange.start}_${dateRange.end}.xml`;
+            a.click();
+            URL.revokeObjectURL(url);
+        } catch (e) {
+            toast.error(e.message || 'Tally export failed');
+        }
     };
 
     if (isLoading) return <div className="p-8 text-surface-400 animate-pulse font-black uppercase tracking-widest text-xs">SYNCHRONIZING ACCOUNTING SCHEMA...</div>;
+    if (isError) return (
+        <div className="p-8 space-y-3">
+            <p className="text-sm text-surface-300">Could not load Tally ledger mappings.</p>
+            <button onClick={() => refetch()} className="btn-secondary btn-sm">Retry</button>
+        </div>
+    );
 
     const paymentMethods = [
         { id: 'cash', label: 'Cash Payments', icon: CreditCard },
@@ -142,12 +161,13 @@ export default function TallySync() {
                                     <FileText size={16} />
                                     Download Sales XML
                                 </button>
-                                <button 
-                                    onClick={() => handleDownload('receipts')}
-                                    className="w-full py-4 bg-brand-500 border border-brand-400/30 rounded-2xl text-[10px] font-black text-white uppercase tracking-widest hover:bg-brand-400 transition-all flex items-center justify-center gap-2"
+                                <button
+                                    disabled
+                                    title="Receipts XML export is not available yet — use Sales XML"
+                                    className="w-full py-4 bg-brand-500/50 border border-brand-400/30 rounded-2xl text-[10px] font-black text-white/70 uppercase tracking-widest flex items-center justify-center gap-2 cursor-not-allowed"
                                 >
                                     <CreditCard size={16} />
-                                    Download Receipts XML
+                                    Receipts XML — Not Available Yet
                                 </button>
                             </div>
                         </div>

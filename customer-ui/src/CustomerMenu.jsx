@@ -26,7 +26,7 @@ const CustomerMenu = () => {
   const [outlet, setOutlet] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [branding, setBranding] = useState({ platform_name: 'Petpooja ERP' });
+  const [branding, setBranding] = useState({ platform_name: 'MSRM' });
   
   // 3. UI State
   const [activeCategory, setActiveCategory] = useState(null);
@@ -35,16 +35,26 @@ const CustomerMenu = () => {
   const [step, setStep] = useState('menu'); // 'menu', 'checkout', 'success'
   const [orderInfo, setOrderInfo] = useState({ name: '', phone: '' });
   const [placingOrder, setPlacingOrder] = useState(false);
+  const [guestStatusPath, setGuestStatusPath] = useState(null);
 
   // Initialize from URL
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const urlOutlet = params.get('outlet') || '00c68b05-5b6f-47fb-a460-2c53c6ed99da'; // Default for test
-    const urlTable = params.get('table') || 'adb27974-ed1c-4e0f-9788-6a6881c4e478';
-    
+    const urlOutlet = params.get('outlet');
+    const urlTable = params.get('table');
+
+    // No fallback outlet/table: a bare or damaged link must error, never
+    // send a real order to a hardcoded test table.
+    if (!urlOutlet || !urlTable) {
+      setError('This QR link is incomplete. Please scan the QR code on your table again, or ask staff for help.');
+      setLoading(false);
+      fetchBranding();
+      return;
+    }
+
     setOutletId(urlOutlet);
     setTableId(urlTable);
-    
+
     fetchMenu(urlOutlet);
     fetchBranding();
   }, []);
@@ -133,6 +143,8 @@ const CustomerMenu = () => {
       const data = await res.json();
       
       if (data.success) {
+        // Tokenised guest link: live status + bill + pay-at-table.
+        setGuestStatusPath(data.data?.guest_status_path || null);
         setStep('success');
         setCart([]);
         setIsCartOpen(false);
@@ -169,11 +181,11 @@ const CustomerMenu = () => {
             <h1 className="text-xl font-bold text-gray-900">{outlet?.name || `${branding.platform_name} Restaurant`}</h1>
             <div className="flex items-center gap-1 text-sm text-gray-500">
               <Navigation size={12} className="text-primary-500" />
-              <span>Table {tableId ? 'Occupied' : 'Default'}</span>
+              <span>Table ordering</span>
             </div>
           </div>
           <div className="h-10 w-10 flex items-center justify-center rounded-full bg-primary-100 text-primary-600 font-bold uppercase">
-            {outlet?.name?.charAt(0) || branding.platform_name?.charAt(0) || 'P'}
+            {outlet?.name?.charAt(0) || branding.platform_name?.charAt(0) || 'M'}
           </div>
         </div>
       </header>
@@ -212,11 +224,11 @@ const CustomerMenu = () => {
                 className="flex gap-3 rounded-2xl bg-white p-3 shadow-sm border border-gray-100"
               >
                 <div className="h-24 w-24 flex-shrink-0 rounded-xl bg-gray-100 overflow-hidden">
-                   <img 
-                      src={item.image_url || `https://source.unsplash.com/200x200/?food,${item.name}`} 
-                      alt={item.name}
-                      className="h-full w-full object-cover"
-                   />
+                   {item.image_url ? (
+                     <img src={item.image_url} alt={item.name} className="h-full w-full object-cover" />
+                   ) : (
+                     <div className="flex h-full w-full items-center justify-center text-2xl font-bold text-gray-300">{item.name?.charAt(0) || '?'}</div>
+                   )}
                 </div>
                 <div className="flex flex-grow flex-col justify-between py-0.5">
                   <div>
@@ -260,7 +272,7 @@ const CustomerMenu = () => {
               <div className="relative">
                 <ShoppingBag size={24} />
                 <span className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-white text-[10px] font-bold text-primary-600">
-                  {cart.length}
+                  {cart.reduce((sum, i) => sum + i.quantity, 0)}
                 </span>
               </div>
               <div className="text-left">
@@ -307,7 +319,11 @@ const CustomerMenu = () => {
                   <div key={item.id} className="mb-4 flex items-center justify-between py-2 border-b border-gray-50 last:border-0">
                     <div className="flex gap-3">
                       <div className="h-16 w-16 flex-shrink-0 rounded-xl bg-gray-100 overflow-hidden">
-                        <img src={item.image_url || `https://source.unsplash.com/200x200/?food,${item.name}`} alt={item.name} className="h-full w-full object-cover" />
+                        {item.image_url ? (
+                        <img src={item.image_url} alt={item.name} className="h-full w-full object-cover" />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center text-xl font-bold text-gray-300">{item.name?.charAt(0) || '?'}</div>
+                      )}
                       </div>
                       <div>
                         <h4 className="font-bold text-gray-900 leading-tight">{item.name}</h4>
@@ -329,7 +345,7 @@ const CustomerMenu = () => {
 
               <div className="mt-8 space-y-4">
                 <div className="flex items-center justify-between text-lg font-bold">
-                  <span>Grand Total</span>
+                  <span>Items Total <span className="text-xs font-medium text-gray-400">(taxes extra, as per bill)</span></span>
                   <span className="text-primary-600">₹{cartTotal}</span>
                 </div>
                 
@@ -389,7 +405,21 @@ const CustomerMenu = () => {
                 </div>
               </div>
               <h2 className="mb-2 text-3xl font-extrabold text-gray-900">Order Sent! ⏳</h2>
-              <p className="mb-8 text-gray-500">Waiting for the restaurant to confirm your order. Please stay seated.</p>
+              <p className="mb-4 text-gray-500">Waiting for the restaurant to confirm your order. Please stay seated.</p>
+              {guestStatusPath ? (
+                <a
+                  href={guestStatusPath}
+                  className="mb-8 block rounded-2xl bg-primary-500 px-4 py-3 font-bold text-white shadow-md"
+                >
+                  Track order · View bill · Pay at table
+                </a>
+              ) : (
+                <p className="mb-8 rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-700">
+                  Live order tracking is not available for this order. If staff have not
+                  confirmed within a few minutes, please ask them. Payment is at the
+                  counter / with staff when your bill is ready.
+                </p>
+              )}
               
               <div className="space-y-4 rounded-3xl bg-gray-50 p-6">
                 <div className="flex items-center gap-4 text-left">
@@ -407,7 +437,7 @@ const CustomerMenu = () => {
                   </div>
                   <div>
                     <span className="block text-xs font-bold uppercase text-gray-400">Status</span>
-                    <span className="font-bold text-orange-600">⏳ Waiting for Confirmation</span>
+                    <span className="font-bold text-orange-600">⏳ Sent — track live status from the link above</span>
                   </div>
                 </div>
               </div>

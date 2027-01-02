@@ -73,7 +73,8 @@ function baseOrder(overrides = {}) {
     sgst_amount: 2.5,
     discount_amount: 0,
     total_amount: 105,
-    created_at: '2026-07-11T05:30:00.000Z',
+    // Recent timestamp: new offline orders must fall inside the sync window.
+    created_at: new Date(Date.now() - 3600 * 1000).toISOString(),
     items: [
       { menu_item_id: MENU_ITEM_ID, item_name: 'Paneer Tikka', quantity: 2, unit_price: 50, total_price: 100 },
     ],
@@ -166,7 +167,7 @@ describe('syncOfflineOrders — v2 offline sync contract', () => {
     expect(data.staff_id).toBe(USER_ID);
     expect(data.daily_sequence).toBe(7);
     expect(data.notes).toContain('[offline:SIL9SW-20260711-DA1B2-003]');
-    expect(data.created_at).toEqual(new Date('2026-07-11T05:30:00.000Z'));
+    expect(data.created_at).toBeInstanceOf(Date);
 
     // Item lands with the client's price-at-sale numbers and IN 5% gst_rate.
     const item = tx.orderItem.create.mock.calls[0][0].data;
@@ -704,15 +705,14 @@ describe('syncOfflineOrders — v2 offline sync contract', () => {
     expect(tx.orderItem.create.mock.calls[0][0].data.menu_item_id).toBeNull();
   });
 
-  test('negative-discount clamp: a discount larger than the subtotal never persists a negative taxable_amount', async () => {
+  test('discount larger than the subtotal is rejected (M-P0-2 bounds)', async () => {
     const results = await orderService.syncOfflineOrders([
       baseOrder({ subtotal: 100, discount_amount: 150, tax_amount: 0, cgst_amount: 0, sgst_amount: 0, total_amount: 0 }),
     ], USER_ID);
 
-    expect(results[0].status).toBe('synced');
-    const data = tx.order.create.mock.calls[0][0].data;
-    expect(data.taxable_amount).toBe(0); // max(100 - 150, 0), not -50
-    expect(data.discount_amount).toBe(150);
+    expect(results[0].status).toBe('failed');
+    expect(results[0].error).toMatch(/discount_amount exceeds subtotal/);
+    expect(tx.order.create).not.toHaveBeenCalled();
   });
 
   /* ── Full-state forward-merge (transfer / discount / void / split / KOT) ── */

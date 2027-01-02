@@ -10,15 +10,15 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 /* ─── animated live-metric snippets ─── */
 const METRICS = [
-  { label: 'Live revenue today',   value: '$18,420',  delta: '+12.4%', tone: '#10b981', icon: TrendingUp },
+  { label: 'Revenue today (sample)', value: '$18,420', delta: '+12.4%', tone: '#10b981', icon: TrendingUp },
   { label: 'Orders in kitchen',    value: '24',       delta: 'live',    tone: '#3b82f6', icon: Activity   },
   { label: 'Stock-out alerts',      value: '0',        delta: 'all good',tone: '#8b5cf6', icon: Shield     },
 ];
 
 const TESTIMONIAL = {
-  quote: 'Cut our end-of-day reconciliation from 45 minutes to under 5. The kitchen display alone paid for the whole system in two weeks.',
-  name:  'Aarav Mehta',
-  role:  'Owner · Garden State Eatery (Sydney + Mumbai)',
+  quote: 'Orders, kitchen tickets, stock and end-of-day reports in one place — built for busy counters.',
+  name:  'MSRM',
+  role:  'Restaurant management system',
 };
 
 export default function LoginPage({ isSignup = false }) {
@@ -62,7 +62,7 @@ export default function LoginPage({ isSignup = false }) {
     setLoadingState(true);
     dispatch(setLoading(true));
     // Generous timeout so a cold-starting backend (up to ~50s) doesn't abort.
-    const submit = () => api.post('/auth/login', { login, password }, { timeout: 60000 });
+    const submit = () => api.post('/auth/login', { login, password }, { timeout: 60000, allowColdRetry: true });
     try {
       let res;
       try {
@@ -276,7 +276,7 @@ export default function LoginPage({ isSignup = false }) {
             </div>
             <div>
               <div style={{ fontSize: 15, fontWeight: 700, color: '#fff', letterSpacing: '-0.015em', lineHeight: 1.15 }}>
-                MS-RM
+                MSRM
               </div>
               <div style={{ fontSize: 9.5, color: 'rgba(255,255,255,0.5)', fontWeight: 600, letterSpacing: '0.16em', textTransform: 'uppercase', marginTop: 1 }}>
                 Restaurant OS
@@ -300,7 +300,7 @@ export default function LoginPage({ isSignup = false }) {
               width: 7, height: 7, borderRadius: '50%', background: '#10b981',
             }} />
             <span style={{ fontSize: 11.5, fontWeight: 600, color: '#6ee7b7', letterSpacing: '0.02em' }}>
-              All systems operational — {(220 + (tick % 12)).toString()} locations live
+              POS · Kitchen · Inventory · Reports
             </span>
           </div>
 
@@ -347,11 +347,11 @@ export default function LoginPage({ isSignup = false }) {
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#10b981', animation: 'pulseRing 1.8s ease-out infinite' }} />
                 <span style={{ fontSize: 11, fontWeight: 700, color: '#fff', letterSpacing: '0.04em', textTransform: 'uppercase' }}>
-                  Live · Today
+                  Sample preview · not live data
                 </span>
               </div>
               <span style={{ fontSize: 10.5, color: 'rgba(255,255,255,0.4)', fontFamily: 'ui-monospace, monospace' }}>
-                synced just now
+                illustrative
               </span>
             </div>
 
@@ -405,7 +405,7 @@ export default function LoginPage({ isSignup = false }) {
               color: '#fff', fontWeight: 800, fontSize: 14,
               boxShadow: '0 4px 14px rgba(251,191,36,0.3), inset 0 -2px 0 rgba(0,0,0,0.1)',
             }}>
-              AM
+              M
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
               <p style={{
@@ -744,10 +744,10 @@ export default function LoginPage({ isSignup = false }) {
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 11.5, fontWeight: 700, color: '#0f172a' }}>
-                  Enterprise-grade security
+                  Secure sign-in
                 </div>
                 <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 1 }}>
-                  256-bit TLS · SOC 2 Type II · GDPR-compliant
+                  Encrypted connection · role-based access
                 </div>
               </div>
             </div>
@@ -756,7 +756,7 @@ export default function LoginPage({ isSignup = false }) {
           {/* Footer */}
           <div style={{ marginTop: 28, textAlign: 'center' }}>
             <p style={{ fontSize: 11.5, color: '#94a3b8', margin: 0, fontWeight: 500 }}>
-              © 2026 MS-RM System · All rights reserved
+              © 2026 MSRM · All rights reserved
             </p>
             <p style={{ fontSize: 11.5, color: '#94a3b8', margin: 0, marginTop: 4 }}>
               Crafted by{' '}

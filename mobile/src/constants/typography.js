@@ -1,4 +1,4 @@
-// Global typography scale for MS-RM app
+// Global typography scale for MSRM app
 // Matches Vercel × Apple light theme
 
 export const TYPE = {

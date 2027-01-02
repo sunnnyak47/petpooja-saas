@@ -9,7 +9,7 @@ const c = require('./customer.controller');
 const customerService = require('./customer.service');
 const { sendSuccess, sendPaginated } = require('../../utils/response');
 const { authenticate } = require('../../middleware/auth.middleware');
-const { hasPermission } = require('../../middleware/rbac.middleware');
+const { hasPermission, enforceOutletScope } = require('../../middleware/rbac.middleware');
 const { validate } = require('../../middleware/validate.middleware');
 const { createCustomerSchema, updateCustomerSchema, addAddressSchema, redeemPointsSchema, adjustPointsSchema, createCampaignSchema, birthdayCampaignSchema } = require('./customer.validation');
 
@@ -79,40 +79,49 @@ async function adjustPointsScoped(req, res, next) {
 }
 
 /** CRM Dashboard */
-router.get('/crm/dashboard', authenticate, hasPermission('VIEW_CUSTOMERS'), c.getCRMDashboard);
+router.get('/crm/dashboard', authenticate, enforceOutletScope, hasPermission('VIEW_CUSTOMERS'), c.getCRMDashboard);
 
 /** Birthday customers */
-router.get('/crm/birthdays', authenticate, hasPermission('VIEW_CUSTOMERS'), c.getBirthdayCustomers);
+router.get('/crm/birthdays', authenticate, enforceOutletScope, hasPermission('VIEW_CUSTOMERS'), c.getBirthdayCustomers);
 
 /** Send birthday campaign */
-router.post('/crm/birthday-campaign', authenticate, hasPermission('MANAGE_CAMPAIGNS'), validate(birthdayCampaignSchema), c.sendBirthdayCampaign);
+router.post('/crm/birthday-campaign', authenticate, enforceOutletScope, hasPermission('MANAGE_CAMPAIGNS'), validate(birthdayCampaignSchema), c.sendBirthdayCampaign);
 
 /** Campaigns */
-router.get('/campaigns', authenticate, hasPermission('VIEW_CUSTOMERS'), c.getCampaigns);
-router.post('/campaigns', authenticate, hasPermission('MANAGE_CAMPAIGNS'), validate(createCampaignSchema), c.createCampaign);
-router.get('/campaigns/:id', authenticate, hasPermission('VIEW_CUSTOMERS'), c.getCampaignDetail);
+router.get('/campaigns', authenticate, enforceOutletScope, hasPermission('VIEW_CUSTOMERS'), c.getCampaigns);
+router.post('/campaigns', authenticate, enforceOutletScope, hasPermission('MANAGE_CAMPAIGNS'), validate(createCampaignSchema), c.createCampaign);
+router.get('/campaigns/:id', authenticate, enforceOutletScope, hasPermission('VIEW_CUSTOMERS'), c.getCampaignDetail);
 
 /** Search by phone (POS lookup) */
-router.get('/phone/:phone', authenticate, findByPhoneScoped);
+router.get('/phone/:phone', authenticate, enforceOutletScope, findByPhoneScoped);
 
 /** Loyalty programme config (must be declared BEFORE the `/:id` routes below
     so a literal 'loyalty' isn't mistaken for a customer UUID). */
-router.get('/loyalty/config', authenticate, hasPermission('VIEW_CUSTOMERS'),    c.getLoyaltyConfig);
-router.put('/loyalty/config', authenticate, hasPermission('MANAGE_CUSTOMERS'),  c.updateLoyaltyConfig);
+router.get('/loyalty/config', authenticate, enforceOutletScope, hasPermission('VIEW_CUSTOMERS'),    c.getLoyaltyConfig);
+router.put('/loyalty/config', authenticate, enforceOutletScope, hasPermission('MANAGE_CUSTOMERS'),  c.updateLoyaltyConfig);
+
+router.post('/import', authenticate, enforceOutletScope, hasPermission('MANAGE_CUSTOMERS'), async (req, res, next) => {
+  try {
+    const { rowsFromBody } = require('../../utils/csv-import');
+    const outletId = req.body.outlet_id || req.user?.outlet_id;
+    const result = await customerService.importCustomers(rowsFromBody(req.body), req.user, outletId);
+    sendSuccess(res, result, `Import complete: ${result.created} created, ${result.skipped} skipped`);
+  } catch (e) { next(e); }
+});
 
 /** Customer CRUD */
-router.post('/', authenticate, hasPermission('MANAGE_CUSTOMERS'), validate(createCustomerSchema), c.createCustomer);
-router.get('/', authenticate, hasPermission('VIEW_CUSTOMERS'), listCustomersScoped);
-router.get('/:id', authenticate, hasPermission('VIEW_CUSTOMERS'), getCustomerScoped);
-router.patch('/:id', authenticate, hasPermission('MANAGE_CUSTOMERS'), validate(updateCustomerSchema), updateCustomerScoped);
-router.delete('/:id', authenticate, hasPermission('MANAGE_CUSTOMERS'), deleteCustomerScoped);
+router.post('/', authenticate, enforceOutletScope, hasPermission('MANAGE_CUSTOMERS'), validate(createCustomerSchema), c.createCustomer);
+router.get('/', authenticate, enforceOutletScope, hasPermission('VIEW_CUSTOMERS'), listCustomersScoped);
+router.get('/:id', authenticate, enforceOutletScope, hasPermission('VIEW_CUSTOMERS'), getCustomerScoped);
+router.patch('/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_CUSTOMERS'), validate(updateCustomerSchema), updateCustomerScoped);
+router.delete('/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_CUSTOMERS'), deleteCustomerScoped);
 
 /** Addresses */
-router.post('/:id/addresses', authenticate, hasPermission('MANAGE_CUSTOMERS'), validate(addAddressSchema), c.addAddress);
+router.post('/:id/addresses', authenticate, enforceOutletScope, hasPermission('MANAGE_CUSTOMERS'), validate(addAddressSchema), c.addAddress);
 
 /** Loyalty */
-router.get('/:id/loyalty/history', authenticate, hasPermission('VIEW_CUSTOMERS'), getLoyaltyHistoryScoped);
-router.post('/:id/loyalty/redeem', authenticate, hasPermission('MANAGE_ORDERS'), validate(redeemPointsSchema), c.redeemPoints);
-router.post('/:id/loyalty/adjust', authenticate, hasPermission('MANAGE_CUSTOMERS'), validate(adjustPointsSchema), adjustPointsScoped);
+router.get('/:id/loyalty/history', authenticate, enforceOutletScope, hasPermission('VIEW_CUSTOMERS'), getLoyaltyHistoryScoped);
+router.post('/:id/loyalty/redeem', authenticate, enforceOutletScope, hasPermission('MANAGE_ORDERS'), validate(redeemPointsSchema), c.redeemPoints);
+router.post('/:id/loyalty/adjust', authenticate, enforceOutletScope, hasPermission('MANAGE_CUSTOMERS'), validate(adjustPointsSchema), adjustPointsScoped);
 
 module.exports = router;

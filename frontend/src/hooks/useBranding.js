@@ -11,14 +11,14 @@ export default function useBranding() {
     queryFn: async () => {
       try {
         const res = await api.get('/auth/branding');
-        return res.data;
+        return { platform_name: 'MSRM', support_whatsapp: '', support_email: '', restaurant_app_url: '', ...(res.data || {}) };
       } catch (error) {
         console.error('Failed to fetch branding:', error);
         return {
-          platform_name: 'MS-RM System',
-          support_whatsapp: '+91 9999999999',
-          support_email: 'support@madsundigital.com',
-          restaurant_app_url: 'petpooja-saas.vercel.app'
+          platform_name: 'MSRM',
+          support_whatsapp: '',
+          support_email: '',
+          restaurant_app_url: ''
         };
       }
     },
@@ -28,7 +28,7 @@ export default function useBranding() {
 
   return {
     branding: branding || {
-      platform_name: 'MS-RM System',
+      platform_name: 'MSRM',
       support_whatsapp: '',
       support_email: '',
       restaurant_app_url: ''
@@ -36,7 +36,7 @@ export default function useBranding() {
     isLoading,
     // Helper to get initials
     getPlatformInitial: () => {
-      const name = branding?.platform_name || 'MS-RM System';
+      const name = branding?.platform_name || 'MSRM';
       return name.charAt(0).toUpperCase();
     }
   };

@@ -46,7 +46,6 @@ import Svg, {
 import { useReports } from '../../src/hooks/useApi';
 import { useCurrency } from '../../src/hooks/useCurrency';
 import { useTheme } from '../../src/context/ThemeContext';
-import { chartColors } from '../../src/constants/theme';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -220,7 +219,8 @@ function KpiCard({ label, value, change, index }) {
     transform: [{ translateY: translateY.value }],
   }));
 
-  const up = change >= 0;
+  const hasChange = change != null && Number.isFinite(Number(change));
+  const up = hasChange && Number(change) >= 0;
   const changeColor = up ? colors.success : colors.error;
 
   return (
@@ -231,16 +231,18 @@ function KpiCard({ label, value, change, index }) {
       <Text style={kpi.value} numberOfLines={1} adjustsFontSizeToFit>
         {value}
       </Text>
-      <View style={kpi.trendRow}>
-        <Ionicons
-          name={up ? 'arrow-up' : 'arrow-down'}
-          size={11}
-          color={changeColor}
-        />
-        <Text style={[kpi.trendText, { color: changeColor }]}>
-          {Math.abs(change).toFixed(1)}%
-        </Text>
-      </View>
+      {hasChange && (
+        <View style={kpi.trendRow}>
+          <Ionicons
+            name={up ? 'arrow-up' : 'arrow-down'}
+            size={11}
+            color={changeColor}
+          />
+          <Text style={[kpi.trendText, { color: changeColor }]}>
+            {Math.abs(Number(change)).toFixed(1)}%
+          </Text>
+        </View>
+      )}
     </Animated.View>
   );
 }
@@ -460,128 +462,6 @@ function RevenueChart({ data, labels }) {
   );
 }
 
-// ─── Donut Chart ──────────────────────────────────────────────────────────────
-
-function DonutChart({ segments, total }) {
-  const { colors } = useTheme();
-  const dn = useMemo(() => makeDnStyles(colors), [colors]);
-  const RADIUS = 62;
-  const STROKE = 18;
-  const CX = 82;
-  const CY = 82;
-  const circumference = 2 * Math.PI * RADIUS;
-  const progress = useSharedValue(0);
-  const [drawn, setDrawn] = useState(0);
-
-  useEffect(() => {
-    progress.value = 0;
-    setDrawn(0);
-    const anim = setInterval(() => {
-      setDrawn((p) => {
-        const next = p + 0.02;
-        if (next >= 1) {
-          clearInterval(anim);
-          return 1;
-        }
-        return next;
-      });
-    }, 16);
-    return () => clearInterval(anim);
-  }, [segments]);
-
-  // Build arcs
-  let offset = -90; // start at top
-  const arcs = segments.map((seg) => {
-    const sweep = (seg.value / 100) * 360 * drawn;
-    const startAngle = offset;
-    offset += (seg.value / 100) * 360;
-    return { ...seg, sweep, startAngle };
-  });
-
-  function polarToCartesian(cx, cy, r, angleDeg) {
-    const rad = ((angleDeg - 90) * Math.PI) / 180;
-    return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
-  }
-
-  function describeArc(cx, cy, r, startAngle, sweepAngle) {
-    if (sweepAngle <= 0) return '';
-    const cappedSweep = Math.min(sweepAngle, 359.999);
-    const start = polarToCartesian(cx, cy, r, startAngle);
-    const end = polarToCartesian(cx, cy, r, startAngle + cappedSweep);
-    const largeArc = cappedSweep > 180 ? 1 : 0;
-    return `M ${start.x} ${start.y} A ${r} ${r} 0 ${largeArc} 1 ${end.x} ${end.y}`;
-  }
-
-  return (
-    <View style={dn.container}>
-      <Svg width={164} height={164}>
-        {/* Track */}
-        <Circle
-          cx={CX}
-          cy={CY}
-          r={RADIUS}
-          fill="none"
-          stroke={colors.border}
-          strokeWidth={STROKE}
-        />
-        {/* Segments */}
-        {arcs.map((arc, i) => (
-          <Path
-            key={i}
-            d={describeArc(CX, CY, RADIUS, arc.startAngle, arc.sweep)}
-            fill="none"
-            stroke={arc.color}
-            strokeWidth={STROKE}
-            strokeLinecap="butt"
-          />
-        ))}
-        {/* Center */}
-        <SvgText
-          x={CX}
-          y={CY - 8}
-          textAnchor="middle"
-          fontSize="22"
-          fontWeight="800"
-          fill={colors.text}
-        >
-          {total}
-        </SvgText>
-        <SvgText
-          x={CX}
-          y={CY + 10}
-          textAnchor="middle"
-          fontSize="10"
-          fill={colors.textMuted}
-        >
-          orders
-        </SvgText>
-      </Svg>
-
-      {/* Legend */}
-      <View style={dn.legend}>
-        {segments.map((seg) => (
-          <View key={seg.label} style={dn.legendRow}>
-            <View style={[dn.dot, { backgroundColor: seg.color }]} />
-            <Text style={dn.legendLabel}>{seg.label}</Text>
-            <Text style={dn.legendVal}>{seg.value}%</Text>
-          </View>
-        ))}
-      </View>
-    </View>
-  );
-}
-
-function makeDnStyles(colors) {
-  return StyleSheet.create({
-    container: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-    legend: { flex: 1, gap: 10 },
-    legendRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    dot: { width: 10, height: 10, borderRadius: 5 },
-    legendLabel: { flex: 1, fontSize: 13, color: colors.textSecondary, fontWeight: '500' },
-    legendVal: { fontSize: 13, fontWeight: '700', color: colors.text },
-  });
-}
-
 // ─── Top Item Row (for FlashList) ─────────────────────────────────────────────
 
 function TopItemRow({ item, index, maxRevenue }) {
@@ -643,144 +523,19 @@ function makeTiStyles(colors) {
   });
 }
 
-// ─── Peak Hours Heatmap ────────────────────────────────────────────────────────
-
-function PeakHeatmap({ data }) {
-  const { colors } = useTheme();
-  const { r: accentR, g: accentG, b: accentB } = useMemo(
-    () => hexToRgb(colors.accent),
-    [colors.accent]
-  );
-  // data: 7 rows (days) × 8 cols (hour slots)
-  const CELL_W = (CHART_W - 32) / 8; // 8 time slots
-  const CELL_H = 26;
-  const LABEL_W = 24;
-  const hours = ['8a', '10a', '12p', '2p', '4p', '6p', '8p', '10p'];
-  const days = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
-  const svgW = CHART_W - 16;
-  const svgH = CELL_H * 7 + 20 + 4; // 7 day rows + hour header + gap
-
-  function heatColor(val) {
-    // 0 → very light accent, 1 → full accent
-    const opacity = 0.05 + Math.pow(val, 0.6) * 0.85;
-    return `rgba(${accentR},${accentG},${accentB},${opacity.toFixed(2)})`;
-  }
-
-  function interpolateNum(t, from, to) {
-    return from + (to - from) * Math.pow(t, 0.6);
-  }
-
-  const progress = useSharedValue(0);
-  const [drawn, setDrawn] = useState(0);
-
-  useEffect(() => {
-    setDrawn(0);
-    const t = setTimeout(() => {
-      const anim = setInterval(() => {
-        setDrawn((p) => {
-          const next = p + 0.04;
-          if (next >= 1) { clearInterval(anim); return 1; }
-          return next;
-        });
-      }, 16);
-      return () => clearInterval(anim);
-    }, 300);
-    return () => clearTimeout(t);
-  }, [data]);
-
-  return (
-    <Svg width={svgW} height={svgH}>
-      {/* Hour headers */}
-      {hours.map((h, i) => (
-        <SvgText
-          key={i}
-          x={LABEL_W + i * CELL_W + CELL_W / 2}
-          y={12}
-          textAnchor="middle"
-          fontSize="8.5"
-          fill={colors.textMuted}
-        >
-          {h}
-        </SvgText>
-      ))}
-
-      {/* Cells */}
-      {(data ?? []).map((row, di) =>
-        (row ?? []).map((cell, hi) => {
-          const opacity = drawn;
-          const fill = heatColor(cell.value * drawn);
-          return (
-            <Rect
-              key={`${di}-${hi}`}
-              x={LABEL_W + hi * CELL_W + 1}
-              y={20 + di * CELL_H + 1}
-              width={CELL_W - 2}
-              height={CELL_H - 3}
-              rx="3"
-              fill={fill}
-              opacity={opacity}
-            />
-          );
-        })
-      )}
-
-      {/* Day labels */}
-      {days.map((d, i) => (
-        <SvgText
-          key={i}
-          x={LABEL_W - 4}
-          y={20 + i * CELL_H + CELL_H / 2 + 4}
-          textAnchor="end"
-          fontSize="9"
-          fill={i >= 5 ? colors.accent : colors.textMuted}
-          fontWeight={i >= 5 ? '700' : '400'}
-        >
-          {d}
-        </SvgText>
-      ))}
-    </Svg>
-  );
-}
-
-// ─── Section Header ───────────────────────────────────────────────────────────
-
-function SectionHeader({ title, subtitle }) {
-  const { colors } = useTheme();
-  const sh = useMemo(() => makeShStyles(colors), [colors]);
-  return (
-    <View style={sh.row}>
-      <View style={sh.accent} />
-      <View>
-        <Text style={sh.title}>{title}</Text>
-        {subtitle ? <Text style={sh.sub}>{subtitle}</Text> : null}
-      </View>
-    </View>
-  );
-}
-
-function makeShStyles(colors) {
-  return StyleSheet.create({
-    row: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 },
-    accent: { width: 3, height: 18, borderRadius: 2, backgroundColor: colors.text },
-    title: { fontSize: 13, fontWeight: '800', color: colors.text, textTransform: 'uppercase', letterSpacing: 0.6 },
-    sub: { fontSize: 11, color: colors.textMuted, marginTop: 1 },
-  });
-}
-
 // ─── Main Screen ──────────────────────────────────────────────────────────────
 
 export default function ReportsScreen() {
   const { colors } = useTheme();
   const { symbol } = useCurrency();
   const s = useMemo(() => makeStyles(colors), [colors]);
-  const accentRgb = useMemo(() => hexToRgb(colors.accent), [colors.accent]);
   const insets = useSafeAreaInsets();
   const [range, setRange] = useState('7D');
   const [refreshKey, setRefreshKey] = useState(0);
   const scrollRef = useRef(null);
 
   const apiRange = RANGE_MAP[range];
-  const { data: apiData, isLoading, refetch, isRefetching } = useReports(apiRange);
+  const { data: apiData, isLoading, isError, error, refetch, isRefetching } = useReports(apiRange);
 
   // Use API data when present. When the report API returns empty we render a
   // clean empty state — we never fabricate revenue / orders / heatmap values.
@@ -831,16 +586,13 @@ export default function ReportsScreen() {
       total_orders: totalOrders,
       avg_order_value: Number(raw.avg_order_value ?? 0),
       best_day,
-      // /reports/summary carries no comparison window → honest zero deltas.
-      revenue_change: 0,
-      orders_change: 0,
-      avg_order_change: 0,
-      best_day_change: 0,
-      // No real source for order-type mix or a weekly peak-hours grid in this
-      // endpoint → keep empty and hide those sections (never fabricate).
-      order_types: [],
+      // /reports/summary carries no comparison window → no delta shown at all
+      // (a green ↑0.0% would be fabricated growth).
+      revenue_change: null,
+      orders_change: null,
+      avg_order_change: null,
+      best_day_change: null,
       top_items,
-      peak_hours: [],
     };
   }, [apiData]);
 
@@ -854,15 +606,6 @@ export default function ReportsScreen() {
     [data?.top_items]
   );
 
-  // Give donut segments a stable chart color when the API doesn't supply one.
-  const orderTypeSegments = useMemo(
-    () =>
-      (data?.order_types ?? []).map((seg, i) => ({
-        ...seg,
-        color: seg.color ?? chartColors[i % chartColors.length],
-      })),
-    [data?.order_types]
-  );
 
   const headerOpacity = useSharedValue(0);
   useEffect(() => {
@@ -904,7 +647,16 @@ export default function ReportsScreen() {
           />
         }
       >
-        {data ? (
+        {isError ? (
+          <View style={s.emptyWrap}>
+            <Ionicons name="cloud-offline-outline" size={48} color={colors.textMuted} />
+            <Text style={s.emptyTitle}>Could not load reports</Text>
+            <Text style={s.emptySub}>{error?.response?.data?.message || error?.message || 'Check your connection and retry.'}</Text>
+            <TouchableOpacity onPress={() => refetch()} style={{ marginTop: 14, backgroundColor: colors.accent, paddingHorizontal: 20, paddingVertical: 10, borderRadius: 999 }}>
+              <Text style={{ color: '#FFF', fontWeight: '700' }}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : data ? (
           <>
             {/* ── KPI Cards ─────────────────────────────────────── */}
             <Animated.View entering={Platform.OS !== 'web' ? FadeInDown.delay(100).duration(400) : undefined}>
@@ -913,25 +665,25 @@ export default function ReportsScreen() {
                   index={0}
                   label="Revenue"
                   value={fmt(data.total_revenue, symbol)}
-                  change={data.revenue_change ?? 0}
+                  change={data.revenue_change}
                 />
                 <KpiCard
                   index={1}
                   label="Orders"
                   value={String(data.total_orders ?? 0)}
-                  change={data.orders_change ?? 0}
+                  change={data.orders_change}
                 />
                 <KpiCard
                   index={2}
                   label="Avg Order"
                   value={fmt(data.avg_order_value, symbol)}
-                  change={data.avg_order_change ?? 0}
+                  change={data.avg_order_change}
                 />
                 <KpiCard
                   index={3}
-                  label={range === 'Today' ? 'Peak Hr' : 'Best Day'}
+                  label="Best Day"
                   value={data.best_day ?? '—'}
-                  change={data.best_day_change ?? 0}
+                  change={data.best_day_change}
                 />
               </View>
             </Animated.View>
@@ -950,24 +702,12 @@ export default function ReportsScreen() {
                 data={data.revenue_series ?? []}
                 labels={data.revenue_labels ?? []}
               />
+              {(data.revenue_series?.length ?? 0) < 2 && (
+                <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 6 }}>
+                  Only one day in this range — pick 7D or longer to see a trend line.
+                </Text>
+              )}
             </Animated.View>
-
-            {/* ── Order Type Donut ───────────────────────────────── */}
-            {/* Hidden until a real order-type-mix source is wired — /reports/summary
-                doesn't provide one, and we never fabricate segments. */}
-            {orderTypeSegments.length > 0 && (
-              <Animated.View
-                style={s.card}
-                entering={Platform.OS !== 'web' ? FadeInDown.delay(200).duration(400) : undefined}
-              >
-                <SectionHeader title="Order Mix" subtitle="by type" />
-                <DonutChart
-                  key={`donut-${range}-${refreshKey}`}
-                  segments={orderTypeSegments}
-                  total={data.total_orders ?? 0}
-                />
-              </Animated.View>
-            )}
 
             {/* ── Top Items ──────────────────────────────────────── */}
             <Animated.View
@@ -989,36 +729,6 @@ export default function ReportsScreen() {
               <View style={{ height: 8 }} />
             </Animated.View>
 
-            {/* ── Peak Hours Heatmap ─────────────────────────────── */}
-            {/* Hidden until a real weekly peak-hours grid is wired — /reports/summary
-                doesn't provide one. */}
-            {(data.peak_hours?.length ?? 0) > 0 && (
-              <Animated.View
-                style={[s.card, { overflow: 'hidden' }]}
-                entering={Platform.OS !== 'web' ? FadeInDown.delay(300).duration(400) : undefined}
-              >
-                <SectionHeader title="Peak Hours" subtitle="Mon–Sun · 8am–10pm" />
-                <PeakHeatmap
-                  key={`heat-${range}-${refreshKey}`}
-                  data={data.peak_hours ?? []}
-                />
-                {/* Color scale legend */}
-                <View style={s.heatLegend}>
-                  <Text style={s.heatLegendText}>Low</Text>
-                  <LinearGradient
-                    colors={[
-                      `rgba(${accentRgb.r},${accentRgb.g},${accentRgb.b},0.05)`,
-                      `rgba(${accentRgb.r},${accentRgb.g},${accentRgb.b},0.4)`,
-                      colors.accent,
-                    ]}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 0 }}
-                    style={s.heatGradBar}
-                  />
-                  <Text style={s.heatLegendText}>High</Text>
-                </View>
-              </Animated.View>
-            )}
           </>
         ) : (
           /* ── Empty state — no fabricated numbers ─────────────── */
@@ -1036,9 +746,9 @@ export default function ReportsScreen() {
         {/* ── Footer stamp ────────────────────────────────────── */}
         <Text style={s.stamp}>
           {isLoading
-            ? 'Loading live data…'
+            ? 'Loading…'
             : data
-            ? `Live · Updated just now`
+            ? `Showing ${range} · pull to refresh`
             : ''}
         </Text>
       </ScrollView>

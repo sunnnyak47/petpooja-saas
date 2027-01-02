@@ -225,7 +225,7 @@ async function runOne(outlet, schedule, now = new Date()) {
   const cadenceLabel = schedule.cadence.charAt(0).toUpperCase() + schedule.cadence.slice(1);
   const outletName = (outlet && outlet.name) || 'your outlet';
   const subject = `${cadenceLabel} ${moduleLabel} report — ${outletName} · ${label}`;
-  const text = `Attached is your ${schedule.cadence} ${moduleLabel} report for ${outletName}.\n\nPeriod: ${label}\nFormat: ${String(schedule.format).toUpperCase()}\n\n— Your MS-RM assistant`;
+  const text = `Attached is your ${schedule.cadence} ${moduleLabel} report for ${outletName}.\n\nPeriod: ${label}\nFormat: ${String(schedule.format).toUpperCase()}\n\n— Your MSRM assistant`;
   const html = scheduleEmailHtml({ cadenceLabel, moduleLabel, outletName, label, format: schedule.format });
 
   try {
@@ -263,7 +263,7 @@ function scheduleEmailHtml({ cadenceLabel, moduleLabel, outletName, label, forma
           </div>
         </td></tr>
         <tr><td style="padding:18px 32px;background:#f8fafc;border-top:1px solid #e2e8f0;text-align:center;">
-          <div style="font-size:11.5px;color:#94a3b8;line-height:1.6;">Automated ${esc(cadenceLabel.toLowerCase())} report from your MS-RM assistant.<br>© ${new Date().getFullYear()} MS-RM · Replies aren't monitored.</div>
+          <div style="font-size:11.5px;color:#94a3b8;line-height:1.6;">Automated ${esc(cadenceLabel.toLowerCase())} report from your MSRM assistant.<br>© ${new Date().getFullYear()} MSRM · Replies aren't monitored.</div>
         </td></tr>
       </table>
     </td></tr>

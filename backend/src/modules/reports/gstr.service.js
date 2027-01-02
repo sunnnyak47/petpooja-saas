@@ -137,8 +137,9 @@ async function getGstr1(outletId, from, to, tz) {
   const hsnRows = Array.isArray(detailed?.hsn) ? detailed.hsn : [];
   const totalsIn = detailed?.totals || {};
 
-  // ── B2C Small — rate-wise outward supplies ──
-  const b2cs = byRate.map((r) => {
+  // ── B2C Small — rate-wise outward supplies (B2B excluded) ──
+  const b2csSource = Array.isArray(detailed?.b2cs_by_rate) ? detailed.b2cs_by_rate : byRate;
+  const b2cs = b2csSource.map((r) => {
     const tc = taxComponents(r);
     return {
       rate: Number(r.rate || 0),
@@ -187,6 +188,7 @@ async function getGstr1(outletId, from, to, tz) {
   return {
     period: { from: detailed?.period?.from ?? from ?? null, to: detailed?.period?.to ?? to ?? null },
     gstin,
+    b2b: detailed?.b2b || { order_count: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0, total_tax: 0, grand_total: 0 },
     b2cs,
     hsn,
     docs: { invoices_count: invoicesCount, total_value: totalValue },
@@ -282,7 +284,9 @@ async function getGstr3b(outletId, from, to, tz) {
     tax_payable,
     notes: [
       'Restaurant supplies at 5% GST carry no Input Tax Credit (ITC) per Notification 46/2017.',
-      'All sales are B2C (no customer GSTIN); reported under B2C Small in GSTR-1.',
+      (detailed?.b2b?.order_count > 0)
+        ? `${detailed.b2b.order_count} B2B invoice(s) with buyer GSTIN are reported separately from B2C Small in GSTR-1.`
+        : 'All sales in this period are B2C (no buyer GSTIN captured); reported under B2C Small in GSTR-1.',
     ],
   };
 }

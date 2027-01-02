@@ -6,6 +6,7 @@
  */
 
 const { getDbClient } = require('../config/database');
+const { assertOwned } = require('./tenant-scope');
 
 /**
  * Merge a soft-delete guard into a Prisma `where` clause.
@@ -22,8 +23,14 @@ function notDeleted(where = {}) {
  * @param {string} id - Record id
  * @returns {Promise<object>} The updated record
  */
-function softDelete(model, id) {
+async function softDelete(model, id, actor = null) {
   const prisma = getDbClient();
+  // Write-side IDOR (Batch 4A): when the id came from a client, callers
+  // MUST pass req.user so cross-tenant ids 404 instead of deleting.
+  if (actor) {
+    const row = await prisma[model].findFirst({ where: { id } });
+    await assertOwned(row, actor, { label: 'Resource' });
+  }
   return prisma[model].update({
     where: { id },
     data: { is_deleted: true },

@@ -6,6 +6,7 @@
 
 const { AppError } = require('../utils/errors');
 const logger = require('../config/logger');
+const { captureException } = require('../config/sentry');
 
 /**
  * Global error handler middleware.
@@ -31,7 +32,7 @@ function errorHandler(err, req, res, _next) {
       logger.warn(`Operational error: ${err.message}`, {
         statusCode,
         method: req.method,
-        path: req.originalUrl,
+        path: req.path,
         ip: req.ip,
         userId: req.user ? req.user.id : null,
       });
@@ -39,7 +40,7 @@ function errorHandler(err, req, res, _next) {
       logger.error(`Non-operational error: ${err.message}`, {
         stack: err.stack,
         method: req.method,
-        path: req.originalUrl,
+        path: req.path,
       });
     }
   } else if (err.constructor?.name?.startsWith('Prisma') || (typeof err.code === 'string' && err.code.startsWith('P'))) {
@@ -47,40 +48,40 @@ function errorHandler(err, req, res, _next) {
     if (err.code === 'P2002') {
       statusCode = 409;
       message = `A record with this ${err.meta?.target?.join(', ') || 'value'} already exists`;
-      logger.warn(`Duplicate record: ${message}`, { path: req.originalUrl });
+      logger.warn(`Duplicate record: ${message}`, { path: req.path });
     } else if (err.code === 'P2025') {
       statusCode = 404;
       message = err.meta?.cause || 'Record not found';
-      logger.warn(`Not found: ${message}`, { path: req.originalUrl });
+      logger.warn(`Not found: ${message}`, { path: req.path });
     } else if (err.code === 'P2003') {
       statusCode = 400;
       message = 'Referenced record does not exist';
-      logger.warn(`FK violation: ${message}`, { path: req.originalUrl });
+      logger.warn(`FK violation: ${message}`, { path: req.path });
     } else if (err.code === 'P1001' || err.code === 'P1002') {
       statusCode = 503;
       message = 'Database temporarily unavailable. Please retry.';
-      logger.error(`DB unavailable: ${err.code}`, { path: req.originalUrl });
+      logger.error(`DB unavailable: ${err.code}`, { path: req.path });
     } else {
       logger.error(`Unhandled Prisma error ${err.code}: ${err.message}`, {
-        stack: err.stack, path: req.originalUrl,
+        stack: err.stack, path: req.path,
       });
     }
   } else if (err.name === 'SyntaxError' && err.status === 400) {
     statusCode = 400;
     message = 'Invalid JSON in request body';
-    logger.warn('Malformed JSON received', { path: req.originalUrl, ip: req.ip });
+    logger.warn('Malformed JSON received', { path: req.path, ip: req.ip });
   } else if (err.name === 'JsonWebTokenError') {
     statusCode = 401;
     message = 'Invalid token';
-    logger.warn('Invalid JWT', { path: req.originalUrl });
+    logger.warn('Invalid JWT', { path: req.path });
   } else if (err.name === 'TokenExpiredError') {
     statusCode = 401;
     message = 'Token has expired';
-    logger.warn('Expired JWT', { path: req.originalUrl });
+    logger.warn('Expired JWT', { path: req.path });
   } else if (err.code === 'LIMIT_FILE_SIZE') {
     statusCode = 400;
     message = 'File too large. Maximum size is 10MB';
-    logger.warn('File upload size limit exceeded', { path: req.originalUrl });
+    logger.warn('File upload size limit exceeded', { path: req.path });
   } else if (err.type === 'entity.too.large') {
     statusCode = 413;
     message = 'Request body too large';
@@ -88,7 +89,7 @@ function errorHandler(err, req, res, _next) {
     logger.error(`Unhandled error: ${err.message}`, {
       stack: err.stack,
       method: req.method,
-      path: req.originalUrl,
+      path: req.path,
       ip: req.ip,
       requestId: req.id,
     });
@@ -99,6 +100,15 @@ function errorHandler(err, req, res, _next) {
   // intentionally skipped. Lazy-required to avoid a require cycle, and any
   // failure here must never affect the response we send the client.
   if (!err.isOperational || statusCode >= 500) {
+    // Sentry (env-gated, no-op when off) — ids/path only, never bodies/tokens.
+    captureException(err, {
+      method: req.method,
+      path: req.path,
+      statusCode,
+      requestId: req.id,
+      userId: req.user?.id,
+      outletId: req.user?.outlet_id,
+    });
     require('../modules/monitoring/monitoring.service')
       .recordError({
         source: 'backend',
@@ -108,7 +118,7 @@ function errorHandler(err, req, res, _next) {
         stack: err.stack,
         status_code: statusCode,
         method: req.method,
-        path: req.originalUrl || req.path,
+        path: req.path,
         request_id: req.id,
         user_id: req.user?.id,
         head_office_id: req.user?.head_office_id,

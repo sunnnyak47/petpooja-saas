@@ -48,10 +48,11 @@ describe('send_campaign → real gateway dispatch', () => {
     expect(mockNotifications.sendWhatsApp).not.toHaveBeenCalled();
     expect(mockNotifications.sendSMS).toHaveBeenCalledWith('9990001111', 'Hi there');
 
+    // Dev-mode gateway = queued, never sent/delivered (honest counts).
     const logs = mockPrisma.campaignLog.createMany.mock.calls[0][0].data;
-    expect(logs.every((l) => l.status === 'sent')).toBe(true);
+    expect(logs.every((l) => l.status === 'queued')).toBe(true);
     expect(mockPrisma.campaign.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { sent_count: 3, delivered_count: 3 } }),
+      expect.objectContaining({ data: expect.objectContaining({ sent_count: 0, delivered_count: 0, status: 'queued' }) }),
     );
   });
 
@@ -69,9 +70,9 @@ describe('send_campaign → real gateway dispatch', () => {
 
   test('a per-recipient gateway failure is recorded as failed but never aborts the batch', async () => {
     mockNotifications.sendSMS
-      .mockResolvedValueOnce({ success: true })
+      .mockResolvedValueOnce({ success: true, mode: 'live' })
       .mockRejectedValueOnce(new Error('MSG91 500'))
-      .mockResolvedValueOnce({ success: true });
+      .mockResolvedValueOnce({ success: true, mode: 'live' });
 
     const res = await customer.createCampaign('o1', { name: 'Promo', type: 'sms', target_segment: 'all', message: 'Hi' });
 
@@ -80,7 +81,7 @@ describe('send_campaign → real gateway dispatch', () => {
     expect(logs.filter((l) => l.status === 'sent')).toHaveLength(2);
     expect(logs.filter((l) => l.status === 'failed')).toHaveLength(1);
     expect(mockPrisma.campaign.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { sent_count: 2, delivered_count: 2 } }),
+      expect.objectContaining({ data: expect.objectContaining({ sent_count: 2, delivered_count: 0 }) }),
     );
     expect(res.total_recipients).toBe(3);
   });
@@ -94,5 +95,7 @@ describe('send_campaign → real gateway dispatch', () => {
     expect(mockNotifications.sendSMS).not.toHaveBeenCalled();
     expect(mockNotifications.sendWhatsApp).not.toHaveBeenCalled();
     expect(mockPrisma.campaign.update).not.toHaveBeenCalled();
+    const logs = mockPrisma.campaignLog.createMany.mock.calls[0][0].data;
+    expect(logs.every((l) => l.status === 'scheduled')).toBe(true);
   });
 });

@@ -3,6 +3,7 @@
  */
 const superadminService = require('./superadmin.service');
 const onboardingService = require('../onboarding/onboarding.service');
+const sessionService = require('../auth/session.service');
 const { sendSuccess, sendError } = require('../../utils/response');
 
 const superadminController = {
@@ -75,9 +76,10 @@ const superadminController = {
    */
   async impersonate(req, res, next) {
     try {
-      const { head_office_id } = req.body;
-      const { token, user } = await superadminService.impersonate(head_office_id, req.user?.id, req.user?.email);
-      sendSuccess(res, { token, user, impersonating: true }, 'Impersonation token generated');
+      const { head_office_id, reason } = req.body;
+      const { token, user, expires_at, expires_in_mins } =
+        await superadminService.impersonate(head_office_id, req.user?.id, req.user?.email, reason);
+      sendSuccess(res, { token, user, impersonating: true, expires_at, expires_in_mins }, 'Impersonation token generated');
     } catch (err) { next(err); }
   },
 
@@ -178,7 +180,7 @@ const superadminController = {
   /** PATCH /api/superadmin/chains/:id/features */
   async updateFeatures(req, res, next) {
     try {
-      const result = await superadminService.updateChainFeatures(req.params.id, req.body);
+      const result = await superadminService.updateChainFeatures(req.params.id, req.body, req.user?.id, req.user?.email);
       sendSuccess(res, result, 'Chain features updated successfully');
     } catch (err) { next(err); }
   },
@@ -207,9 +209,9 @@ const superadminController = {
   /** PATCH /api/superadmin/chains/:id/plan */
   async assignPlan(req, res, next) {
     try {
-      const { plan } = req.body;
+      const { plan, reason } = req.body;
       if (!plan) return sendError(res, 400, 'plan is required');
-      const result = await superadminService.assignPlan(req.params.id, plan, req.user?.id);
+      const result = await superadminService.assignPlan(req.params.id, plan, req.user?.id, reason);
       sendSuccess(res, result, 'Plan assigned successfully');
     } catch (err) { next(err); }
   },
@@ -468,12 +470,6 @@ const superadminController = {
     } catch (err) { next(err); }
   },
 
-  async logImpersonation(req, res, next) {
-    try {
-      const entry = await superadminService.logImpersonation(req.body);
-      sendSuccess(res, entry, 'Logged');
-    } catch (err) { next(err); }
-  },
 
   // ─── P4: Menu Analytics ───────────────────────────────────────────────────
   async getMenuAnalytics(req, res, next) {
@@ -593,6 +589,18 @@ const superadminController = {
     try {
       const result = await superadminService.deactivateStaff(req.params.id, req.user);
       sendSuccess(res, result, 'Platform staff deactivated');
+    } catch (err) { next(err); }
+  },
+
+  /** POST /api/superadmin/users/:id/revoke-sessions */
+  async revokeUserSessions(req, res, next) {
+    try {
+      const result = await sessionService.revokeAllSessions(req.params.id, {
+        reason: 'platform_admin_revoke',
+        actorId: req.user?.id || null,
+        auditInfo: { ip: req.ip, user_agent: req.get('User-Agent') },
+      });
+      sendSuccess(res, result, `Signed out ${result.count} session(s)`);
     } catch (err) { next(err); }
   },
 

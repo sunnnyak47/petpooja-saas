@@ -1,13 +1,13 @@
 {
   "expo": {
-    "name": "MS-RM Owner",
+    "name": "MSRM Owner",
     "slug": "msrm-owner",
     "scheme": "msrm-owner",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
-    "description": "MS-RM Owner \u2014 Restaurant management dashboard for owners. Track sales, manage inventory, monitor staff, and run your restaurant business from anywhere.",
+    "description": "MSRM Owner \u2014 Restaurant management dashboard for owners. Track sales, manage inventory, monitor staff, and run your restaurant business from anywhere.",
     "icon": "./assets/images/icon.png",
     "splash": {
       "image": "./assets/images/splash-icon.png",
@@ -19,13 +19,12 @@
       "bundleIdentifier": "com.petpooja.owner",
       "buildNumber": "1",
       "infoPlist": {
-        "NSCameraUsageDescription": "MS-RM needs camera access to scan barcodes and capture product images.",
-        "NSPhotoLibraryUsageDescription": "MS-RM needs photo library access to upload product and menu images.",
-        "NSLocationWhenInUseUsageDescription": "MS-RM uses your location to identify your outlet and provide location-based insights.",
-        "NSFaceIDUsageDescription": "Use Face ID to securely sign in to MS-RM.",
+        "NSCameraUsageDescription": "MSRM needs camera access to scan table QR codes.",
+        "NSFaceIDUsageDescription": "Use Face ID to securely sign in to MSRM.",
         "UIBackgroundModes": [
           "remote-notification"
-        ]
+        ],
+        "NSMicrophoneUsageDescription": "MSRM needs microphone access for voice input in the assistant."
       },
       "config": {
         "usesNonExemptEncryption": false
@@ -40,10 +39,7 @@
       },
       "permissions": [
         "CAMERA",
-        "READ_EXTERNAL_STORAGE",
-        "WRITE_EXTERNAL_STORAGE",
-        "ACCESS_FINE_LOCATION",
-        "ACCESS_COARSE_LOCATION",
+        "RECORD_AUDIO",
         "RECEIVE_BOOT_COMPLETED",
         "VIBRATE",
         "USE_BIOMETRIC",
@@ -68,7 +64,13 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow MS-RM to use the camera to scan table QR codes."
+          "cameraPermission": "Allow MSRM to use the camera to scan table QR codes."
+        }
+      ],
+      [
+        "expo-av",
+        {
+          "microphonePermission": "Allow MSRM to use the microphone for voice input in the assistant."
         }
       ]
     ],
@@ -79,7 +81,7 @@
       "eas": {
         "projectId": "934fae42-3d3a-4767-8bc1-a13992144aec"
       },
-      "privacyPolicyUrl": "https://petpooja.com/privacy-policy",
+      "privacyPolicyUrl": "https://getmsrm.com.au/privacy",
       "sentryDsn": "",
       "_notes": {
         "sentryDsn": "Leave empty to disable Sentry. Set the real DSN here (or via EXPO_PUBLIC_SENTRY_DSN env) to enable crash reporting. A value containing 'placeholder' is treated as unset.",

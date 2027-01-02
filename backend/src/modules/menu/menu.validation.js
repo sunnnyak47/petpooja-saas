@@ -123,6 +123,23 @@ const createVariantSchema = Joi.object({
   display_order: Joi.number().integer().min(0).default(0),
 });
 
+// PATCH variants/addons previously had NO validation: enforceOutletScope
+// injects outlet_id into the body and the service passed it raw to Prisma,
+// 500ing every scoped-role (manager) variant/addon edit (Batch 6).
+const updateVariantSchema = Joi.object({
+  name: Joi.string().trim().min(1).max(100),
+  price_addition: Joi.number().precision(2),
+  is_default: Joi.boolean(),
+  is_active: Joi.boolean(),
+  display_order: Joi.number().integer().min(0),
+}).min(1);
+
+const updateAddonSchema = Joi.object({
+  name: Joi.string().trim().min(1).max(100),
+  price: Joi.number().precision(2).min(0),
+  is_active: Joi.boolean(),
+}).min(1);
+
 const createAddonGroupSchema = Joi.object({
   outlet_id: Joi.string().uuid().required(),
   name: Joi.string().trim().min(2).max(100).required(),
@@ -178,6 +195,8 @@ module.exports = {
   createMenuItemSchema,
   updateMenuItemSchema,
   createVariantSchema,
+  updateVariantSchema,
+  updateAddonSchema,
   createAddonGroupSchema,
   createAddonSchema,
   bulkPriceUpdateSchema,

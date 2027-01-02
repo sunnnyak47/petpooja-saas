@@ -4,7 +4,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import {
   useFonts,
   Inter_400Regular,
@@ -15,7 +15,6 @@ import {
 } from '@expo-google-fonts/inter';
 import { JetBrainsMono_400Regular, JetBrainsMono_500Medium } from '@expo-google-fonts/jetbrains-mono';
 import { AuthProvider, useAuth } from '../src/context/AuthContext';
-import { AppModeProvider } from '../src/context/AppModeContext';
 import { OutletProvider } from '../src/context/OutletContext';
 import { ThemeProvider, useTheme } from '../src/context/ThemeContext';
 import { SyncProvider } from '../src/context/SyncContext';
@@ -28,7 +27,7 @@ import { ErrorBoundary } from '../src/components/ErrorBoundary';
 initSentry();
 
 function RootContent() {
-  const { isLocked, user } = useAuth();
+  const { isLocked, user, touchActivity } = useAuth();
   const { isDark, colors, applyBrandColor, loaded: themeLoaded } = useTheme();
 
   useEffect(() => {
@@ -46,25 +45,25 @@ function RootContent() {
   if (!themeLoaded) return <SplashFallback />;
 
   return (
-    <AppModeProvider>
-      <OutletProvider>
-        <SyncProvider>
+    // Batch 7: touchActivity was never wired, so the 15-min lock measured
+    // time since last foreground, not inactivity. Any touch resets it.
+    <View style={{ flex: 1 }} onTouchStart={touchActivity}>
+    <OutletProvider>
+      <SyncProvider>
           <StatusBar style={isDark ? 'light' : 'dark'} backgroundColor={colors.bg} />
           <Stack
             screenOptions={{ headerShown: false, animation: 'slide_from_right' }}
           >
             <Stack.Screen name="index" />
             <Stack.Screen name="login" />
-            <Stack.Screen name="onboarding" options={{ headerShown: false }} />
-            <Stack.Screen name="mode-select" />
             <Stack.Screen name="(tabs)" />
             <Stack.Screen name="(owner)" />
             <Stack.Screen name="+not-found" />
           </Stack>
-          {isLocked && <LockScreen />}
-        </SyncProvider>
-      </OutletProvider>
-    </AppModeProvider>
+          {isLocked && user && <LockScreen />}
+      </SyncProvider>
+    </OutletProvider>
+    </View>
   );
 }
 

@@ -36,15 +36,29 @@ async function recordWastage(req, res, next) {
 /** POST /api/inventory/recipes/:menuItemId */
 async function createRecipe(req, res, next) {
   try {
-    const recipe = await inventoryService.createRecipe(req.params.menuItemId, req.body);
+    const recipe = await inventoryService.createRecipe(req.params.menuItemId, req.body, req.user);
     sendCreated(res, recipe, 'Recipe created');
   } catch (error) { next(error); }
 }
 
 /** GET /api/inventory/recipes/:menuItemId/cost */
+async function createVariantRecipe(req, res, next) {
+  try {
+    const recipe = await inventoryService.createVariantRecipe(req.params.variantId, req.body, req.user);
+    sendCreated(res, recipe, 'Variant recipe created');
+  } catch (error) { next(error); }
+}
+
+async function createAddonRecipe(req, res, next) {
+  try {
+    const recipe = await inventoryService.createAddonRecipe(req.params.addonId, req.body, req.user);
+    sendCreated(res, recipe, 'Addon recipe created');
+  } catch (error) { next(error); }
+}
+
 async function getRecipeCost(req, res, next) {
   try {
-    const cost = await inventoryService.getRecipeCost(req.params.menuItemId);
+    const cost = await inventoryService.getRecipeCost(req.params.menuItemId, req.user);
     sendSuccess(res, cost, 'Recipe cost calculated');
   } catch (error) { next(error); }
 }
@@ -143,16 +157,27 @@ async function listRecipes(req, res, next) {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     const prisma = require('../../config/database').getDbClient();
+    // Batch 4A: include variant-delta and addon recipes (menu_item_id is
+    // null for those) so the UI can show/edit what is configured.
     const recipes = await prisma.recipe.findMany({
-      where: { menu_item: { outlet_id: outletId }, is_deleted: false },
+      where: {
+        is_deleted: false,
+        OR: [
+          { menu_item: { outlet_id: outletId } },
+          { variant: { menu_item: { outlet_id: outletId } } },
+          { addon: { menu_item: { outlet_id: outletId } } },
+        ],
+      },
       include: {
         menu_item: { select: { id: true, name: true, base_price: true } },
+        variant: { select: { id: true, name: true, menu_item: { select: { id: true, name: true } } } },
+        addon: { select: { id: true, name: true, menu_item: { select: { id: true, name: true } } } },
         ingredients: {
           where: { is_deleted: false },
           include: { inventory_item: { select: { id: true, name: true, unit: true, cost_per_unit: true } } },
         },
       },
-      orderBy: { menu_item: { name: 'asc' } },
+      orderBy: { created_at: 'asc' },
     });
     sendSuccess(res, recipes, 'Recipes retrieved');
   } catch (error) { next(error); }
@@ -173,8 +198,8 @@ async function getSummary(req, res, next) {
       prisma.inventoryStock.findMany({
         where: { outlet_id: outletId, is_deleted: false },
         include: {
-          item: {
-            select: { name: true, unit: true, category: true, min_threshold: true },
+          inventory_item: {
+            select: { name: true, unit: true, category: true, min_threshold: true, cost_per_unit: true },
           },
         },
       }),
@@ -190,17 +215,20 @@ async function getSummary(req, res, next) {
 
     const outOfStock = allStock.filter((s) => Number(s.current_stock) <= 0);
 
+    const itemCount = await prisma.inventoryItem.count({ where: { outlet_id: outletId, is_deleted: false } });
+    const totalValue = Math.round(allStock.reduce((a,s)=>a+Number(s.current_stock)*Number(s.inventory_item?.cost_per_unit||0),0)*100)/100;
     const summary = {
       outlet_id: outletId,
-      total_items: allStock.length,
+      total_items: itemCount,
+      total_stock_value: totalValue,
       low_stock_count: lowStockItems.length,
       out_of_stock_count: outOfStock.length,
       categories: categories.map((c) => c.category).filter(Boolean),
       low_stock_items: lowStockItems.slice(0, 20),
       out_of_stock_items: outOfStock.slice(0, 20).map((s) => ({
         item_id: s.inventory_item_id,
-        name: s.item?.name,
-        unit: s.item?.unit,
+        name: s.inventory_item?.name,
+        unit: s.inventory_item?.unit,
         current_stock: Number(s.current_stock),
       })),
     };
@@ -209,8 +237,25 @@ async function getSummary(req, res, next) {
   } catch (error) { next(error); }
 }
 
+async function importItems(req, res, next) {
+  try {
+    const outletId = req.body.outlet_id || req.user.outlet_id;
+    const { rowsFromBody } = require('../../utils/csv-import');
+    const result = await inventoryService.importInventoryItems(outletId, rowsFromBody(req.body));
+    sendSuccess(res, result, `Import complete: ${result.created} created, ${result.updated} updated, ${result.skipped} skipped`);
+  } catch (error) { next(error); }
+}
+async function duplicateItem(req, res, next) {
+  try {
+    const outletId = req.body?.outlet_id || req.user.outlet_id;
+    const item = await inventoryService.duplicateInventoryItem(outletId, req.params.id);
+    sendCreated(res, item, 'Inventory item duplicated');
+  } catch (error) { next(error); }
+}
+
 module.exports = {
-  getStock, adjustStock, recordWastage, createRecipe, getRecipeCost,
+  importItems, duplicateItem,
+  getStock, adjustStock, recordWastage, createRecipe, createVariantRecipe, createAddonRecipe, getRecipeCost,
   listItems, createItem, updateItem, deleteItem,
   getItemTransactions,
   getLowStock, getWastageLogs, getConsumptionReport,

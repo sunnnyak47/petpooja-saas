@@ -10,7 +10,7 @@ import Modal from '../components/Modal';
 import ConfirmDialog from '../components/ConfirmDialog';
 import BillPreviewModal from '../components/POS/BillPreviewModal';
 import { PrintService } from '../lib/PrintService';
-import { Clock, Eye, Ban, Loader, ShoppingBag, IndianRupee, Receipt, RefreshCw, Search, ArrowUpDown, ArrowUp, ArrowDown, Calendar } from 'lucide-react';
+import { Clock, Eye, Ban, Loader, ShoppingBag, IndianRupee, Receipt, RefreshCw, Search, ArrowUpDown, ArrowUp, ArrowDown, Calendar, FileText } from 'lucide-react';
 import { useState } from 'react';
 import { useDispatch } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
@@ -165,7 +165,7 @@ export default function OrdersPage() {
   const { data, isLoading } = useQuery({
     queryKey: ['orders', outletId, statusFilter, dateRange, page, isOnline],
     queryFn: async () => {
-      if (IS_ELECTRON && !isOnline) {
+      if (!isOnline) {
         return hybridAPI.getOrders(outletId, statusFilter ? { status: statusFilter } : {});
       }
       const params = new URLSearchParams({
@@ -186,7 +186,7 @@ export default function OrdersPage() {
       return api.get(`/orders?${params.toString()}`);
     },
     enabled: !!outletId,
-    keepPreviousData: true,
+    placeholderData: (prev) => prev,
     refetchInterval: isOnline ? 10000 : false,
     staleTime: isOnline ? 5000 : Infinity,
   });
@@ -194,7 +194,7 @@ export default function OrdersPage() {
   const { data: orderDetail, isLoading: isDetailLoading, isError: isDetailError } = useQuery({
     queryKey: ['orderDetail', selectedOrder?.id],
     queryFn: async () => {
-      if (IS_ELECTRON && !isOnline) {
+      if (!isOnline) {
         return hybridAPI.getOrder(selectedOrder.id);
       }
       return api.get(`/orders/${selectedOrder.id}`).then(r => r.data);
@@ -219,7 +219,7 @@ export default function OrdersPage() {
     if (orderDetail?.id === order.id) { setReceiptOrder(withComposedOutlet({ ...orderDetail })); return; }
     const t = toast.loading('Loading receipt…');
     try {
-      const full = (IS_ELECTRON && !isOnline)
+      const full = (!isOnline)
         ? await hybridAPI.getOrder(order.id)
         : await api.get(`/orders/${order.id}`).then(r => r.data);
       setReceiptOrder(withComposedOutlet({ ...(full || order) }));
@@ -237,6 +237,26 @@ export default function OrdersPage() {
       PrintService.printBill(order, { ...(order.outlet || {}), region: isAU ? 'AU' : 'IN' }, { paperWidth: 80, region: isAU ? 'AU' : 'IN' });
     } catch {
       toast.error('Print failed — check the printer or allow pop-ups for this site');
+    }
+  };
+
+  // Server GST tax-invoice PDF (A4) for this order — distinct from the
+  // thermal receipt preview above. India only; AU uses the receipt.
+  const downloadGstInvoice = async (order) => {
+    if (!order?.id) return;
+    const t = toast.loading('Preparing GST invoice…');
+    try {
+      const res = await api.get(`/gst/orders/${order.id}/invoice.pdf`, { responseType: 'blob' });
+      const blob = new Blob([res?.data ?? res], { type: 'application/pdf' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `invoice-${order.invoice_number || order.order_number || order.id}.pdf`;
+      a.click();
+      window.URL.revokeObjectURL(url);
+      toast.dismiss(t);
+    } catch {
+      toast.error('GST invoice download failed', { id: t });
     }
   };
 
@@ -515,6 +535,10 @@ export default function OrdersPage() {
                         className="p-1.5 rounded-lg btn-secondary" title="Reorder"><RefreshCw className="w-4 h-4" /></button>
                       <button onClick={(e) => { e.stopPropagation(); openReceipt(order); }}
                         className="p-1.5 rounded-lg btn-secondary" title="Print Receipt"><Receipt className="w-4 h-4" /></button>
+                      {!isAU && (
+                        <button onClick={(e) => { e.stopPropagation(); downloadGstInvoice(order); }}
+                          className="p-1.5 rounded-lg btn-secondary" title="Download GST Invoice (PDF)"><FileText className="w-4 h-4" /></button>
+                      )}
                       <button onClick={() => { setSelectedOrder(order); setIsDetailOpen(true); }}
                         className="p-1.5 rounded-lg btn-secondary" title="View Order"><Eye className="w-4 h-4" /></button>
                       <button onClick={() => { setSelectedOrder(order); setIsVoidOpen(true); }}

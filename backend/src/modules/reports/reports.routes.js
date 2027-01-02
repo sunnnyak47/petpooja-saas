@@ -157,6 +157,12 @@ router.get('/exportGst', authenticate, hasPermission('VIEW_REPORTS'), enforceOut
   } catch (error) { next(error); }
 });
 
+/** GET /api/reports/export.xlsx?type=all|sales|items|payments|gst&from=&to= — Excel workbook. */
+router.get('/export.xlsx', authenticate, hasPermission('VIEW_REPORTS'), enforceOutletScope, async (req, res, next) => {
+  const { downloadExcelExport } = require('./gst-exports.controller');
+  return downloadExcelExport(req, res, next);
+});
+
 /** GET /api/reports/export */
 router.get('/export', authenticate, hasPermission('VIEW_REPORTS'), enforceOutletScope, async (req, res, next) => {
   try {
@@ -300,7 +306,7 @@ router.get('/summary', authenticate, hasPermission('VIEW_REPORTS'), enforceOutle
     try {
       const dash = await reportsService.getDashboard(outletId);
       if (dash && typeof dash === 'object') {
-        totalOrders = dash.total_orders || dash.orders || totalOrders;
+        totalOrders = dash.today?.orders ?? dash.total_orders ?? totalOrders;
       }
     } catch (_) { /* non-fatal */ }
 

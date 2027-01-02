@@ -20,8 +20,29 @@ const registerSchema = Joi.object({
   phone: phoneRequired,
   password: Joi.string().pattern(passwordRegex).required()
     .messages({ 'string.pattern.base': 'Password must be 8-50 chars with uppercase, lowercase, number, and special character' }),
-  role: Joi.string().valid('owner', 'manager', 'cashier', 'kitchen_staff', 'delivery_boy').default('cashier'),
+  role: Joi.string().valid('owner', 'manager', 'cashier', 'waiter', 'kitchen_staff', 'delivery_boy').default('cashier'),
   outlet_id: Joi.string().uuid().optional(),
+});
+
+/**
+ * Schema for self-serve restaurant signup (POST /api/auth/signup).
+ * Same password policy as registration: 8-50 chars with upper, lower,
+ * number and special character. Unknown fields are stripped by the
+ * validate middleware, so clients cannot smuggle plan/role/outlet fields.
+ */
+const signupSchema = Joi.object({
+  restaurant_name: Joi.string().trim().min(2).max(200).required()
+    .messages({ 'string.min': 'Restaurant name must be at least 2 characters' }),
+  owner_name: Joi.string().trim().min(2).max(150).required()
+    .messages({ 'string.min': 'Your name must be at least 2 characters' }),
+  email: Joi.string().trim().lowercase().email().max(150).required(),
+  phone: phoneRequired,
+  password: Joi.string().pattern(passwordRegex).required()
+    .messages({ 'string.pattern.base': 'Password must be 8-50 chars with uppercase, lowercase, number, and special character' }),
+  city: Joi.string().trim().min(1).max(100).optional().allow(''),
+  country_code: Joi.string().valid('IN', 'AU').default('IN'),
+  accept_terms: Joi.boolean().valid(true).required()
+    .messages({ 'any.only': 'Please accept the terms to start your trial' }),
 });
 
 /**
@@ -93,6 +114,7 @@ const changePasswordSchema = Joi.object({
 
 module.exports = {
   registerSchema,
+  signupSchema,
   loginSchema,
   refreshTokenSchema,
   forgotPasswordSchema,

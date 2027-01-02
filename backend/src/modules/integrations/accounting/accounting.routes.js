@@ -6,27 +6,27 @@ const express = require('express');
 const router = express.Router();
 const accountingController = require('./accounting.controller');
 const { authenticate } = require('../../../middleware/auth.middleware');
-const { hasPermission } = require('../../../middleware/rbac.middleware');
+const { hasPermission, enforceOutletScope } = require('../../../middleware/rbac.middleware');
 const xeroService = require('./xero.service');
 const { sendSuccess } = require('../../../utils/response');
 
 /**
  * Tally Mapping Routes
  */
-router.get('/tally/mappings', authenticate, hasPermission('VIEW_SETTINGS'), accountingController.getTallyMappings);
-router.post('/tally/mappings', authenticate, hasPermission('MANAGE_SETTINGS'), accountingController.updateTallyMapping);
+router.get('/tally/mappings', authenticate, enforceOutletScope, hasPermission('VIEW_SETTINGS'), accountingController.getTallyMappings);
+router.post('/tally/mappings', authenticate, enforceOutletScope, hasPermission('MANAGE_SETTINGS'), accountingController.updateTallyMapping);
 
 /**
  * Tally Export Routes
  */
-router.get('/tally/export/sales', authenticate, hasPermission('VIEW_REPORTS'), accountingController.exportTallySales);
+router.get('/tally/export/sales', authenticate, enforceOutletScope, hasPermission('VIEW_REPORTS'), accountingController.exportTallySales);
 
 /**
  * Xero Integration Routes (AU)
  */
 
 // OAuth2 flow
-router.get('/xero/auth-url', authenticate, hasPermission('MANAGE_SETTINGS'), async (req, res, next) => {
+router.get('/xero/auth-url', authenticate, enforceOutletScope, hasPermission('MANAGE_SETTINGS'), async (req, res, next) => {
   try {
     const outletId = req.user.outlet_id;
     const state = `${outletId}:${Date.now()}`;
@@ -35,7 +35,7 @@ router.get('/xero/auth-url', authenticate, hasPermission('MANAGE_SETTINGS'), asy
   } catch (err) { next(err); }
 });
 
-router.post('/xero/callback', authenticate, hasPermission('MANAGE_SETTINGS'), async (req, res, next) => {
+router.post('/xero/callback', authenticate, enforceOutletScope, hasPermission('MANAGE_SETTINGS'), async (req, res, next) => {
   try {
     const { code } = req.body;
     const outletId = req.user.outlet_id;
@@ -45,7 +45,7 @@ router.post('/xero/callback', authenticate, hasPermission('MANAGE_SETTINGS'), as
 });
 
 // Connection management
-router.get('/xero/status', authenticate, hasPermission('VIEW_SETTINGS'), async (req, res, next) => {
+router.get('/xero/status', authenticate, enforceOutletScope, hasPermission('VIEW_SETTINGS'), async (req, res, next) => {
   try {
     const outletId = req.user.outlet_id;
     const result = await xeroService.getConnectionStatus(outletId);
@@ -53,7 +53,7 @@ router.get('/xero/status', authenticate, hasPermission('VIEW_SETTINGS'), async (
   } catch (err) { next(err); }
 });
 
-router.post('/xero/disconnect', authenticate, hasPermission('MANAGE_SETTINGS'), async (req, res, next) => {
+router.post('/xero/disconnect', authenticate, enforceOutletScope, hasPermission('MANAGE_SETTINGS'), async (req, res, next) => {
   try {
     const outletId = req.user.outlet_id;
     const result = await xeroService.disconnect(outletId);
@@ -62,7 +62,7 @@ router.post('/xero/disconnect', authenticate, hasPermission('MANAGE_SETTINGS'), 
 });
 
 // Sync operations
-router.post('/xero/sync-daily', authenticate, hasPermission('MANAGE_SETTINGS'), async (req, res, next) => {
+router.post('/xero/sync-daily', authenticate, enforceOutletScope, hasPermission('MANAGE_SETTINGS'), async (req, res, next) => {
   try {
     const { date } = req.body;
     const outletId = req.user.outlet_id;
@@ -71,7 +71,7 @@ router.post('/xero/sync-daily', authenticate, hasPermission('MANAGE_SETTINGS'), 
   } catch (err) { next(err); }
 });
 
-router.post('/xero/sync-po', authenticate, hasPermission('MANAGE_SETTINGS'), async (req, res, next) => {
+router.post('/xero/sync-po', authenticate, enforceOutletScope, hasPermission('MANAGE_SETTINGS'), async (req, res, next) => {
   try {
     const { purchase_order_id } = req.body;
     const outletId = req.user.outlet_id;
@@ -80,7 +80,7 @@ router.post('/xero/sync-po', authenticate, hasPermission('MANAGE_SETTINGS'), asy
   } catch (err) { next(err); }
 });
 
-router.get('/xero/gst-summary', authenticate, hasPermission('VIEW_REPORTS'), async (req, res, next) => {
+router.get('/xero/gst-summary', authenticate, enforceOutletScope, hasPermission('VIEW_REPORTS'), async (req, res, next) => {
   try {
     const { from, to } = req.query;
     const outletId = req.user.outlet_id;

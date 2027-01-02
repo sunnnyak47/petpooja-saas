@@ -1,5 +1,5 @@
 export const Colors = {
-  // Core Brand (MS-RM slate — used as dark theme)
+  // Core Brand (MSRM slate — used as dark theme)
   primary:       '#0f172a',   // slate-900
   primaryMid:    '#1e293b',   // slate-800
   primaryLight:  '#334155',   // slate-700
@@ -10,13 +10,13 @@ export const Colors = {
   surface2:      '#334155',   // slate-700
   border:        '#334155',   // slate-700
 
-  // Accent (legacy "gold" keys — re-pointed to MS-RM blue)
+  // Accent (legacy "gold" keys — re-pointed to MSRM blue)
   gold:          '#2563eb',   // blue-600
   goldBright:    '#3b82f6',   // blue-500
   goldLight:     '#93c5fd',   // blue-300
   goldDim:       '#1e40af',   // blue-800
 
-  // Blue accent (legacy "indigo" keys — re-pointed to MS-RM blue)
+  // Blue accent (legacy "indigo" keys — re-pointed to MSRM blue)
   indigo:        '#2563eb',   // blue-600
   indigoLight:   '#60a5fa',   // blue-400
   indigoDim:     '#1e40af',   // blue-800
@@ -65,7 +65,7 @@ export const Gradients = {
   header:  ['#0f172a', '#1e293b'],
 };
 
-// ─── Light Theme (MS-RM slate/blue — matches web themes.js) ──────────────────
+// ─── Light Theme (MSRM slate/blue — matches web themes.js) ──────────────────
 export const LC = {
   // Backgrounds
   bg:           '#f8fafc',   // slate-50 — page background
@@ -81,7 +81,7 @@ export const LC = {
   text3:        '#64748b',   // slate-500
   text4:        '#94a3b8',   // slate-400
 
-  // Accent (MS-RM blue-600)
+  // Accent (MSRM blue-600)
   accent:       '#2563eb',
   accentLight:  '#eff6ff',   // blue-50
   accentDark:   '#1d4ed8',   // blue-700

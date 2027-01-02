@@ -4,6 +4,7 @@ import { useSelector, useDispatch } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { io } from 'socket.io-client';
 import api, { SOCKET_URL } from '../lib/api';
+import { errorMessage } from '../lib/errorMessage';
 import hybridAPI, { isNetworkError } from '../api/offlineAPI';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useCurrency } from '../hooks/useCurrency';
@@ -165,7 +166,7 @@ export default function POSPage() {
       const loadOrderFromUrl = async () => {
         try {
           let order;
-          if (IS_ELECTRON && !isOnline) {
+          if (!isOnline) {
             order = await hybridAPI.getOrder(orderIdParam);
           } else {
             const res = await api.get(`/orders/${orderIdParam}`);
@@ -227,7 +228,7 @@ export default function POSPage() {
   const { data: hybridMenuData, isLoading: hybridMenuLoading } = useQuery({
     queryKey: ['hybridMenu', outletId, isOnline],
     queryFn: () => hybridAPI.getMenu(outletId),
-    enabled: !!outletId && IS_ELECTRON,
+    enabled: !!outletId,
     staleTime: isOnline ? 30_000 : Infinity,    // never stale offline
     gcTime: 1000 * 60 * 60,                     // keep cache 1 hour
     retry: isOnline ? 1 : false,
@@ -237,7 +238,7 @@ export default function POSPage() {
   const { data: cloudCategories } = useQuery({
     queryKey: ['categories', outletId],
     queryFn: () => api.get(`/menu/categories?outlet_id=${outletId}`).then((r) => r.data),
-    enabled: !!outletId && !IS_ELECTRON,
+    enabled: false, // hybrid menu covers categories
     staleTime: 60_000,
     gcTime: 1000 * 60 * 60,   // cache categories across navigation like the menu
   });
@@ -248,22 +249,18 @@ export default function POSPage() {
   // tab filtering happens client-side so we never refetch on tab change.
   // Shared via useMenuItems so POS / Menu / RunningOrders reuse one cache entry.
   const { data: cloudMenuData, isLoading: cloudMenuLoading } = useMenuItems(outletId, {
-    enabled: !IS_ELECTRON,
+    enabled: false, // superseded by hybrid menu (cloud+cache / local)
     staleTime: 60_000,
   });
 
   // True only on a cold load with nothing cached — used to show skeleton tiles instead
   // of a blank grid (a warm cache renders instantly, so this stays false).
-  const menuLoading = IS_ELECTRON ? hybridMenuLoading : cloudMenuLoading;
+  const menuLoading = hybridMenuLoading && !hybridMenuData;
 
   // Merge: Electron uses hybridMenuData, browser uses cloud
-  const categories = IS_ELECTRON
-    ? (hybridMenuData?.categories || [])
-    : (cloudCategories?.data || cloudCategories || []);
+  const categories = hybridMenuData?.categories || cloudCategories?.data || cloudCategories || [];
 
-  const rawMenuItems = IS_ELECTRON
-    ? (hybridMenuData?.items || [])
-    : (cloudMenuData?.items || cloudMenuData?.data || cloudMenuData || []);
+  const rawMenuItems = hybridMenuData?.items || cloudMenuData?.items || cloudMenuData?.data || cloudMenuData || [];
 
   // Counts per category — used for the badges on the tab strip.
   const itemCountByCategory = (() => {
@@ -283,18 +280,25 @@ export default function POSPage() {
 
   const { data: tableAreas } = useQuery({
     queryKey: ['tableAreas', outletId],
-    queryFn: () => api.get(`/orders/tables/areas?outlet_id=${outletId}`).then(r => r.data),
+    queryFn: async () => {
+      try {
+        const r = await api.get(`/orders/tables/areas?outlet_id=${outletId}`);
+        try { localStorage.setItem(`msrm_table_areas_${outletId}`, JSON.stringify(r.data)); } catch { /* ignore */ }
+        return r.data;
+      } catch (err) {
+        const cached = JSON.parse(localStorage.getItem(`msrm_table_areas_${outletId}`) || 'null');
+        if (cached) return cached;
+        throw err;
+      }
+    },
+    initialData: () => { try { return JSON.parse(localStorage.getItem(`msrm_table_areas_${outletId}`) || 'undefined'); } catch { return undefined; } },
     enabled: !!outletId && isOnline,
     staleTime: isOnline ? 30_000 : Infinity,
   });
 
   const { data: cloudTables } = useQuery({
     queryKey: ['tables', outletId],
-    queryFn: async () => {
-      if (IS_ELECTRON) return hybridAPI.getTables(outletId);
-      const res = await api.get(`/orders/tables?outlet_id=${outletId}`);
-      return res.data?.data || res.data || [];
-    },
+    queryFn: () => hybridAPI.getTables(outletId),
     enabled: !!outletId,
     // Was 30s — too long. After a punch the seized table could still appear
     // "available" in the picker for up to 30s if the socket event was missed.
@@ -311,9 +315,18 @@ export default function POSPage() {
   const { data: outletSettings } = useQuery({
     queryKey: ['outlet-settings', outletId],
     queryFn: async () => {
-      const res = await api.get(`/ho/settings?outlet_id=${outletId}`);
-      return res.data?.data || res.data || {};
+      try {
+        const res = await api.get(`/ho/settings?outlet_id=${outletId}`);
+        const data = res.data?.data || res.data || {};
+        try { localStorage.setItem(`msrm_outlet_settings_${outletId}`, JSON.stringify(data)); } catch { /* ignore */ }
+        return data;
+      } catch (err) {
+        const cached = JSON.parse(localStorage.getItem(`msrm_outlet_settings_${outletId}`) || 'null');
+        if (cached) return cached;
+        throw err;
+      }
     },
+    initialData: () => { try { return JSON.parse(localStorage.getItem(`msrm_outlet_settings_${outletId}`) || 'undefined'); } catch { return undefined; } },
     enabled: !!outletId && isOnline,
     staleTime: 60_000,
   });
@@ -332,31 +345,35 @@ export default function POSPage() {
     queryKey: ['customersSearch', outletId, customerSearchInput],
     queryFn: async () => {
       const q = customerSearchInput.trim();
-      // Exact 10-digit phone → use the fast /phone/:phone endpoint
-      if (/^\d{10}$/.test(q)) {
-        const res = await api.get(`/customers/phone/${q}`);
-        const c = res.data?.data ?? res.data;
-        return c ? [c] : [];
+      if (!isOnline) return hybridAPI.searchCustomers(outletId, q);
+      try {
+        if (/^\d{10}$/.test(q)) {
+          const res = await api.get(`/customers/phone/${q}`);
+          const c = res.data?.data ?? res.data;
+          return c ? [c] : [];
+        }
+        const res = await api.get(`/customers?search=${encodeURIComponent(q)}&outlet_id=${outletId}&limit=10`);
+        return res.data?.data ?? res.data?.customers ?? res.data ?? [];
+      } catch (err) {
+        if (isNetworkError(err)) return hybridAPI.searchCustomers(outletId, q);
+        throw err;
       }
-      // Partial input → list endpoint with search param
-      const res = await api.get(`/customers?search=${encodeURIComponent(q)}&outlet_id=${outletId}&limit=10`);
-      return res.data?.data ?? res.data?.customers ?? res.data ?? [];
     },
     enabled: !!outletId && customerSearchInput.trim().length >= 3,
     staleTime: 5000,
   });
 
   const createCustomerMutation = useMutation({
-    mutationFn: (data) => api.post('/customers', { ...data, outlet_id: outletId }),
+    mutationFn: (data) => hybridAPI.createCustomer({ ...data, outlet_id: outletId }),
     onSuccess: (res) => {
-      const customer = res.data || res;
+      const customer = res?.data || res;
       dispatch(setSelectedCustomer(customer));
       setShowCustomerSearch(false);
       setShowNewCustomerForm(false);
       setNewCustomerForm({ full_name: '', phone: '' });
-      toast.success(`${customer.full_name} added & selected`);
+      toast.success(customer.__offline ? `${customer.full_name} saved offline — will sync` : `${customer.full_name} added & selected`);
     },
-    onError: (e) => toast.error(e.response?.data?.message || e.message || 'Failed to create customer'),
+    onError: (e) => toast.error(errorMessage(e, 'Failed to create customer')),
   });
 
   const items = Array.isArray(menuData) ? menuData : (menuData?.items || menuData?.data || []);
@@ -410,22 +427,32 @@ export default function POSPage() {
         return sum + ((itemBase + addonsTotal) * item.quantity * (item.gst_rate ?? item.tax_rate ?? defaultGstRate) / 100);
       }, 0);
     }
-    // BOGO: deduct the free item's unit price from the total
-    const bogoDeduction = discount?.type === 'bogo' ? (Number(discount.value) || 0) : 0;
+    // Staged discount (Batch 6 fix): percentage/flat/coupon/BOGO all reduce
+    // the taxable base, exactly like the backend totalsWithDiscount. Before,
+    // only quick-BOGO was deducted here, so a manager %/flat/coupon discount
+    // left the POS total (and PAY amount) higher than the server bill.
+    // Coupon staged value mirrors the coupon row (percent or flat amount);
+    // the server re-derives the authoritative amount from the DB.
+    const discountBase = isAU ? lineTotal : subtotal;
+    let discountAmount = 0;
+    if (discount?.type === 'percentage') discountAmount = discountBase * Math.min(Number(discount.value) || 0, 100) / 100;
+    else if (discount?.type === 'flat' || discount?.type === 'bogo') discountAmount = Number(discount.value) || 0;
+    discountAmount = Math.round(Math.min(Math.max(discountAmount, 0), discountBase) * 100) / 100;
+    const bogoDeduction = discountAmount; // legacy field name for the summary line
+
+    // Tax is charged post-discount: scale proportionally (server rounds per item).
+    const factor = discountBase > 0 ? Math.max(discountBase - discountAmount, 0) / discountBase : 0;
+    const finalTax = isCompMode ? 0 : tax * factor;
 
     // AU: keep 2 decimal places (cents). IN: round to nearest whole rupee.
-    const rawTotal = isAU ? lineTotal : subtotal + tax;
-    const rawTotalAfterBogo = Math.max(0, rawTotal - bogoDeduction);
-    const total = isCompMode ? 0 : (isAU ? Math.round(rawTotalAfterBogo * 100) / 100 : Math.round(rawTotalAfterBogo));
-
-    // Recalculate tax proportionally after BOGO (tax reduction = bogoDeduction * taxRate)
-    const bogoTaxReduction = isCompMode ? 0 : (rawTotal > 0 ? (tax / rawTotal) * bogoDeduction : 0);
-    const finalTax = Math.max(0, tax - bogoTaxReduction);
+    const rawTotal = isAU ? Math.max(lineTotal - discountAmount, 0) : Math.max(subtotal - discountAmount, 0) + finalTax;
+    const total = isCompMode ? 0 : (isAU ? Math.round(rawTotal * 100) / 100 : Math.round(rawTotal));
 
     const totalWithGratuity = isCompMode ? 0 : Math.round((total + gratuity - appliedLoyaltyDiscount) * 100) / 100;
 
     return {
-      subtotal: Math.round((isCompMode ? 0 : Math.max(0, subtotal - (isAU ? 0 : bogoDeduction))) * 100) / 100,
+      subtotal: Math.round((isCompMode ? 0 : Math.max(0, subtotal - (isAU ? 0 : discountAmount))) * 100) / 100,
+      discountAmount,
       tax: Math.round(finalTax * 100) / 100,
       bogoDeduction: Math.round(bogoDeduction * 100) / 100,
       total,
@@ -454,7 +481,7 @@ export default function POSPage() {
 
   // Sync menu + tables to local SQLite when online (Electron only)
   useEffect(() => {
-    if (!outletId || !IS_ELECTRON || !isOnline) return;
+    if (!outletId || !isOnline) return;
     hybridAPI.syncMenuFromCloud(outletId).catch(() => {});
     hybridAPI.syncTablesFromCloud(outletId).catch(() => {});
   }, [outletId, isOnline]);
@@ -608,6 +635,9 @@ export default function POSPage() {
       // table_id, so sending it is harmless there.
       table_number: selectedTable?.table_number ?? null,
       customer_id: selectedCustomer?.id || null,
+      customer_name: selectedCustomer?.full_name || selectedCustomer?.name || null,
+      customer_phone: selectedCustomer?.phone || null,
+      table_number: selectedTable?.table_number ?? null,
       notes: orderNotes || null,
       status: status,
       items: cart.map((c) => ({
@@ -618,6 +648,7 @@ export default function POSPage() {
         // trusts unit_price verbatim — omitting variant_price undercounts the bill
         // AND (because sync trusts the device grand_total) corrupts the cloud.
         unit_price: Number(c.base_price) + Number(c.variant_price || 0),
+        gst_rate: c.gst_rate,
         variant_id: c.variant_id,
         quantity: c.quantity,
         addons: c.addons || [],
@@ -625,12 +656,14 @@ export default function POSPage() {
       })),
       covers,
       // Include discount info (BOGO or manager discount) so backend records the correct total
-      discount_type: discount?.type || null,
-      discount_value: discount?.value || 0,
-      discount_reason: discount?.reason || null,
+      discount_type: isCompMode ? 'percentage' : (discount?.type || null),
+      discount_value: isCompMode ? 100 : (discount?.value || 0),
+      discount_reason: isCompMode ? (compReason || 'Complimentary') : (discount?.reason || null),
+      coupon_code: discount?.coupon_code || null,
+      manager_pin: discount?.manager_pin || null,
     };
 
-    if (IS_ELECTRON && !isOnline) {
+    if (!isOnline) {
       // Offline: create order in local SQLite
       const result = await hybridAPI.createOrder(orderPayload);
       const orderData = result?.id ? result : { id: result, ...orderPayload };
@@ -650,7 +683,7 @@ export default function POSPage() {
       // Write the order to local SQLite; syncEngine pushes it up when back online.
       // Real HTTP errors (err.response present) are re-thrown so their specific
       // message still surfaces, and the browser (non-Electron) path is untouched.
-      if (IS_ELECTRON && isNetworkError(err)) {
+      if (isNetworkError(err)) {
         const result = await hybridAPI.createOrder(orderPayload);
         const orderData = result?.id ? result : { id: result, ...orderPayload };
         setTempOrderId(orderData.id);
@@ -676,7 +709,7 @@ export default function POSPage() {
         dispatch(clearCart());
         setTempOrderId(null);
       } else {
-        if (IS_ELECTRON && !isOnline) {
+        if (!isOnline) {
           await hybridAPI.generateKOT(order.id);
         } else {
           await api.post(`/orders/${order.id}/kot`, { outlet_id: outletId });
@@ -686,12 +719,28 @@ export default function POSPage() {
         setTempOrderId(null);
       }
       setIsCompMode(false);
-    } catch (error) { toast.error(error.message); }
+    } catch (error) { toast.error(errorMessage(error, 'Could not create the order.')); }
   };
 
   const handlePunchKOT = async () => {
     if (cart.length === 0) return toast.error('Cart is empty');
     if (!ensureTableSelected()) return;
+
+    // Snapshot for the paper KOT before the cart is cleared on success.
+    // "PUNCH KOT & PRINT" must actually print on web (browser print via
+    // PrintService); Electron handles thermal printing in its own path.
+    const kotSnapshot = cart.map(c => ({ name: c.name, quantity: c.quantity, notes: c.notes || null }));
+    const kotTable = selectedTable?.table_number;
+    const kotCovers = covers;
+    const printPaperKOT = (orderId) => {
+      if (IS_ELECTRON || !isOnline) return; // bridge/local engine already printed the KOT
+      PrintService.printKOT(
+        { order_number: orderId ? String(orderId).slice(0, 8) : '', table: { table_number: kotTable ?? 'N/A' }, covers: kotCovers },
+        kotSnapshot,
+        null,
+        { name: user?.outlet_name || 'Kitchen' },
+      ).catch(() => toast.error('KOT sent to kitchen display, but paper KOT print failed — check printer/browser print settings.', { duration: 6000 }));
+    };
 
     // ── FAST PATH: new order — single combined punch-kot call ──────────────
     // Correctness over "fire-and-forget": we keep the cart until the server
@@ -699,7 +748,7 @@ export default function POSPage() {
     // order (addToCart merges by item+variant+addons). The combined endpoint is
     // sub-second, so awaiting it still feels fast — and the button shows a
     // loading state via `punching` so it can't be double-fired.
-    if (!tempOrderId && !(IS_ELECTRON && !isOnline)) {
+    if (!tempOrderId && !(!isOnline)) {
       if (punching) return; // guard against double-tap
       setPunching(true);
       // Instant feedback: the loading toast appears the moment the button is pressed and
@@ -717,7 +766,8 @@ export default function POSPage() {
         items: cart.map(c => ({
           menu_item_id: c.menu_item_id,
           menu_item_name: c.name,
-          unit_price: Number(c.base_price),
+          unit_price: Number(c.base_price) + Number(c.variant_price || 0),
+          gst_rate: c.gst_rate,
           variant_id: c.variant_id,
           quantity: c.quantity,
           addons: c.addons || [],
@@ -727,6 +777,8 @@ export default function POSPage() {
         discount_type: discount?.type || null,
         discount_value: discount?.value || 0,
         discount_reason: discount?.reason || null,
+        coupon_code: discount?.coupon_code || null,
+        manager_pin: discount?.manager_pin || null,
       };
 
       // Shared post-success cleanup. Used by BOTH the online success path and the
@@ -734,6 +786,7 @@ export default function POSPage() {
       // clean state (cart cleared, table released) as a normal punch.
       const finishPunch = (orderId, toastMsg) => {
         toast.success(toastMsg, { id: sendingToast, duration: 2000 });
+        printPaperKOT(orderId);
         dispatch(clearCart());
         setGratuity(0);
         setAppliedLoyaltyPoints(0);
@@ -791,7 +844,7 @@ export default function POSPage() {
         // Real HTTP errors (err.response present, e.g. 409 table occupied) skip
         // this and keep showing their specific message. Browser (non-Electron)
         // is untouched — the fallback is gated on IS_ELECTRON.
-        if (IS_ELECTRON && isNetworkError(err)) {
+        if (isNetworkError(err)) {
           try {
             const offlineOrder = await hybridAPI.createOrder(payload);
             const offlineOrderId = offlineOrder?.id;
@@ -822,7 +875,7 @@ export default function POSPage() {
       // because we started offline, or a cloud call network-errored mid-flow. It
       // drives the KOT branch (keep the whole flow local once we've gone offline)
       // and the final toast.
-      let usedOffline = IS_ELECTRON && !isOnline;
+      let usedOffline = !isOnline;
 
       // Writes the current cart's items into a local SQLite order. Shared by the
       // pure-offline branch and the online→offline network-error fallback.
@@ -832,7 +885,8 @@ export default function POSPage() {
             order_id: oid,
             menu_item_id: c.menu_item_id,
             menu_item_name: c.name,
-            unit_price: Number(c.base_price),
+            unit_price: Number(c.base_price) + Number(c.variant_price || 0),
+            gst_rate: c.gst_rate,
             variant_id: c.variant_id,
             quantity: c.quantity,
             addons: c.addons || [],
@@ -843,7 +897,7 @@ export default function POSPage() {
 
       let orderId = tempOrderId;
       if (!orderId) {
-        if (IS_ELECTRON && !isOnline) {
+        if (!isOnline) {
           const order = await handleCreateOrderCore('created');
           orderId = order?.id;
           if (!orderId) return toast.error('Failed to create order. Please try again.');
@@ -851,7 +905,7 @@ export default function POSPage() {
         }
       } else {
         // Add items to existing order
-        if (IS_ELECTRON && !isOnline) {
+        if (!isOnline) {
           await addItemsToSqlite(orderId);
         } else {
           try {
@@ -868,7 +922,7 @@ export default function POSPage() {
             // Backend briefly unreachable → write the added items to local SQLite
             // instead so the round is never lost. Real HTTP errors re-throw and
             // keep their specific message; browser (non-Electron) is untouched.
-            if (IS_ELECTRON && isNetworkError(err)) {
+            if (isNetworkError(err)) {
               await addItemsToSqlite(orderId);
               usedOffline = true;
             } else { throw err; }
@@ -883,12 +937,15 @@ export default function POSPage() {
           toast.error(kotResult.error || 'No pending items for KOT');
           return;
         }
+        if (kotResult?.print && !kotResult.print.ok) {
+          toast.error('KOT saved offline but printing failed — tell the kitchen / reprint from KDS.', { duration: 6000 });
+        }
       } else {
         try {
           await api.post(`/orders/${orderId}/kot`, { outlet_id: outletId });
         } catch (err) {
           // Backend blip on the KOT call → generate it locally instead.
-          if (IS_ELECTRON && isNetworkError(err)) {
+          if (isNetworkError(err)) {
             const kotResult = await hybridAPI.generateKOT(orderId);
             if (kotResult && !kotResult.success) {
               toast.error(kotResult.error || 'No pending items for KOT');
@@ -902,6 +959,7 @@ export default function POSPage() {
       // Offline UX is identical to online — same success toast, no "Saved offline"
       // dead-end. The global OnlineStatusBar already signals offline + queued.
       toast.success('🚀 Sent to Kitchen!');
+      printPaperKOT(orderId);
       dispatch(clearCart());
       if (!selectedTable) {
         setTempOrderId(null);
@@ -910,7 +968,7 @@ export default function POSPage() {
       queryClient.invalidateQueries({ queryKey: ['running-orders'] });
       queryClient.invalidateQueries({ queryKey: ['kds-kots'] });
       queryClient.invalidateQueries({ queryKey: ['tables', outletId] });
-    } catch (err) { toast.error(err.message); }
+    } catch (err) { toast.error(errorMessage(err, 'Could not send the order to the kitchen.')); }
   };
 
   const handleGenerateBill = async () => {
@@ -929,7 +987,7 @@ export default function POSPage() {
     const billingToast = toast.loading('Generating bill…');
     try {
       let billData;
-      if (IS_ELECTRON && !isOnline) {
+      if (!isOnline) {
         billData = await hybridAPI.generateBill(orderId);
       } else {
         try {
@@ -939,7 +997,7 @@ export default function POSPage() {
           // Backend briefly unreachable → bill from the local SQLite engine so a
           // blip never blocks billing. Real HTTP errors re-throw and keep their
           // specific message; browser (non-Electron) is untouched.
-          if (IS_ELECTRON && isNetworkError(err)) {
+          if (isNetworkError(err)) {
             billData = await hybridAPI.generateBill(orderId);
           } else { throw err; }
         }
@@ -948,8 +1006,12 @@ export default function POSPage() {
       if (billData?.grand_total != null) setServerOrderTotal(Number(billData.grand_total));
       setIsBilled(true);
       setShowBillPreview(true);
-      toast.success('Bill Generated!', { id: billingToast });
-    } catch (err) { toast.error(err.message, { id: billingToast }); }
+      if (billData?.print && !billData.print.ok) {
+        toast.error(`Bill generated${billData.__offline ? ' offline' : ''}, but printing failed — use Print Bill to retry.`, { id: billingToast, duration: 6000 });
+      } else {
+        toast.success(billData?.__offline ? 'Bill generated offline — queued to sync' : 'Bill Generated!', { id: billingToast });
+      }
+    } catch (err) { toast.error(errorMessage(err, 'Could not generate the bill.'), { id: billingToast }); }
     finally { setBilling(false); }
   };
 
@@ -995,7 +1057,7 @@ export default function POSPage() {
       // Only orders that were actually created on the server need a cancel call; a
       // not-yet-punched cart is just cleared locally. Either way the cart empties.
       if (tempOrderId) {
-        if (IS_ELECTRON && !isOnline) {
+        if (!isOnline) {
           // Offline: void locally (cancels order + frees table + synced=0).
           await hybridAPI.voidOrder(tempOrderId, reason);
         } else {
@@ -1004,7 +1066,7 @@ export default function POSPage() {
           } catch (err) {
             // Backend briefly unreachable → void locally so the terminal never blocks.
             // Real HTTP errors re-throw; browser (non-Electron) is untouched.
-            if (IS_ELECTRON && isNetworkError(err)) {
+            if (isNetworkError(err)) {
               await hybridAPI.voidOrder(tempOrderId, reason);
             } else { throw err; }
           }
@@ -1019,13 +1081,14 @@ export default function POSPage() {
       resetPOS();
       setShowCancelOrder(false);
     } catch (err) {
-      toast.error(err?.response?.data?.message || err.message || 'Could not cancel order');
+      toast.error(errorMessage(err, 'Could not cancel order'));
     }
   };
 
   const handleBogo = () => {
-    // Toggle off if already active
-    if (discount?.type === 'bogo') {
+    // Toggle off if already active (staged as flat with a BOGO reason —
+    // the backend only accepts percentage/flat discount_type)
+    if (discount?.type === 'bogo' || /^BOGO:/.test(discount?.reason || '')) {
       dispatch(setDiscount({ type: null, value: 0, reason: '' }));
       toast.success('BOGO removed');
       return;
@@ -1049,7 +1112,7 @@ export default function POSPage() {
     const freeItemName = freeItem.variant_name
       ? `${freeItem.name} (${freeItem.variant_name})`
       : freeItem.name;
-    dispatch(setDiscount({ type: 'bogo', value: cheapestUnitPrice, reason: `BOGO: ${freeItemName} free` }));
+    dispatch(setDiscount({ type: 'flat', value: cheapestUnitPrice, reason: `BOGO: ${freeItemName} free` }));
     toast.success(`BOGO applied — ${freeItemName} is free!`);
   };
 
@@ -1058,7 +1121,7 @@ export default function POSPage() {
     if (table.status === 'occupied' && table.orders?.[0]) {
       try {
         let order;
-        if (IS_ELECTRON && !isOnline) {
+        if (!isOnline) {
           order = await hybridAPI.getOrder(table.orders[0].id);
         } else {
           const res = await api.get(`/orders/${table.orders[0].id}`);
@@ -1135,9 +1198,11 @@ export default function POSPage() {
   const processManagerAction = async () => {
     if(!managerPin) return toast.error('PIN is required');
     try {
-      if (IS_ELECTRON && !isOnline) {
-        // Offline: accept PIN locally (manager override)
-        toast('Offline: PIN accepted locally', { icon: '🔑' });
+      if (!isOnline) {
+        // A PIN cannot be verified offline — accepting any PIN would fake
+        // manager authorisation. Block honestly; comp/discount-by-PIN
+        // resumes on reconnect.
+        return toast.error('Manager PIN cannot be verified offline. Reconnect to authorise this.', { duration: 5000 });
       } else {
         await api.post('/staff/verify-pin', { pin: managerPin, outlet_id: outletId });
       }
@@ -1155,6 +1220,36 @@ export default function POSPage() {
     }
   };
 
+  // Fire KOT for a just-created order during payment. A failure here must
+  // NEVER be silent: a paid order that never reaches the kitchen is a
+  // launch-blocking defect. Warn visibly and offer a one-tap retry.
+  const fireKOTOrWarn = async (orderId) => {
+    const attempt = async () => {
+      if (!isOnline) await hybridAPI.generateKOT(orderId);
+      else await api.post(`/orders/${orderId}/kot`, { outlet_id: outletId });
+    };
+    try {
+      await attempt();
+    } catch (err) {
+      toast.error('⚠️ KOT may not have reached the kitchen! Check the kitchen display.', { duration: 8000 });
+      toast((t) => (
+        <span className="flex items-center gap-3 text-sm">
+          Kitchen ticket failed for this order.
+          <button
+            className="font-bold underline"
+            onClick={async () => {
+              toast.dismiss(t.id);
+              try { await attempt(); toast.success('KOT sent to kitchen ✓'); }
+              catch { toast.error('KOT retry failed — tell the kitchen manually and check KDS.', { duration: 8000 }); }
+            }}
+          >
+            Retry KOT
+          </button>
+        </span>
+      ), { duration: 15000 });
+    }
+  };
+
   const handlePayment = async () => {
     if (cart.length === 0 && !tempOrderId) return toast.error('Cart is empty');
     if (paymentMethod === 'due' && !selectedCustomer) return toast.error('Customer required for Due');
@@ -1164,16 +1259,19 @@ export default function POSPage() {
       if (!orderId) {
         const order = await handleCreateOrderCore('created');
         orderId = order.id;
-        if (IS_ELECTRON && !isOnline) {
-          await hybridAPI.generateKOT(orderId).catch(() => {});
-        } else {
-          await api.post(`/orders/${orderId}/kot`, { outlet_id: outletId }).catch(() => {});
-        }
+        await fireKOTOrWarn(orderId);
       }
 
       const payAmt = paymentMethod === 'part' ? Number(partPaymentAmount) : (billedOrder?.grand_total || cartTotals.total);
-      if (IS_ELECTRON && !isOnline) {
-        await hybridAPI.processPayment(orderId, { method: paymentMethod, amount: payAmt });
+      if (!isOnline) {
+        const r = await hybridAPI.processPayment(orderId, {
+          method: paymentMethod === 'part' ? 'cash' : paymentMethod, amount: payAmt,
+        });
+        if (r && r.closed === false) {
+          setTempOrderId(orderId); setBalanceDue(r.balance_due);
+          toast.success(`Part payment recorded offline — ${symbol}${r.balance_due} remaining`);
+          setShowPayment(false); return;
+        }
       } else {
         try {
           await api.post(`/orders/${orderId}/payment`, { method: paymentMethod, amount: payAmt });
@@ -1181,7 +1279,7 @@ export default function POSPage() {
           // Backend briefly unreachable → record the payment in local SQLite so a
           // blip never blocks the sale. Real HTTP errors re-throw and keep their
           // specific message; browser (non-Electron) is untouched.
-          if (IS_ELECTRON && isNetworkError(err)) {
+          if (isNetworkError(err)) {
             await hybridAPI.processPayment(orderId, { method: paymentMethod, amount: payAmt });
           } else { throw err; }
         }
@@ -1191,7 +1289,7 @@ export default function POSPage() {
       dispatch(clearCart());
       setShowPayment(false);
       setTempOrderId(null);
-    } catch (err) { toast.error(err.message || 'Payment failed'); }
+    } catch (err) { toast.error(errorMessage(err, 'Payment failed')); }
   };
 
   const executeTableAction = async (targetTableId) => {
@@ -1221,20 +1319,20 @@ export default function POSPage() {
      };
      try {
        if (tableSelectMode === 'transfer') {
-         if (IS_ELECTRON && !isOnline) {
+         if (!isOnline) {
            await hybridAPI.transferTable(tempOrderId, targetTableId);
          } else {
            try {
-             await api.post(`/orders/${tempOrderId}/transfer-table`, { new_table_id: targetTableId });
+             await api.post(`/orders/${tempOrderId}/transfer-table`, { target_table_id: targetTableId });
            } catch (err) {
-             if (IS_ELECTRON && isNetworkError(err)) {
+             if (isNetworkError(err)) {
                await hybridAPI.transferTable(tempOrderId, targetTableId);
              } else { throw err; }
            }
          }
          toast.success('Table Transferred');
        } else if (tableSelectMode === 'merge') {
-         if (IS_ELECTRON && !isOnline) {
+         if (!isOnline) {
            const targetOrderId = resolveTargetOrderId();
            if (!targetOrderId) return toast.error('No order on that table to merge with');
            await hybridAPI.mergeOrders(tempOrderId, targetOrderId);
@@ -1242,7 +1340,7 @@ export default function POSPage() {
            try {
              await api.post(`/orders/${tempOrderId}/merge`, { target_order_id: 'auto' });
            } catch (err) {
-             if (IS_ELECTRON && isNetworkError(err)) {
+             if (isNetworkError(err)) {
                const targetOrderId = resolveTargetOrderId();
                if (!targetOrderId) return toast.error('No order on that table to merge with');
                await hybridAPI.mergeOrders(tempOrderId, targetOrderId);
@@ -1257,11 +1355,17 @@ export default function POSPage() {
        queryClient.invalidateQueries({ queryKey: ['running-orders'] });
        queryClient.invalidateQueries({ queryKey: ['kds-kots'] });
        queryClient.invalidateQueries({ queryKey: ['tables', outletId] });
-     } catch(e) { toast.error(e.message); }
+     } catch(e) { toast.error(errorMessage(e)); }
   };
 
   return (
     <div className="flex gap-4 h-[calc(100vh-7rem)] animate-fade-in relative overflow-hidden">
+      {!isOnline && (
+        <div role="status" className="absolute top-0 left-1/2 -translate-x-1/2 z-40 px-3 py-1 rounded-b-xl text-[11px] font-bold"
+          style={{ background: '#b45309', color: '#fff' }}>
+          OFFLINE — orders, KOT, bill &amp; cash/UPI are saved on this device and will sync on reconnect
+        </div>
+      )}
       {/* Table Select Overlay — refined: zone-grouped, status-aware ───── */}
       {tableSelectMode && (() => {
         const modeTitle = {
@@ -1413,8 +1517,8 @@ export default function POSPage() {
         {/* Search + Controls */}
         <div className="flex flex-col gap-2 mb-4">
           {/* Row 1: Search (full width) + voice + shortcode */}
-          <div className="flex items-center gap-2 relative">
-            <div className="relative flex-1">
+          <div className="flex items-center gap-2 relative flex-wrap">
+            <div className="relative flex-1 min-w-[180px]">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4" style={{ color: 'var(--text-secondary)' }} />
               <input
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl text-sm border outline-none"
@@ -1424,6 +1528,7 @@ export default function POSPage() {
                 onChange={(e) => setSearch(e.target.value)}
                 autoComplete="off"
                 name="pos-search"
+                aria-label="Search menu items by name"
               />
             </div>
             <input
@@ -1436,6 +1541,7 @@ export default function POSPage() {
               onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddByShortCodes(); } }}
               autoComplete="off"
               name="pos-shortcode"
+              aria-label="Add items by short code, comma separated"
             />
             <button
               type="button"
@@ -1448,6 +1554,11 @@ export default function POSPage() {
             </button>
             <button
               onClick={() => {
+                if (!isOnline) {
+                  setShowVoiceInput(true);
+                  toast('Voice AI needs internet — type short codes (e.g. DM, KP) instead', { icon: '⌨️', duration: 4000 });
+                  return;
+                }
                 // In Electron (desktop app) speech recognition isn't available —
                 // open the text input as a fallback instead.
                 if (!voice.supported) {
@@ -1507,11 +1618,11 @@ export default function POSPage() {
             )}
             {/* View mode toggle */}
             <div className="flex rounded-xl p-1 gap-1 border shrink-0" style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}>
-              <button onClick={() => setViewMode('menu')} title="Menu View"
+              <button type="button" aria-label="Menu view" aria-pressed={viewMode === 'menu'} onClick={() => setViewMode('menu')} title="Menu View"
                 className={`p-2 rounded-lg transition-all ${viewMode === 'menu' ? 'tab-btn-active' : 'text-surface-400 hover:text-white'}`}>
                 <Utensils className="w-4 h-4" />
               </button>
-              <button onClick={() => setViewMode('tables')} title="Table View"
+              <button type="button" aria-label="Table view" aria-pressed={viewMode === 'tables'} onClick={() => setViewMode('tables')} title="Table View"
                 className={`p-2 rounded-lg transition-all ${viewMode === 'tables' ? 'tab-btn-active' : 'text-surface-400 hover:text-white'}`}>
                 <LayoutGrid className="w-4 h-4" />
               </button>
@@ -1532,7 +1643,7 @@ export default function POSPage() {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && voiceText.trim() && !voice.isThinking) {
                       if (tryShortCodeAdd(voiceText.trim())) { setVoiceText(''); return; }
-                      voice.sendToLLM(voiceText.trim());
+                      (isOnline ? voice.sendToLLM(voiceText.trim()) : toast.error('AI order parsing needs internet — use short codes offline')) ;
                       setVoiceText('');
                     }
                   }}
@@ -1541,7 +1652,7 @@ export default function POSPage() {
                 />
               </div>
               <button
-                onClick={() => { if (voiceText.trim()) { if (tryShortCodeAdd(voiceText.trim())) { setVoiceText(''); return; } voice.sendToLLM(voiceText.trim()); setVoiceText(''); } }}
+                onClick={() => { if (voiceText.trim()) { if (tryShortCodeAdd(voiceText.trim())) { setVoiceText(''); return; } (isOnline ? voice.sendToLLM(voiceText.trim()) : toast.error('AI order parsing needs internet — use short codes offline')) ; setVoiceText(''); } }}
                 disabled={!voiceText.trim() || voice.isThinking}
                 className="px-4 py-2.5 rounded-xl text-sm font-bold shrink-0 transition-all flex items-center gap-1.5"
                 style={{
@@ -1759,10 +1870,10 @@ export default function POSPage() {
                    })} className="p-1.5 hover:text-white text-surface-400 disabled:opacity-50 disabled:cursor-not-allowed" title="Merge"><Combine className="w-4 h-4"/></button>
                  </>
                )}
-               <button onClick={() => setShowCovers(!showCovers)} className={`p-1.5 rounded-lg ${showCovers ? 'tab-btn-active' : 'text-surface-400 hover:text-white'}`}><Users className="w-4 h-4" /></button>
-               <button onClick={() => setShowNotes(!showNotes)} className={`p-1.5 rounded-lg ${showNotes || orderNotes ? 'tab-btn-active' : 'text-surface-400 hover:text-white'}`}><ClipboardList className="w-4 h-4" /></button>
-               <button onClick={() => setShowCustomerSearch(!showCustomerSearch)} className={`p-1.5 rounded-lg ${selectedCustomer ? 'bg-success-500 text-white' : 'text-surface-400 hover:text-white'}`}><UserPlus className="w-4 h-4" /></button>
-               <button onClick={() => {dispatch(clearCart()); setIsCompMode(false); setTempOrderId(null); setGratuity(0); setAppliedLoyaltyPoints(0); setAppliedLoyaltyDiscount(0);}} className="p-1.5 text-surface-400 hover:text-red-400"><Trash2 className="w-4 h-4"/></button>
+               <button type="button" aria-label="Set covers (guest count)" aria-expanded={showCovers} onClick={() => setShowCovers(!showCovers)} className={`p-1.5 rounded-lg ${showCovers ? 'tab-btn-active' : 'text-surface-400 hover:text-white'}`}><Users className="w-4 h-4" /></button>
+               <button type="button" aria-label="Order notes" aria-expanded={showNotes} onClick={() => setShowNotes(!showNotes)} className={`p-1.5 rounded-lg ${showNotes || orderNotes ? 'tab-btn-active' : 'text-surface-400 hover:text-white'}`}><ClipboardList className="w-4 h-4" /></button>
+               <button type="button" aria-label="Attach customer" aria-expanded={showCustomerSearch} onClick={() => setShowCustomerSearch(!showCustomerSearch)} className={`p-1.5 rounded-lg ${selectedCustomer ? 'bg-success-500 text-white' : 'text-surface-400 hover:text-white'}`}><UserPlus className="w-4 h-4" /></button>
+               <button type="button" aria-label="Clear cart" onClick={() => {dispatch(clearCart()); setIsCompMode(false); setTempOrderId(null); setGratuity(0); setAppliedLoyaltyPoints(0); setAppliedLoyaltyDiscount(0);}} className="p-1.5 text-surface-400 hover:text-red-400"><Trash2 className="w-4 h-4"/></button>
              </div>
            </div>
            
@@ -1869,9 +1980,9 @@ export default function POSPage() {
                 <p className="text-xs text-surface-500 mt-0.5">{symbol}{(Number(item.base_price) + (item.variant_price || 0)).toFixed(0)} × {item.quantity}</p>
               </div>
               <div className="flex items-center gap-1">
-                <button onClick={() => dispatch(updateCartQuantity({ index: i, quantity: item.quantity - 1 }))} className="w-6 h-6 rounded bg-surface-700 text-surface-300 hover:bg-surface-600 flex items-center justify-center"><Minus className="w-3 h-3" /></button>
+                <button aria-label={`Decrease quantity of ${item.name}`} onClick={() => dispatch(updateCartQuantity({ index: i, quantity: item.quantity - 1 }))} className="w-6 h-6 rounded bg-surface-700 text-surface-300 hover:bg-surface-600 flex items-center justify-center"><Minus className="w-3 h-3" /></button>
                 <span className="w-6 text-center text-sm font-bold">{item.quantity}</span>
-                <button onClick={() => dispatch(updateCartQuantity({ index: i, quantity: item.quantity + 1 }))} className="w-6 h-6 rounded bg-surface-700 text-surface-300 hover:bg-surface-600 flex items-center justify-center"><Plus className="w-3 h-3" /></button>
+                <button aria-label={`Increase quantity of ${item.name}`} onClick={() => dispatch(updateCartQuantity({ index: i, quantity: item.quantity + 1 }))} className="w-6 h-6 rounded bg-surface-700 text-surface-300 hover:bg-surface-600 flex items-center justify-center"><Plus className="w-3 h-3" /></button>
               </div>
               <p className={`text-sm font-semibold w-16 text-right ${isCompMode ? 'text-success-500 line-through' : 'text-white'}`}>
                 {symbol}{((Number(item.base_price || 0) + Number(item.variant_price || 0)) * item.quantity).toFixed(0)}
@@ -1897,14 +2008,14 @@ export default function POSPage() {
                  <button onClick={async () => {
                    try {
                      let order;
-                     if (IS_ELECTRON && !isOnline) {
+                     if (!isOnline) {
                        order = await hybridAPI.getOrder(tempOrderId);
                      } else {
                        try {
                          const res = await api.get(`/orders/${tempOrderId}`);
                          order = res.data?.data ?? res.data;
                        } catch (err) {
-                         if (IS_ELECTRON && isNetworkError(err)) {
+                         if (isNetworkError(err)) {
                            order = await hybridAPI.getOrder(tempOrderId);
                          } else { throw err; }
                        }
@@ -1923,6 +2034,7 @@ export default function POSPage() {
                <button
                  disabled={actionBusy}
                  onClick={() => runDraftAction(async () => {
+                   if (!isOnline) return toast.error('eBill (WhatsApp/SMS/email) needs internet. Print the bill instead.', { duration: 5000 });
                    try {
                      let orderId = tempOrderId;
                      if (!orderId) {
@@ -1932,7 +2044,7 @@ export default function POSPage() {
                        setTempOrderId(orderId);
                      }
                      setShowEbill(true);
-                   } catch (e) { toast.error(e.message || 'Failed to prepare eBill'); }
+                   } catch (e) { toast.error(errorMessage(e, 'Failed to prepare eBill')); }
                  })}
                  className="py-2 rounded-lg flex flex-col items-center justify-center gap-1 bg-surface-700 hover:bg-brand-500 hover:text-white text-surface-300 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                >
@@ -1958,7 +2070,10 @@ export default function POSPage() {
             </button>
 
             {/* Loyalty Redemption */}
-            {selectedCustomer && (
+            {selectedCustomer && !isOnline && (
+              <p className="mb-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>⭐ Loyalty redemption unavailable offline (balance cannot be verified).</p>
+            )}
+            {selectedCustomer && isOnline && (
               <div className="mb-2">
                 <LoyaltyRedemption
                   customer={selectedCustomer}
@@ -1978,6 +2093,7 @@ export default function POSPage() {
                 gratuity={gratuity}
                 onGratuityChange={setGratuity}
                 isAU={isAU}
+                serviceChargePct={Number(outletSettings?.service_charge_pct) || 0}
               />
             </div>
 
@@ -2055,6 +2171,7 @@ export default function POSPage() {
             {billedOrder?.is_paid && (
               <button
                 onClick={async () => {
+                  if (!isOnline) return toast.error('Refunds need internet (gateway/ledger). Reconnect to process this refund.', { duration: 5000 });
                   setCurrentOrderForModal(billedOrder);
                   setShowRefund(true);
                 }}
@@ -2299,21 +2416,40 @@ export default function POSPage() {
           if (!orderId) {
             const order = await handleCreateOrderCore('created');
             orderId = order.id;
-            if (IS_ELECTRON && !isOnline) {
-              await hybridAPI.generateKOT(orderId).catch(() => {});
-            } else {
-              await api.post(`/orders/${orderId}/kot`, { outlet_id: outletId }).catch(() => {});
+            await fireKOTOrWarn(orderId);
+          }
+          // Gratuity/service charge shown in payableAmount must exist on the
+          // server bill before paying, else payment amount != amount owed.
+          if (appliedLoyaltyPoints > 0 && !isOnline) {
+            throw new Error('Loyalty points cannot be redeemed offline (balance cannot be verified). Remove loyalty or reconnect.');
+          }
+          if (gratuity > 0) {
+            if (!isOnline) await hybridAPI.addGratuity(orderId, gratuity);
+            else {
+              try { await api.post(`/orders/${orderId}/tip`, { amount: gratuity }); }
+              catch (err) { if (isNetworkError(err)) await hybridAPI.addGratuity(orderId, gratuity); else throw err; }
             }
           }
 
           // ── Part payment → multi-tender endpoint. Records one tender; the order
           //    stays open until the balance is covered, then auto-finalises. ──
           if (method === 'part') {
-            const res = await api.post(`/orders/${orderId}/tender`, {
-              method: meta?.partMethod || 'cash',
-              amount: paidAmount,
-            });
-            const data = res?.data || {};
+            let data;
+            if (!isOnline) {
+              data = await hybridAPI.processPayment(orderId, { method: meta?.partMethod || 'cash', amount: paidAmount });
+            } else {
+              try {
+                const res = await api.post(`/orders/${orderId}/tender`, {
+                  method: meta?.partMethod || 'cash',
+                  amount: paidAmount,
+                  loyalty_points_redeem: appliedLoyaltyPoints || 0,
+                });
+                data = res?.data || {};
+              } catch (err) {
+                if (!isNetworkError(err)) throw err;
+                data = await hybridAPI.processPayment(orderId, { method: meta?.partMethod || 'cash', amount: paidAmount });
+              }
+            }
             if (data.closed) {
               toast.success('Payment Completed ✓');
             } else {
@@ -2326,28 +2462,30 @@ export default function POSPage() {
             }
           } else {
             const METHOD_MAP = { cash: 'cash', upi: 'upi_razorpay', card: 'card_pine_labs', due: 'due' };
-            if (IS_ELECTRON && !isOnline) {
+            if (!isOnline) {
               await hybridAPI.processPayment(orderId, {
-                method: METHOD_MAP[method] || method,
+                method: method === 'upi' ? 'upi' : (METHOD_MAP[method] || method),
                 amount: paidAmount,
+                payment_note: method === 'upi' ? 'offline_manual_upi_confirmed_by_cashier' : undefined,
               });
             } else {
               try {
                 await api.post(`/orders/${orderId}/payment`, {
                   method: METHOD_MAP[method] || method,
                   amount: paidAmount,
-                  // Gateway/terminal reference (Razorpay payment id, Tyro
-                  // transactionReference, …). The schema's field is
-                  // transaction_id — it lands on Payment.transaction_id so
-                  // settlement reconciliation can pair the payment with its
-                  // terminal transaction.
-                  transaction_id: razorpayId || undefined,
+                  // Only real Razorpay ids are verified server-to-server. Terminal
+                  // references (Tyro/Square) go to transaction_id so settlement
+                  // reconciliation can pair the payment with its terminal txn.
+                  ...(String(razorpayId || '').startsWith('pay_')
+                    ? { razorpay_payment_id: razorpayId }
+                    : { transaction_id: razorpayId || undefined }),
+                  loyalty_points_redeem: appliedLoyaltyPoints || 0,
                 });
               } catch (err) {
                 // Backend briefly unreachable → record the payment in local SQLite
                 // so a blip never blocks the sale. Real HTTP errors re-throw (the
                 // modal surfaces them); browser (non-Electron) is untouched.
-                if (IS_ELECTRON && isNetworkError(err)) {
+                if (isNetworkError(err)) {
                   await hybridAPI.processPayment(orderId, {
                     method: METHOD_MAP[method] || method,
                     amount: paidAmount,
@@ -2355,7 +2493,7 @@ export default function POSPage() {
                 } else { throw err; }
               }
             }
-            toast.success('Payment Completed ✓');
+            toast.success(!isOnline ? 'Payment recorded offline — queued to sync ✓' : 'Payment Completed ✓');
           }
 
           dispatch(clearCart());
@@ -2391,7 +2529,11 @@ export default function POSPage() {
           hasKots={tempOrderId && cart.length === 0} // Simplification: if cart is empty but order exists, assume KOTs sent
         />
       )}
-      {showBillPreview && <BillPreviewModal isOpen={showBillPreview} onClose={() => setShowBillPreview(false)} order={billedOrder} onPrint={() => { toast.success('Printing to Thermal...'); setShowBillPreview(false); }} />}
+      {showBillPreview && <BillPreviewModal isOpen={showBillPreview} onClose={() => setShowBillPreview(false)} order={billedOrder} onPrint={() => {
+        PrintService.printBill(billedOrder, { name: user?.outlet_name || 'Restaurant', gstin: user?.gstin, region: isAU ? 'AU' : 'IN' })
+          .then(() => setShowBillPreview(false))
+          .catch(() => toast.error('Print failed — check printer/browser print settings. Bill preview kept open.'));
+      }} />}
       
       {selectedItemForModifiers && (
         <ModifierModal

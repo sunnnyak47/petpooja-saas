@@ -1,5 +1,5 @@
 /**
- * Dashboard — MS-RM Owner
+ * Dashboard — MSRM Owner
  * Web-aligned theme via useTheme() (light + dark aware, tenant-brandable)
  * Web-compatible (expo start --web) · Mobile-first 390px viewport
  * No Gesture.Pan / GestureHandlerRootView — uses TouchableOpacity press effects
@@ -167,14 +167,15 @@ function TakeOrderBox({ totalOrders, pendingOrders, avgOrderValue }) {
 }
 
 // ─── Hero Revenue Card ────────────────────────────────────────────────────────
-function HeroRevenueCard({ revenue, totalOrders, avgOrderValue, revenueGrowth, hourlyRevenue }) {
+function HeroRevenueCard({ revenue, totalOrders, avgOrderValue, completedOrders, revenueGrowth, hourlyRevenue }) {
   const { colors, styles } = useThemedStyles();
   const { symbol } = useCurrency();
   const displayRevenue = useCounter(revenue, 1400);
   const displayOrders = useCounter(totalOrders, 1000);
   const displayAvg = useCounter(Math.round(avgOrderValue), 1200);
 
-  const isPositive = revenueGrowth >= 0;
+  const hasGrowth = revenueGrowth != null && Number.isFinite(Number(revenueGrowth));
+  const isPositive = hasGrowth && Number(revenueGrowth) >= 0;
   const isEmpty = !revenue && !totalOrders;
 
   return (
@@ -187,10 +188,10 @@ function HeroRevenueCard({ revenue, totalOrders, avgOrderValue, revenueGrowth, h
         <Text style={styles.heroRevenue}>
           {symbol}{displayRevenue.toLocaleString('en-IN')}
         </Text>
-        {!isEmpty && (
+        {!isEmpty && hasGrowth && (
           <View style={styles.growthBadge}>
             <Text style={styles.growthText}>
-              {isPositive ? '+' : ''}{revenueGrowth.toFixed(1)}%
+              {isPositive ? '+' : ''}{Number(revenueGrowth).toFixed(1)}%
             </Text>
           </View>
         )}
@@ -216,10 +217,19 @@ function HeroRevenueCard({ revenue, totalOrders, avgOrderValue, revenueGrowth, h
         </View>
         <View style={styles.heroStatDivider} />
         <View style={styles.heroStatItem}>
-          <Text style={[styles.heroStatValue, { color: isPositive ? colors.success : colors.error }]}>
-            {isPositive ? '+' : ''}{revenueGrowth.toFixed(1)}%
-          </Text>
-          <Text style={styles.heroStatLabel}>Growth</Text>
+          {hasGrowth ? (
+            <>
+              <Text style={[styles.heroStatValue, { color: isPositive ? colors.success : colors.error }]}>
+                {isPositive ? '+' : ''}{Number(revenueGrowth).toFixed(1)}%
+              </Text>
+              <Text style={styles.heroStatLabel}>Growth</Text>
+            </>
+          ) : (
+            <>
+              <Text style={styles.heroStatValue}>{completedOrders ?? 0}</Text>
+              <Text style={styles.heroStatLabel}>Completed</Text>
+            </>
+          )}
         </View>
       </View>
     </PressCard>
@@ -229,41 +239,48 @@ function HeroRevenueCard({ revenue, totalOrders, avgOrderValue, revenueGrowth, h
 // ─── Hourly Mini Bar Chart (inside hero card) ─────────────────────────────────
 function HourlyMiniChart({ data = [] }) {
   const { colors } = useTheme();
-  const HOURS = ['10', '11', '12', '13', '14', '15', '16'];
-  const max = Math.max(...data, 1);
+  // data: [{hour, revenue}] for hours 0-23. Show the last 7 hours up to now,
+  // labelled with their REAL hour (was: midnight-06:00 labelled 10-16).
+  const points = (Array.isArray(data) ? data : []).map((d, i) =>
+    typeof d === 'number' ? { hour: i, revenue: d } : { hour: Number(d.hour ?? i), revenue: Number(d.revenue ?? 0) }
+  );
+  const nowHour = new Date().getHours();
+  const windowPts = points.filter((pt) => pt.hour <= nowHour).slice(-7);
+  const shown = windowPts.length ? windowPts : points.slice(0, 7);
+  const max = Math.max(...shown.map((pt) => pt.revenue), 1);
   const barH = 32;
   const chartW = HERO_W - 40;
-  const n = Math.min(data.length, 7);
+  const n = Math.max(shown.length, 1);
   const gap = chartW / n;
   const barW = Math.max(gap * 0.55, 8);
 
   return (
     <View style={{ marginTop: 14, marginBottom: 14 }}>
       <Svg width={chartW} height={barH + 18}>
-        {data.slice(0, n).map((v, i) => {
-          const bh = Math.max((v / max) * barH, 3);
+        {shown.map((pt, i) => {
+          const bh = Math.max((pt.revenue / max) * barH, 3);
           const x = i * gap + (gap - barW) / 2;
-          const isLast = i === n - 1;
+          const isCurrent = pt.hour === nowHour;
           return (
-            <G key={i}>
+            <G key={pt.hour}>
               <Rect
                 x={x}
                 y={barH - bh}
                 width={barW}
                 height={bh}
                 rx={3}
-                fill={isLast ? colors.text : colors.accent}
-                opacity={isLast ? 1 : 0.55}
+                fill={isCurrent ? colors.text : colors.accent}
+                opacity={isCurrent ? 1 : 0.55}
               />
               <SvgText
                 x={x + barW / 2}
                 y={barH + 14}
                 textAnchor="middle"
                 fontSize={9}
-                fill={isLast ? colors.text : colors.textMuted}
-                fontWeight={isLast ? '700' : '400'}
+                fill={isCurrent ? colors.text : colors.textMuted}
+                fontWeight={isCurrent ? '700' : '400'}
               >
-                {HOURS[i] || ''}
+                {String(pt.hour).padStart(2, '0')}
               </SvgText>
             </G>
           );
@@ -274,16 +291,15 @@ function HourlyMiniChart({ data = [] }) {
 }
 
 // ─── Stats Row (4 horizontal scroll pills) ───────────────────────────────────
-function StatsRow({ totalOrders, pendingOrders, avgOrderValue, completedOrders }) {
+function StatsRow({ totalOrders, pendingOrders, avgOrderValue, completedOrders, onOrdersPress }) {
   const { styles } = useThemedStyles();
   const { symbol } = useCurrency();
-  const [activeIdx, setActiveIdx] = useState(0);
 
   const pills = [
     { label: 'Orders',    value: String(totalOrders) },
     { label: 'Pending',   value: String(pendingOrders) },
     { label: 'Avg Value', value: fmt(avgOrderValue, symbol) },
-    { label: 'Covers',    value: String(completedOrders) },
+    { label: 'Completed', value: String(completedOrders) },
   ];
 
   return (
@@ -298,8 +314,8 @@ function StatsRow({ totalOrders, pendingOrders, avgOrderValue, completedOrders }
           key={i}
           label={p.label}
           value={p.value}
-          active={activeIdx === i}
-          onPress={() => setActiveIdx(i)}
+          active={false}
+          onPress={i < 2 ? onOrdersPress : undefined}
         />
       ))}
     </ScrollView>
@@ -315,8 +331,8 @@ function StatPill({ label, value, active, onPress }) {
     <TouchableOpacity
       activeOpacity={1}
       onPress={onPress}
-      onPressIn={() => { scale.value = withSpring(0.94, { damping: 20 }); }}
-      onPressOut={() => { scale.value = withSpring(1, { damping: 18 }); }}
+      onPressIn={onPress ? () => { scale.value = withSpring(0.94, { damping: 20 }); } : undefined}
+      onPressOut={onPress ? () => { scale.value = withSpring(1, { damping: 18 }); } : undefined}
     >
       <Animated.View
         style={[
@@ -413,9 +429,9 @@ function OrderStatusRing({ pending, preparing, ready, completed }) {
 }
 
 // ─── Revenue Bar Chart (hourly, horizontally sliding) ─────────────────────────
-// Business hours start at 10am; each array index = one hour after that.
-function hourLabel(i, startHour = 10) {
-  const h = (startHour + i) % 24;
+// Labels come from each point's real backend hour (0-23).
+function hourLabel(hour) {
+  const h = ((Number(hour) || 0) % 24 + 24) % 24;
   const suffix = h < 12 ? 'am' : 'pm';
   const hh = h % 12 === 0 ? 12 : h % 12;
   return `${hh}${suffix}`;
@@ -424,14 +440,22 @@ function hourLabel(i, startHour = 10) {
 function RevenueBarChart({ data = [] }) {
   const { colors } = useThemedStyles();
   const { symbol } = useCurrency();
-  const bars = Array.isArray(data) ? data : [];
+  const points = (Array.isArray(data) ? data : []).map((d, i) =>
+    typeof d === 'number' ? { hour: i, revenue: d } : { hour: Number(d.hour ?? i), revenue: Number(d.revenue ?? 0) }
+  );
+  // Business window 06:00-23:00 plus any earlier hour that actually sold.
+  const bars = points.filter((pt) => pt.hour >= 6 || pt.revenue > 0);
   const n = Math.max(bars.length, 1);
-  const max = Math.max(...bars, 1);
+  const max = Math.max(...bars.map((b) => b.revenue), 1);
   const CHART_H = 100;
   const BAR_SLOT = 46;                       // fixed slot/hour → the chart slides
   const barW = 18;
   const chartW = Math.max(HERO_W, n * BAR_SLOT);
-  const [activeIdx, setActiveIdx] = useState(bars.length - 1);
+  const nowHour = new Date().getHours();
+  const [activeIdx, setActiveIdx] = useState(() => {
+    const idx = bars.findIndex((b) => b.hour === nowHour);
+    return idx >= 0 ? idx : Math.max(bars.length - 1, 0);
+  });
 
   return (
     <View>
@@ -441,8 +465,8 @@ function RevenueBarChart({ data = [] }) {
           {[0.25, 0.5, 0.75, 1].map((pct, i) => (
             <Rect key={i} x={0} y={CHART_H - CHART_H * pct} width={chartW} height={1} fill={colors.borderLight} />
           ))}
-          {bars.map((v, i) => {
-            const bh = Math.max((v / max) * CHART_H, 4);
+          {bars.map((pt, i) => {
+            const bh = Math.max((pt.revenue / max) * CHART_H, 4);
             const x = i * BAR_SLOT + (BAR_SLOT - barW) / 2;
             const isActive = i === activeIdx;
             return (
@@ -458,7 +482,7 @@ function RevenueBarChart({ data = [] }) {
                   fill={isActive ? colors.text : colors.textMuted}
                   fontWeight={isActive ? '700' : '400'}
                 >
-                  {hourLabel(i)}
+                  {hourLabel(pt.hour)}
                 </SvgText>
               </G>
             );
@@ -468,7 +492,7 @@ function RevenueBarChart({ data = [] }) {
 
       {activeIdx !== null && bars[activeIdx] !== undefined && (
         <Text style={{ marginTop: 6, fontSize: 12, fontWeight: '700', color: colors.text }}>
-          {hourLabel(activeIdx)} · {fmt(bars[activeIdx], symbol)}
+          {hourLabel(bars[activeIdx].hour)} · {fmt(bars[activeIdx].revenue, symbol)}
         </Text>
       )}
     </View>
@@ -490,11 +514,7 @@ function DishItem({ item, index }) {
   const rs = RANK_STYLES[index] || { bg: colors.borderLight, text: colors.textMuted };
 
   return (
-    <TouchableOpacity
-      activeOpacity={1}
-      onPressIn={() => { scale.value = withSpring(0.97, { damping: 20 }); }}
-      onPressOut={() => { scale.value = withSpring(1, { damping: 18 }); }}
-    >
+    <View>
       <Animated.View style={[styles.dishRow, animStyle]}>
         <View style={[styles.rankBadge, { backgroundColor: rs.bg }]}>
           <Text style={[styles.rankText, { color: rs.text }]}>
@@ -511,7 +531,7 @@ function DishItem({ item, index }) {
           {fmt(item.revenue ?? item.total_revenue ?? item.amount, symbol)}
         </Text>
       </Animated.View>
-    </TouchableOpacity>
+    </View>
   );
 }
 
@@ -782,7 +802,7 @@ export default function Dashboard() {
       avgOrderValue:    Number(api.avgOrderValue    ?? api.avg_order_value   ?? 0),
       topItems:         api.topItems     ?? api.top_items     ?? [],
       hourlyRevenue:    api.hourlyRevenue ?? api.hourly_revenue ?? [],
-      revenueGrowth:    Number(api.revenueGrowth    ?? api.revenue_growth    ?? 0),
+      revenueGrowth:    api.revenueGrowth ?? api.revenue_growth ?? null,
     };
   }, [rawData]);
 
@@ -820,7 +840,7 @@ export default function Dashboard() {
       <View style={[styles.header, { paddingTop: insets.top + 10 }]}>
         <View style={styles.headerRow}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.headerGreeting}>{getGreeting()}, Owner 👋</Text>
+            <Text style={styles.headerGreeting}>{getGreeting()}{user?.full_name ? `, ${user.full_name.split(' ')[0]}` : ''} 👋</Text>
             <Text style={styles.headerDate}>{formatDate()}</Text>
           </View>
           <NotifBell count={notifCount} onPress={() => setNotifOpen(true)} />
@@ -848,7 +868,7 @@ export default function Dashboard() {
         />
         <View style={styles.profileSheet}>
           <View style={styles.profileSheetHandle} />
-          <Text style={styles.profileName}>{user?.name || 'Owner'}</Text>
+          <Text style={styles.profileName}>{user?.full_name || user?.name || 'Owner'}</Text>
           <Text style={styles.profileEmail}>{user?.email || ''}</Text>
           <View style={styles.profileSeparator} />
           <TouchableOpacity
@@ -919,6 +939,7 @@ export default function Dashboard() {
                 revenue={d.todayRevenue}
                 totalOrders={d.totalOrders}
                 avgOrderValue={d.avgOrderValue}
+                completedOrders={d.completedOrders}
                 revenueGrowth={d.revenueGrowth}
                 hourlyRevenue={d.hourlyRevenue}
               />
@@ -931,6 +952,7 @@ export default function Dashboard() {
                 pendingOrders={d.pendingOrders}
                 avgOrderValue={d.avgOrderValue}
                 completedOrders={d.completedOrders}
+                onOrdersPress={() => router.push('/orders')}
               />
             </View>
 

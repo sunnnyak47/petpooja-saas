@@ -12,8 +12,10 @@ import {
 import toast from 'react-hot-toast';
 import { useSelector } from 'react-redux';
 import api from '../../lib/api';
+import { errorMessage } from '../../lib/errorMessage';
 import { useCurrency } from '../../hooks/useCurrency';
 import { useRegion } from '../../hooks/useRegion';
+import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import TyroIClient from './TyroIClient';
 
 /* Load the Square Web Payments SDK once (sandbox or production build). */
@@ -79,7 +81,10 @@ export default function PaymentModal({
   const { format, symbol, locale } = useCurrency();
   const userRegion = useRegion();
   const isAU = userRegion === 'AU';
-  const METHODS = isAU ? METHODS_AU : METHODS_IN;
+  const isOnline = useOnlineStatus();
+  const [accepted, setAccepted] = useState({});
+  const METHODS = (isAU ? METHODS_AU : METHODS_IN).filter(m =>
+    m.id === 'part' || m.id === 'due' || accepted[`accept_${m.id}`] !== false);
   const [method, setMethod]           = useState('cash');
   const [partAmount, setPartAmount]   = useState('');
   const [partMethod, setPartMethod]   = useState('cash'); // tender type for a part payment
@@ -113,13 +118,17 @@ export default function PaymentModal({
       if (s.merchant_name)    setMerchantName(s.merchant_name);
       if (s.razorpay_key)     setRazorpayKey(s.razorpay_key);
       if (s.razorpay_enabled) setRazorpayEnabled(!!s.razorpay_enabled);
+      setAccepted(s);
     } catch {}
   }, [isOpen]);
 
   // Reset on open
   useEffect(() => {
     if (isOpen) {
-      setMethod('cash');
+      try {
+        const s = JSON.parse(localStorage.getItem('msrm_settings') || '{}');
+        setMethod(s.accept_cash === false ? (s.accept_upi !== false && !isAU ? 'upi' : 'card') : 'cash');
+      } catch { setMethod('cash'); }
       setPartAmount('');
       setPartMethod('cash');
       setProcessing(false);
@@ -130,26 +139,26 @@ export default function PaymentModal({
 
   // Fetch Square connection status when the modal opens (AU only).
   useEffect(() => {
-    if (!isOpen || !isAU) return;
+    if (!isOpen || !isAU || !isOnline) return;
     let cancelled = false;
     api.get('/integrations/au/square/status', { params: { outlet_id: outletId } })
       .then(res => res.data)
       .then(cfg => { if (!cancelled) setSquareCfg(cfg); })
       .catch(() => { if (!cancelled) setSquareCfg(null); });
     return () => { cancelled = true; };
-  }, [isOpen, isAU, outletId]);
+  }, [isOpen, isAU, outletId, isOnline]);
 
   // Fetch Tyro config on modal open (AU only). Fails silently if not configured;
   // the Card button just falls back to Square / manual mark-paid in that case.
   useEffect(() => {
-    if (!isOpen || !isAU) return;
+    if (!isOpen || !isAU || !isOnline) return;
     let cancelled = false;
     api.get('/integrations/tyro/config', { params: { outlet_id: outletId } })
       .then(res => res.data?.data || res.data)
       .then(cfg => { if (!cancelled) setTyroCfg(cfg); })
       .catch(() => { if (!cancelled) setTyroCfg(null); });
     return () => { cancelled = true; };
-  }, [isOpen, isAU, outletId]);
+  }, [isOpen, isAU, outletId, isOnline]);
 
   // Reset the Tyro overlay whenever the modal opens/closes so a stale panel
   // never leaks across two consecutive transactions.
@@ -202,7 +211,7 @@ export default function PaymentModal({
       await onSuccess('card', effectiveAmount, res?.payment_id);
       onClose();
     } catch (e) {
-      toast.error(e?.response?.data?.message || e?.message || 'Square payment failed');
+      toast.error(errorMessage(e, 'Square payment failed'));
     } finally {
       setProcessing(false);
     }
@@ -242,7 +251,7 @@ export default function PaymentModal({
         customer_phone: customer?.phone,
       }).then(r => r.data);
     } catch (e) {
-      toast.error(e?.message || 'Could not start Razorpay payment');
+      toast.error(errorMessage(e, 'Could not start Razorpay payment'));
       setProcessing(false);
       return;
     }
@@ -254,7 +263,14 @@ export default function PaymentModal({
     }
 
     // Mock mode = backend has no real keys → test key, no real signature to verify.
+    // NEVER accept a mock checkout as paid: no money would move while the
+    // order closes as settled. Block honestly and steer to a real tender.
     const isMock = !!order.mock || order.key === 'rzp_test_mock' || String(order.id || '').startsWith('order_mock_');
+    if (isMock) {
+      toast.error('Card payment is not configured yet (mock mode) — payment NOT taken. Use cash or UPI, or configure Razorpay keys.', { duration: 7000 });
+      setProcessing(false);
+      return;
+    }
 
     // 3) Build options from the SERVER response (key + order_id are authoritative).
     const options = {
@@ -278,8 +294,7 @@ export default function PaymentModal({
             razorpay_payment_id: response.razorpay_payment_id,
             razorpay_signature:  response.razorpay_signature,
           });
-          // Accept server-verified signature, or mock mode (no real signature exists).
-          if (res?.data?.verified || isMock) {
+          if (res?.data?.verified) {
             toast.success(`Payment captured: ${response.razorpay_payment_id}`);
             await onSuccess('card', effectiveAmount, response.razorpay_payment_id);
             onClose();
@@ -289,7 +304,7 @@ export default function PaymentModal({
           }
         } catch (e) {
           // Verify failed (bad signature → 400, or network) → do NOT complete the order.
-          toast.error(e?.message || 'Payment verification failed');
+          toast.error(errorMessage(e, 'Payment verification failed'));
           setProcessing(false);
         }
       },
@@ -314,15 +329,16 @@ export default function PaymentModal({
 
   /* ── Confirm payment ── */
   const handleConfirm = async () => {
+    if (method === 'due' && !isOnline) return toast.error('Due/credit cannot be recorded offline — take cash/UPI or reconnect.');
     if (method === 'due' && !customer) return toast.error('Attach a customer to record due payment');
     if (method === 'part' && (!partAmount || Number(partAmount) <= 0)) return toast.error('Enter partial amount');
-    if (method === 'card' && razorpayEnabled && !isAU) return handleRazorpay();
+    if (method === 'card' && razorpayEnabled && !isAU && isOnline) return handleRazorpay();
     // AU: Tyro EFTPOS wins over Square when both are configured — a paired terminal
     // is a card-present transaction, cheaper interchange, and covers tipping/refunds
     // at the terminal itself.
-    if (method === 'card' && tyroReady)   return setShowTyroTerminal(true);
+    if (method === 'card' && tyroReady && isOnline)   return setShowTyroTerminal(true);
     // AU + Square connected → charge the real card via the Web Payments SDK.
-    if (method === 'card' && squareReady) return handleSquareCard();
+    if (method === 'card' && squareReady && isOnline) return handleSquareCard();
 
     setProcessing(true);
     try {
@@ -352,6 +368,11 @@ export default function PaymentModal({
           {orderNumber && <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>Order #{orderNumber}</p>}
         </div>
 
+        {!isOnline && (
+          <p role="status" className="text-xs font-semibold px-3 py-2 rounded-xl" style={{ background: 'rgba(180,83,9,0.12)', color: '#b45309' }}>
+            Offline: cash, UPI (QR from saved UPI ID — confirm receipt in your UPI app) and card-terminal payments are recorded on this device and sync later. Razorpay/Square/Due are unavailable.
+          </p>
+        )}
         {/* Split bill — only before the bill is settled. Hands off to the split flow. */}
         {canSplit && onSplit && (
           <button type="button" onClick={onSplit}
@@ -365,7 +386,10 @@ export default function PaymentModal({
         <div className="grid grid-cols-5 gap-2">
           {METHODS.map(({ id, label, icon: Icon, color }) => (
             <button
+              type="button"
               key={id}
+              aria-label={`Pay by ${label}`}
+              aria-pressed={method === id}
               onClick={() => setMethod(id)}
               className="flex flex-col items-center gap-1.5 py-3 rounded-xl border-2 transition-all text-xs font-bold"
               style={{
@@ -409,7 +433,7 @@ export default function PaymentModal({
                     <p className="text-xs font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>UPI ID</p>
                     <div className="flex items-center gap-2">
                       <code className="text-sm font-bold px-2 py-1 rounded-lg flex-1" style={{ background: 'var(--bg-hover)', color: 'var(--text-primary)' }}>{upiVpa}</code>
-                      <button onClick={copyUpi} className="p-1.5 rounded-lg transition-colors" style={{ background: 'var(--bg-hover)' }}>
+                      <button type="button" aria-label="Copy UPI ID" onClick={copyUpi} className="p-1.5 rounded-lg transition-colors" style={{ background: 'var(--bg-hover)' }}>
                         {copied ? <CheckCircle2 className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} />}
                       </button>
                     </div>
@@ -512,7 +536,10 @@ export default function PaymentModal({
                 : [['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card']]
               ).map(([id, label]) => (
                 <button
+                  type="button"
                   key={id}
+                  aria-label={`Part payment by ${label}`}
+                  aria-pressed={partMethod === id}
                   onClick={() => setPartMethod(id)}
                   className="px-3 py-1.5 rounded-lg text-xs font-bold border-2 transition-all"
                   style={{
@@ -528,6 +555,7 @@ export default function PaymentModal({
             <p className="text-xs font-bold pt-1" style={{ color: 'var(--text-secondary)' }}>Amount Collected Now</p>
             <input
               type="number"
+              aria-label="Amount collected now"
               className="input text-2xl font-bold text-center py-3"
               placeholder={`Max ${symbol}${amount}`}
               value={partAmount}
@@ -618,7 +646,7 @@ export default function PaymentModal({
                 setShowTyroTerminal(false);
                 onClose();
               } catch (e) {
-                toast.error(e?.message || 'Failed to record payment');
+                toast.error(errorMessage(e, 'Failed to record payment'));
                 setShowTyroTerminal(false);
               }
             }}
@@ -662,6 +690,7 @@ function CashChangeCalculator({ amount }) {
       </div>
       <input
         type="number"
+        aria-label="Cash tendered"
         className="input text-xl font-bold text-center py-3"
         placeholder="Enter amount received"
         value={tendered}

@@ -99,7 +99,7 @@ function ActiveBanner({ active, colors, s, fmt }) {
 }
 
 // ─── Config row (with toggle) ────────────────────────────────────────────────
-function ConfigRow({ config, colors, s, fmt, onToggle, isBusy, index }) {
+function ConfigRow({ config, colors, s, fmt, onToggle, onDelete, isBusy, index }) {
   const on = isConfigActive(config);
   const status = festivalStatus(config);
   const badge = formatOfferValue(config);
@@ -139,6 +139,9 @@ function ConfigRow({ config, colors, s, fmt, onToggle, isBusy, index }) {
           </View>
         </View>
 
+        <TouchableOpacity onPress={() => onDelete && onDelete(config)} hitSlop={8} accessibilityLabel="Delete festival config" style={{ padding: 4 }}>
+          <Ionicons name="trash-outline" size={18} color={colors.textMuted} />
+        </TouchableOpacity>
         <View style={s.switchBox}>
           {isBusy ? (
             <ActivityIndicator size="small" color={colors.accent} />
@@ -158,7 +161,7 @@ function ConfigRow({ config, colors, s, fmt, onToggle, isBusy, index }) {
 }
 
 // ─── Master (catalogue) row — read only ──────────────────────────────────────
-function CatalogueRow({ def, colors, s }) {
+function CatalogueRow({ def, colors, s, onAdd, added }) {
   return (
     <View style={s.catRow}>
       <Text style={s.catEmoji}>{festivalEmoji(def)}</Text>
@@ -167,6 +170,13 @@ function CatalogueRow({ def, colors, s }) {
         <Text style={s.catDates} numberOfLines={1}>{configDateRange(def)}</Text>
       </View>
       <Text style={s.catUntil}>{timeUntil(def?.start ?? def?.start_date)}</Text>
+      {added ? (
+        <Text style={{ color: colors.textMuted, fontWeight: '700', fontSize: 12, marginLeft: 8 }}>Added</Text>
+      ) : (
+        <TouchableOpacity onPress={() => onAdd && onAdd(def)} hitSlop={8} style={{ marginLeft: 8, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: colors.accent }}>
+          <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>Add</Text>
+        </TouchableOpacity>
+      )}
     </View>
   );
 }
@@ -181,7 +191,7 @@ export default function FestivalScreen() {
   const {
     active, configs, master,
     isLoading, isError, isRefetching, refetch,
-    toggleConfig, togglingId, hasOutlet,
+    toggleConfig, togglingId, saveConfig, isSaving, deleteConfig, hasOutlet,
   } = useFestival();
 
   const [pendingId, setPendingId] = useState(null);
@@ -201,6 +211,32 @@ export default function FestivalScreen() {
       setPendingId(null);
     }
   }, [toggleConfig]);
+
+  const onAdd = useCallback(async (def) => {
+    const key = def?.key || def?.festival_key;
+    if (!key) { Alert.alert('Cannot add', 'This festival has no key to save.'); return; }
+    try {
+      await saveConfig({
+        festival_key: key,
+        festival_name: def?.name || def?.festival_name || key,
+        start_date: def?.start ?? def?.start_date ?? undefined,
+        end_date: def?.end ?? def?.end_date ?? undefined,
+      });
+      Alert.alert('Festival added', 'It is saved for this outlet — switch it on when you are ready.');
+    } catch (err) {
+      Alert.alert('Could not add', err?.response?.data?.message || err?.message || 'Please try again.');
+    }
+  }, [saveConfig]);
+
+  const onDelete = useCallback((config) => {
+    Alert.alert('Delete festival config', `Remove "${festivalName(config)}" for this outlet?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: async () => {
+        try { await deleteConfig(configId(config)); }
+        catch (err) { Alert.alert('Could not delete', err?.response?.data?.message || err?.message || 'Please try again.'); }
+      } },
+    ]);
+  }, [deleteConfig]);
 
   const activeCount = useMemo(() => countActive(configs), [configs]);
   const upcoming = useMemo(() => upcomingFromMaster(master, Date.now(), 6), [master]);
@@ -253,7 +289,7 @@ export default function FestivalScreen() {
               <EmptyState
                 icon="🎊"
                 title="No festival configs yet"
-                subtitle="Configure a festival on the web dashboard and it will appear here to switch on."
+                subtitle="Add one from the festival calendar below, then switch it on."
               />
             </View>
           ) : (
@@ -267,6 +303,7 @@ export default function FestivalScreen() {
                   index={i}
                   isBusy={busyId != null && String(busyId) === configId(c)}
                   onToggle={onToggle}
+                  onDelete={onDelete}
                 />
               </View>
             ))
@@ -279,7 +316,7 @@ export default function FestivalScreen() {
                 {upcoming.map((def, i) => (
                   <View key={(def?.key || def?.festival_key || i) + '-cat'}>
                     {i > 0 ? <View style={s.catDivider} /> : null}
-                    <CatalogueRow def={def} colors={colors} s={s} />
+                    <CatalogueRow def={def} colors={colors} s={s} onAdd={onAdd} added={configs.some((c) => (c.festival_key || c.key) === (def?.key || def?.festival_key))} />
                   </View>
                 ))}
               </View>

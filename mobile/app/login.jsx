@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
   KeyboardAvoidingView, Platform, ActivityIndicator,
-  Pressable, StatusBar,
+  Pressable, StatusBar, Alert,
 } from 'react-native';
 import Animated, {
   useSharedValue, useAnimatedStyle, withTiming, withSpring,
@@ -11,9 +11,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { useAuth } from '../src/context/AuthContext';
-import { warmup } from '../src/lib/api';
+import api, { warmup } from '../src/lib/api';
 
-/* ── Design tokens — aligned 1:1 with the web MS-RM theme ─────────────── */
+/* ── Design tokens — aligned 1:1 with the web MSRM theme ─────────────── */
 const C = {
   bg:           '#f8fafc',   // slate-50  (web page bg)
   card:         '#ffffff',
@@ -22,7 +22,7 @@ const C = {
   textSec:      '#475569',   // slate-600
   textMuted:    '#94a3b8',   // slate-400
   accent:       '#2563eb',   // blue-600  (web --accent)
-  btnBg:        '#2563eb',   // MS-RM blue (was pure black)
+  btnBg:        '#2563eb',   // MSRM blue (was pure black)
   btnText:      '#ffffff',
   inputBg:      '#ffffff',
   inputBorder:  '#e2e8f0',
@@ -111,17 +111,16 @@ export default function LoginScreen() {
 
   const handleLogin = async () => {
     if (!email.trim() || !password.trim()) {
-      setError('Email and password are required.');
+      setError('Email or phone and password are required.');
       return;
     }
     setError('');
     setLoading(true);
     try {
       await login(email.trim(), password);
-      // Delegate routing to the index router (app/index.jsx) — it is the single
-      // authority that picks owner vs POS surface from role + saved app_mode,
-      // and handles the onboarding / mode-select flow. Previously this hard-
-      // routed EVERYONE to the POS dashboard, ignoring role and saved mode.
+      // Delegate routing to the index gate (app/index.jsx): it lands each
+      // user on the surface for their server-assigned role. There is no
+      // mode/customer choice — one staff login for everyone.
       router.replace('/');
     } catch (err) {
       setError(err.message || 'Invalid credentials. Please try again.');
@@ -155,7 +154,7 @@ export default function LoginScreen() {
             <Ionicons name="restaurant-outline" size={24} color="#FFFFFF" />
           </View>
 
-          <Text style={styles.brandName}>MS-RM</Text>
+          <Text style={styles.brandName}>MSRM</Text>
           <Text style={styles.brandTagline}>RESTAURANT MANAGEMENT SYSTEM</Text>
 
           <View style={styles.separator} />
@@ -168,15 +167,15 @@ export default function LoginScreen() {
         {/* ── Form card ── */}
         <Animated.View style={[styles.card, formStyle]}>
           <Text style={styles.cardTitle}>Sign in</Text>
-          <Text style={styles.cardSubtitle}>Access your restaurant dashboard</Text>
+          <Text style={styles.cardSubtitle}>Staff sign-in — your role decides what you see</Text>
 
           <View style={styles.fields}>
             <Input
               value={email}
               onChangeText={setEmail}
-              placeholder="Email address"
-              icon="at-outline"
-              keyboardType="email-address"
+              placeholder="Email or phone number"
+              icon="person-outline"
+              keyboardType="default"
             />
 
             <View style={styles.fieldGap} />
@@ -191,7 +190,23 @@ export default function LoginScreen() {
             />
           </View>
 
-          <TouchableOpacity style={styles.forgotRow} activeOpacity={0.7}>
+          <TouchableOpacity
+            style={styles.forgotRow}
+            activeOpacity={0.7}
+            onPress={async () => {
+              const target = email.trim();
+              if (!target) {
+                Alert.alert('Enter your email', 'Type your account email above first, then tap Forgot password.');
+                return;
+              }
+              try {
+                await api.post('/auth/forgot-password-email', { email: target });
+                Alert.alert('Check your email', `If an account exists for ${target}, a password reset link has been sent. Open it on any device to set a new password, then sign in here.`);
+              } catch (err) {
+                Alert.alert('Could not send reset email', err?.response?.data?.message || err?.message || 'Please try again, or reset from the web dashboard.');
+              }
+            }}
+          >
             <Text style={styles.forgotText}>Forgot password?</Text>
           </TouchableOpacity>
 

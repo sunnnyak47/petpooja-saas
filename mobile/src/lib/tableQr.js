@@ -10,7 +10,7 @@
  *      (hash-routed, so the query lives AFTER the `#`).
  *
  * Before this, the scanner only recognised the legacy scheme — so scanning a
- * table QR printed by MS-RM itself was rejected as "not an MS-RM code". Both
+ * table QR printed by MSRM itself was rejected as "not an MSRM code". Both
  * are now accepted. Returns null for anything that isn't a table QR.
  */
 
@@ -22,14 +22,17 @@ export function parseTableQr(raw) {
   const data = String(raw || '').trim();
   if (!data) return null;
 
-  // 1) Legacy scheme: petpooja://table/<outletId>/<tableId>
-  const legacy = data.match(/^petpooja:\/\/table\/([^/]+)\/([^/?#]+)/i);
+  // 1) App schemes: msrm-owner://table/<outlet>/<table> (current, app.json
+  //    scheme) and the legacy petpooja:// form printed on older table cards.
+  const legacy = data.match(/^(?:msrm-owner|petpooja):\/\/table\/([^/]+)\/([^/?#]+)/i);
   if (legacy) {
     return { outletId: safeDecode(legacy[1]), tableId: safeDecode(legacy[2]) };
   }
 
-  // 2) Ordering URL — the params can sit after a `?` or after the `#/order?`
-  //    hash, so pull them out of the raw string wherever they appear.
+  // 2) Ordering URL — must actually be an ordering link (…/order?… or
+  //    …#/order?…), not any string that happens to carry outlet/table
+  //    params. The params can sit after a `?` or after the `#/order?` hash.
+  if (!/(?:^|\/|#)\/?order(?:[/?#]|$)/i.test(data)) return null;
   const outlet = data.match(/[?&]outlet=([^&#]+)/i);
   const table = data.match(/[?&]table=([^&#]+)/i);
   if (outlet && table) {

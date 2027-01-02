@@ -20,7 +20,7 @@ async function listCustomers(req, res, next) {
 }
 
 async function getCustomer(req, res, next) {
-  try { sendSuccess(res, await customerService.getCustomer(req.params.id), 'Customer retrieved'); }
+  try { sendSuccess(res, await customerService.getCustomer(req.params.id, req.user), 'Customer retrieved'); }
   catch (e) { next(e); }
 }
 
@@ -42,14 +42,14 @@ async function deleteCustomer(req, res, next) {
 }
 
 async function addAddress(req, res, next) {
-  try { sendCreated(res, await customerService.addAddress(req.params.id, req.body), 'Address added'); }
+  try { sendCreated(res, await customerService.addAddress(req.params.id, req.body, req.user), 'Address added'); }
   catch (e) { next(e); }
 }
 
 async function redeemPoints(req, res, next) {
   try {
     const result = await customerService.redeemPoints(
-      req.params.id, req.body.outlet_id, req.body.order_id, req.body.points
+      req.params.id, req.body.outlet_id || req.user.outlet_id, req.body.order_id, req.body.points, req.user
     );
     sendSuccess(res, result, 'Points redeemed');
   } catch (e) { next(e); }

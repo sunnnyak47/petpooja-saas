@@ -80,13 +80,13 @@ export default function TablesPage() {
      socket event is missed — the reminder popup is time-driven off auto_free_at. */
   const { data: serverTables = [], isLoading } = useQuery({
     queryKey: ['tables', outletId],
-    queryFn: () => api.get(`/kitchen/tables?outlet_id=${outletId}`).then(r => r.data),
+    queryFn: () => api.get(`/kitchen/tables?outlet_id=${outletId}`).then(r => Array.isArray(r.data) ? r.data : (r.data?.tables || [])),
     enabled: !!outletId,
     refetchInterval: 20_000,
   });
   const { data: serverAreas = [] } = useQuery({
     queryKey: ['tableAreas', outletId],
-    queryFn: () => api.get(`/kitchen/table-areas?outlet_id=${outletId}`).then(r => r.data),
+    queryFn: () => api.get(`/kitchen/table-areas?outlet_id=${outletId}`).then(r => Array.isArray(r.data) ? r.data : (r.data?.areas || [])),
     enabled: !!outletId,
   });
 

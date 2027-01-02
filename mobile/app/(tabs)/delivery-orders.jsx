@@ -1,5 +1,5 @@
 /**
- * Delivery Orders — PetPooja ERP
+ * Delivery Orders — MSRM ERP
  * Phase 3: Connected to real /orders?order_type=delivery API
  * Expo SDK 54 · Expo Router 6 · Reanimated v4 · JSX
  */
@@ -29,7 +29,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { EmptyState } from '../../src/components/EmptyState';
 import { T, R, FS, FW } from '../../src/constants/theme';
-import { useAuth } from '../../src/context/AuthContext';
+import { useOutlet } from '../../src/context/OutletContext';
+import api from '../../src/lib/api';
 import { useOrders, useUpdateOrderStatus } from '../../src/hooks/useApi';
 import { useCurrency } from '../../src/hooks/useCurrency';
 
@@ -70,8 +71,8 @@ function deliveryUiStatus(raw) {
     case 'served':
     case 'billed':           return 'out_for_delivery';
     case 'delivered':
-    case 'completed':
-    case 'paid':             return 'delivered';
+    case 'completed':        return 'delivered';
+    case 'paid':             return 'out_for_delivery'; // paid != delivered
     case 'cancelled':
     case 'voided':           return 'cancelled';
     default:                 return 'new';
@@ -106,7 +107,7 @@ function normalizeOrder(o) {
     // so the summary reduces add instead of string-concatenating.
     total:           Number(o.grand_total ?? o.total_amount ?? o.total ?? 0) || 0,
     placedAt:        o.created_at       ? new Date(o.created_at) : (o.placedAt ?? new Date()),
-    estimatedDelivery: o.estimated_delivery_time ?? o.estimatedDelivery ?? 35,
+    estimatedDelivery: o.estimated_delivery_time ?? o.estimatedDelivery ?? null,
     deliveryPartner: o.delivery_partner ?? o.deliveryPartner ?? null,
     items,
   };
@@ -165,41 +166,6 @@ function PulsingDot() {
   return <Animated.View style={[styles.pulsingDot, style]} />;
 }
 
-// ─── Countdown timer bar ──────────────────────────────────────────────────────
-function CountdownBar({ orderId, onAutoAccept }) {
-  const [remaining, setRemaining] = useState(60);
-  const progress = useSharedValue(1);
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setRemaining(prev => {
-        const next = prev - 1;
-        progress.value = withTiming(next / 60, { duration: 900 });
-        if (next <= 0) {
-          clearInterval(interval);
-          onAutoAccept(orderId);
-        }
-        return next;
-      });
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [orderId]);
-
-  const barStyle = useAnimatedStyle(() => ({
-    width: `${interpolate(progress.value, [0, 1], [0, 100], Extrapolation.CLAMP)}%`,
-    backgroundColor: progress.value > 0.4 ? T.success : T.danger,
-  }));
-
-  return (
-    <View style={styles.countdownWrap}>
-      <View style={styles.countdownTrack}>
-        <Animated.View style={[styles.countdownBar, barStyle]} />
-      </View>
-      <Text style={styles.countdownText}>Auto-accept in {remaining}s</Text>
-    </View>
-  );
-}
-
 // ─── Reject Modal ─────────────────────────────────────────────────────────────
 function RejectModal({ visible, onClose, onConfirm, loading }) {
   const [selected, setSelected] = useState(null);
@@ -252,7 +218,7 @@ function RejectModal({ visible, onClose, onConfirm, loading }) {
 }
 
 // ─── Order Card ───────────────────────────────────────────────────────────────
-function OrderCard({ order, onAccept, onReject, onMarkReady, onAutoAccept, isUpdating }) {
+function OrderCard({ order, onAccept, onReject, onMarkReady, onMarkDelivered, isUpdating }) {
   const { symbol } = useCurrency();
   const sm        = statusMeta(order.status);
   const pc        = platformColor(order.platform);
@@ -286,10 +252,12 @@ function OrderCard({ order, onAccept, onReject, onMarkReady, onAutoAccept, isUpd
           <Ionicons name="time-outline" size={13} color={T.textMuted} />
           <Text style={styles.metaText}>{formatTimeAgo(order.placedAt)}</Text>
         </View>
-        <View style={styles.metaItem}>
-          <Ionicons name="bicycle-outline" size={13} color={T.textMuted} />
-          <Text style={styles.metaText}>~{order.estimatedDelivery} min</Text>
-        </View>
+        {order.estimatedDelivery ? (
+          <View style={styles.metaItem}>
+            <Ionicons name="bicycle-outline" size={13} color={T.textMuted} />
+            <Text style={styles.metaText}>~{order.estimatedDelivery} min</Text>
+          </View>
+        ) : null}
         {order.deliveryPartner ? (
           <View style={styles.metaItem}>
             <Ionicons name="person-outline" size={13} color={T.textMuted} />
@@ -303,10 +271,8 @@ function OrderCard({ order, onAccept, onReject, onMarkReady, onAutoAccept, isUpd
         <Text style={styles.orderTotal}>{symbol}{(order.total || 0).toLocaleString('en-IN')}</Text>
       </View>
 
-      {/* Countdown bar for new orders */}
-      {isNew && (
-        <CountdownBar orderId={order.id} onAutoAccept={onAutoAccept} />
-      )}
+      {/* Batch 7: removed 60s auto-accept countdown — merely viewing this
+          screen silently accepted every new order. Accept is a human tap. */}
 
       {/* Accept / Reject for new orders */}
       {isNew && (
@@ -335,6 +301,16 @@ function OrderCard({ order, onAccept, onReject, onMarkReady, onAutoAccept, isUpd
         </View>
       )}
 
+      {order.status === 'out_for_delivery' && (
+        <TouchableOpacity
+          style={[styles.markReadyBtn, isUpdating && { opacity: 0.65 }]}
+          onPress={() => onMarkDelivered(order.id)}
+          disabled={isUpdating}
+        >
+          <Text style={styles.markReadyBtnText}>Mark Delivered</Text>
+        </TouchableOpacity>
+      )}
+
       {/* Mark ready for accepted/preparing orders */}
       {canMarkReady && (
         <TouchableOpacity
@@ -358,9 +334,8 @@ function OrderCard({ order, onAccept, onReject, onMarkReady, onAutoAccept, isUpd
 // ─── Main Screen ──────────────────────────────────────────────────────────────
 export default function DeliveryOrdersScreen() {
   const insets    = useSafeAreaInsets();
-  const { user }  = useAuth();
   const { symbol } = useCurrency();
-  const outletId  = user?.outlet_id;
+  const { outletId } = useOutlet(); // selected outlet, not login outlet
 
   const [activeTab,    setActiveTab]    = useState('ALL');
   const [rejectTarget, setRejectTarget] = useState(null);  // orderId being rejected
@@ -384,7 +359,8 @@ export default function DeliveryOrdersScreen() {
     : orders.filter(o => o.platform === activeTab);
 
   const activeCount  = orders.filter(o => ['new', 'accepted', 'preparing', 'out_for_delivery'].includes(o.status)).length;
-  const deliveredAll = orders.filter(o => o.status === 'delivered');
+  const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
+  const deliveredAll = orders.filter(o => o.status === 'delivered' && new Date(o.placedAt) >= startOfToday);
   const todayRevenue = deliveredAll.reduce((s, o) => s + (o.total || 0), 0);
   const avgDelivery  = deliveredAll.length
     ? Math.round(deliveredAll.reduce((s, o) => s + (o.estimatedDelivery || 0), 0) / deliveredAll.length)
@@ -407,11 +383,8 @@ export default function DeliveryOrdersScreen() {
 
   async function handleRejectConfirm(reason) {
     try {
-      await updateStatus.mutateAsync({
-        orderId: rejectTarget,
-        status: 'cancelled',
-        rejection_reason: reason,
-      });
+      await api.post(`/orders/${rejectTarget}/cancel`, { reason });
+      refetch();
     } finally {
       setRejectTarget(null);
     }
@@ -421,8 +394,8 @@ export default function DeliveryOrdersScreen() {
     updateStatus.mutate({ orderId, status: 'ready' });
   }
 
-  function handleAutoAccept(orderId) {
-    updateStatus.mutate({ orderId, status: 'preparing' });
+  function handleMarkDelivered(orderId) {
+    updateStatus.mutate({ orderId, status: 'delivered' });
   }
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -497,7 +470,7 @@ export default function DeliveryOrdersScreen() {
               <Ionicons name="timer-outline" size={16} color={T.warning} />
             </View>
             <Text style={styles.summaryValue}>{avgDelivery || '—'}m</Text>
-            <Text style={styles.summaryLabel}>Avg Time</Text>
+            <Text style={styles.summaryLabel}>Avg Est.</Text>
           </View>
         </View>
 
@@ -525,7 +498,7 @@ export default function DeliveryOrdersScreen() {
               onAccept={handleAccept}
               onReject={handleReject}
               onMarkReady={handleMarkReady}
-              onAutoAccept={handleAutoAccept}
+              onMarkDelivered={handleMarkDelivered}
               isUpdating={updateStatus.isPending && updateStatus.variables?.orderId === order.id}
             />
           ))
@@ -720,18 +693,6 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   orderTotal: { fontSize: 18, fontWeight: FW.bold, color: T.textPrimary },
-
-  // Countdown
-  countdownWrap:  { marginTop: 12 },
-  countdownTrack: {
-    height: 4,
-    backgroundColor: T.border,
-    borderRadius: R.full,
-    overflow: 'hidden',
-    marginBottom: 5,
-  },
-  countdownBar:  { height: 4, borderRadius: R.full },
-  countdownText: { fontSize: 11, color: T.textMuted, textAlign: 'right' },
 
   // Action buttons
   actionRow: { flexDirection: 'row', gap: 10, marginTop: 12 },

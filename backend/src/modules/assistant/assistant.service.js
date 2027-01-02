@@ -247,7 +247,7 @@ async function emailReport(userCtx, question, intent) {
     await mail.sendMail({
       to,
       subject: `${moduleLabel} report — ${from} to ${rangeTo}`,
-      text: `Hi${user.full_name ? ` ${user.full_name.split(' ')[0]}` : ''},\n\nAttached is your ${moduleLabel} report for ${label} (${from} to ${rangeTo}).\n\n— MS-RM Assistant`,
+      text: `Hi${user.full_name ? ` ${user.full_name.split(' ')[0]}` : ''},\n\nAttached is your ${moduleLabel} report for ${label} (${from} to ${rangeTo}).\n\n— MSRM Assistant`,
       attachments: [{ filename: file.filename, content: file.body, contentType: file.contentType }],
     });
     return { answer: `Done — I've emailed the ${moduleLabel} report for ${label} (${from} to ${rangeTo}) to ${to}.`, source: 'email', tool: 'email_report', suggestions: SUGGESTIONS };

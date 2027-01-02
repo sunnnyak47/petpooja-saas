@@ -47,6 +47,11 @@ Object.assign(superadminService, {
     };
     list.push(announcement);
     await superadminService._saveAnnouncements(list);
+    await prisma.auditLog.create({ data: {
+      user_id: (adminId && adminId !== 'sa_root') ? adminId : null,
+      action: 'ANNOUNCEMENT_CREATED', entity_type: 'announcement', entity_id: null,
+      new_values: { id: announcement.id, title, target_chain_ids: announcement.target_chain_ids },
+    } }).catch(() => null);
     return announcement;
   },
 

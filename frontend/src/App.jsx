@@ -1,99 +1,102 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, lazy, Suspense } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import ErrorBoundary from './components/ErrorBoundary';
 import DashboardLayout from './layouts/DashboardLayout';
-import LoginPage from './pages/LoginPage';
-import DashboardPage from './pages/DashboardPage';
-import POSPage from './pages/POSPage';
-import OrdersPage from './pages/OrdersPage';
-import MenuPage from './pages/MenuPage';
-import TablesPage from './pages/TablesPage';
-import CustomersPage from './pages/CustomersPage';
-import StaffPage from './pages/StaffPage';
-import StaffManagementPage from './pages/StaffManagementPage';
-import ReportsPage from './pages/ReportsPage';
-import OnlineOrdersPage from './pages/OnlineOrdersPage';
-import InventoryPage from './pages/InventoryPage';
-import PurchaseOrderPage from './pages/PurchaseOrderPage';
-import CentralKitchenPage from './pages/CentralKitchenPage';
-import CRMPage from './pages/CRMPage';
-import ONDCPage from './pages/ONDCPage';
-import DynamicPricingPage from './pages/DynamicPricingPage';
-import FestivalModePage from './pages/FestivalModePage';
-import FraudDetectionPage from './pages/FraudDetectionPage';
-import RosteringPage from './pages/RosteringPage';
-import AUIntegrationsPage from './pages/AUIntegrationsPage';
-import AggregatorPage from './pages/AggregatorPage';
-import PrepTimeAnalyticsPage from './pages/PrepTimeAnalyticsPage';
-import EODReportPage from './pages/EODReportPage';
-import SuperAdminPage from './pages/SuperAdminPage';
-import PlatformAnalyticsPage from './pages/PlatformAnalyticsPage';
-import SupportPage from './pages/SupportPage';
-import SuperAdminLoginPage from './pages/SuperAdminLoginPage';
-import AnnouncementsPage from './pages/AnnouncementsPage';
-import ChainDetailPage from './pages/ChainDetailPage';
-import RevenueAnalyticsPage from './pages/RevenueAnalyticsPage';
-import InvoicingPage from './pages/InvoicingPage';
-import TaxProfilesPage from './pages/TaxProfilesPage';
-import PlatformSettingsPage from './pages/PlatformSettingsPage';
-import SupportTicketsPage from './pages/SupportTicketsPage';
-import BroadcastPage from './pages/BroadcastPage';
-import AllUsersPage from './pages/AllUsersPage';
-import LeadsPage from './pages/LeadsPage';
-import PromoCodesPage from './pages/PromoCodesPage';
-import BillingPage from './pages/BillingPage';
-import FeatureAccessPage from './pages/FeatureAccessPage';
+const LoginPage = lazy(() => import('./pages/LoginPage'));
+const SignupPage = lazy(() => import('./pages/SignupPage'));
+const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const POSPage = lazy(() => import('./pages/POSPage'));
+const OrdersPage = lazy(() => import('./pages/OrdersPage'));
+const MenuPage = lazy(() => import('./pages/MenuPage'));
+const TablesPage = lazy(() => import('./pages/TablesPage'));
+const CustomersPage = lazy(() => import('./pages/CustomersPage'));
+const StaffPage = lazy(() => import('./pages/StaffPage'));
+const StaffManagementPage = lazy(() => import('./pages/StaffManagementPage'));
+const ReportsPage = lazy(() => import('./pages/ReportsPage'));
+const OnlineOrdersPage = lazy(() => import('./pages/OnlineOrdersPage'));
+const InventoryPage = lazy(() => import('./pages/InventoryPage'));
+const PurchaseOrderPage = lazy(() => import('./pages/PurchaseOrderPage'));
+const CentralKitchenPage = lazy(() => import('./pages/CentralKitchenPage'));
+const CRMPage = lazy(() => import('./pages/CRMPage'));
+const ONDCPage = lazy(() => import('./pages/ONDCPage'));
+const DynamicPricingPage = lazy(() => import('./pages/DynamicPricingPage'));
+const FestivalModePage = lazy(() => import('./pages/FestivalModePage'));
+const FraudDetectionPage = lazy(() => import('./pages/FraudDetectionPage'));
+const RosteringPage = lazy(() => import('./pages/RosteringPage'));
+const AUIntegrationsPage = lazy(() => import('./pages/AUIntegrationsPage'));
+const AggregatorPage = lazy(() => import('./pages/AggregatorPage'));
+const PrepTimeAnalyticsPage = lazy(() => import('./pages/PrepTimeAnalyticsPage'));
+const EODReportPage = lazy(() => import('./pages/EODReportPage'));
+const SuperAdminPage = lazy(() => import('./pages/SuperAdminPage'));
+const PlatformAnalyticsPage = lazy(() => import('./pages/PlatformAnalyticsPage'));
+const SupportPage = lazy(() => import('./pages/SupportPage'));
+const SuperAdminLoginPage = lazy(() => import('./pages/SuperAdminLoginPage'));
+const AnnouncementsPage = lazy(() => import('./pages/AnnouncementsPage'));
+const ChainDetailPage = lazy(() => import('./pages/ChainDetailPage'));
+const RevenueAnalyticsPage = lazy(() => import('./pages/RevenueAnalyticsPage'));
+const InvoicingPage = lazy(() => import('./pages/InvoicingPage'));
+const TaxProfilesPage = lazy(() => import('./pages/TaxProfilesPage'));
+const PlatformSettingsPage = lazy(() => import('./pages/PlatformSettingsPage'));
+const SupportTicketsPage = lazy(() => import('./pages/SupportTicketsPage'));
+const BroadcastPage = lazy(() => import('./pages/BroadcastPage'));
+const AllUsersPage = lazy(() => import('./pages/AllUsersPage'));
+const LeadsPage = lazy(() => import('./pages/LeadsPage'));
+const PromoCodesPage = lazy(() => import('./pages/PromoCodesPage'));
+const BillingPage = lazy(() => import('./pages/BillingPage'));
+const FeatureAccessPage = lazy(() => import('./pages/FeatureAccessPage'));
 import FeatureGate from './components/FeatureGate';
-import TallySync from './pages/integrations/TallySync';
-import KitchenDisplayPage from './pages/KitchenDisplayPage';
-import PaymentsPage from './pages/PaymentsPage';
-import CreditNotesPage from './pages/CreditNotesPage';
-import SettlementsPage from './pages/SettlementsPage';
-import AggregatorReconciliationPage from './pages/AggregatorReconciliationPage';
-import DeliveryDispatchPage from './pages/DeliveryDispatchPage';
-import Channel86Board from './pages/Channel86Board';
-import ChannelAnalyticsPage from './pages/ChannelAnalyticsPage';
-import DiscountsPage from './pages/DiscountsPage';
-import SettingsPage from './pages/SettingsPage';
-import DevicesSecurityPage from './pages/DevicesSecurityPage';
-import IntegrationsPage from './pages/IntegrationsPage';
-import RunningOrdersPage from './pages/RunningOrdersPage';
-import AuditLogPage from './pages/AuditLogPage';
-import TableQROrdersPage from './pages/TableQROrdersPage';
-import ForgotPasswordPage from './pages/ForgotPasswordPage';
-import ResetPasswordPage from './pages/ResetPasswordPage';
-import QRCodesPage from './pages/QRCodesPage';
-import CustomerOrderPage from './pages/CustomerOrderPage';
-import PublicReservationPage from './pages/PublicReservationPage';
+const TallySync = lazy(() => import('./pages/integrations/TallySync'));
+const KitchenDisplayPage = lazy(() => import('./pages/KitchenDisplayPage'));
+const PaymentsPage = lazy(() => import('./pages/PaymentsPage'));
+const CreditNotesPage = lazy(() => import('./pages/CreditNotesPage'));
+const SettlementsPage = lazy(() => import('./pages/SettlementsPage'));
+const AggregatorReconciliationPage = lazy(() => import('./pages/AggregatorReconciliationPage'));
+const DeliveryDispatchPage = lazy(() => import('./pages/DeliveryDispatchPage'));
+const Channel86Board = lazy(() => import('./pages/Channel86Board'));
+const ChannelAnalyticsPage = lazy(() => import('./pages/ChannelAnalyticsPage'));
+const DiscountsPage = lazy(() => import('./pages/DiscountsPage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const DevicesSecurityPage = lazy(() => import('./pages/DevicesSecurityPage'));
+const IntegrationsPage = lazy(() => import('./pages/IntegrationsPage'));
+const RunningOrdersPage = lazy(() => import('./pages/RunningOrdersPage'));
+const AuditLogPage = lazy(() => import('./pages/AuditLogPage'));
+const TableQROrdersPage = lazy(() => import('./pages/TableQROrdersPage'));
+const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'));
+const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'));
+const QRCodesPage = lazy(() => import('./pages/QRCodesPage'));
+const CustomerOrderPage = lazy(() => import('./pages/CustomerOrderPage'));
+const PublicReservationPage = lazy(() => import('./pages/PublicReservationPage'));
 import OnlineStatusBar from './components/OnlineStatusBar';
+import hybridAPI from './api/offlineAPI';
+import { subscribeConnectivity } from './lib/connectivity';
 import SyncStatusIndicator from './components/SyncStatusIndicator';
-import SetupWizard from './pages/SetupWizard';
-import WelcomePage from './pages/WelcomePage';
-import PlatformHealthPage from './pages/PlatformHealthPage';
-import ImpersonationLogPage from './pages/ImpersonationLogPage';
-import PlatformAuditLogPage from './pages/PlatformAuditLogPage';
-import PlatformStaffPage from './pages/PlatformStaffPage';
-import ErrorDashboardPage from './pages/ErrorDashboardPage';
+const SetupWizard = lazy(() => import('./pages/SetupWizard'));
+const WelcomePage = lazy(() => import('./pages/WelcomePage'));
+const PlatformHealthPage = lazy(() => import('./pages/PlatformHealthPage'));
+const ImpersonationLogPage = lazy(() => import('./pages/ImpersonationLogPage'));
+const PlatformAuditLogPage = lazy(() => import('./pages/PlatformAuditLogPage'));
+const PlatformStaffPage = lazy(() => import('./pages/PlatformStaffPage'));
+const ErrorDashboardPage = lazy(() => import('./pages/ErrorDashboardPage'));
 import { hasSAPermission } from './lib/platformRoles';
-import SubscriptionPage from './pages/SubscriptionPage';
-import MenuAnalyticsPage from './pages/MenuAnalyticsPage';
-import LiveDashboardPage from './pages/LiveDashboardPage';
-import AdvancedReportsPage from './pages/AdvancedReportsPage';
-import ReservationsPage from './pages/ReservationsPage';
-import ChainHealthPage from './pages/ChainHealthPage';
-import OnboardingPage from './pages/OnboardingPage';
-import GSTCompliancePage from './pages/GSTCompliancePage';
-import GstReturnsPage from './pages/GstReturnsPage';
-import PrivacyPolicyPage from './pages/PrivacyPolicyPage';
-import XeroAnalyticsPage from './pages/XeroAnalyticsPage';
-import BusinessHealthPage from './pages/BusinessHealthPage';
-import AccountingPage from './pages/AccountingPage';
-import PayrollPage from './pages/PayrollPage';
-import FixedAssetsPage from './pages/FixedAssetsPage';
-import BudgetsPage from './pages/BudgetsPage';
-import CustomerInvoicesPage from './pages/CustomerInvoicesPage';
+const SubscriptionPage = lazy(() => import('./pages/SubscriptionPage'));
+const MenuAnalyticsPage = lazy(() => import('./pages/MenuAnalyticsPage'));
+const LiveDashboardPage = lazy(() => import('./pages/LiveDashboardPage'));
+const AdvancedReportsPage = lazy(() => import('./pages/AdvancedReportsPage'));
+const ReservationsPage = lazy(() => import('./pages/ReservationsPage'));
+const ChainHealthPage = lazy(() => import('./pages/ChainHealthPage'));
+const OnboardingPage = lazy(() => import('./pages/OnboardingPage'));
+const GSTCompliancePage = lazy(() => import('./pages/GSTCompliancePage'));
+const GstReturnsPage = lazy(() => import('./pages/GstReturnsPage'));
+const PrivacyPolicyPage = lazy(() => import('./pages/PrivacyPolicyPage'));
+const XeroAnalyticsPage = lazy(() => import('./pages/XeroAnalyticsPage'));
+const BusinessHealthPage = lazy(() => import('./pages/BusinessHealthPage'));
+const AccountingPage = lazy(() => import('./pages/AccountingPage'));
+const PayrollPage = lazy(() => import('./pages/PayrollPage'));
+const FixedAssetsPage = lazy(() => import('./pages/FixedAssetsPage'));
+const BudgetsPage = lazy(() => import('./pages/BudgetsPage'));
+const CustomerInvoicesPage = lazy(() => import('./pages/CustomerInvoicesPage'));
 
 /* ── 404 Page ───────────────────────────────────────────────────────────────── */
 function NotFoundPage() {
@@ -207,20 +210,20 @@ export default function App() {
   // so bridge the probe's connectivity-changed event here, and kick a cloud
   // sync so the local SQLite mirror catches up too. Web falls back to `online`.
   useEffect(() => {
-    const onReconnect = () => {
+    let wasOnline = null;
+    const onReconnect = async () => {
+      // Flush the localStorage queue (browser) / kick desktop sync, THEN
+      // refetch so screens show server-acked state, not stale local rows.
+      try { await hybridAPI.flushQueue(); } catch { /* stays queued; badge shows count */ }
       queryClient.invalidateQueries();
-      if (window.electron?.invoke) {
-        let oid = null;
-        try { oid = JSON.parse(localStorage.getItem('user') || 'null')?.outlet_id || null; } catch { /* ignore */ }
-        window.electron.invoke('sync-now', oid).catch(() => {});
-      }
     };
-    if (window.electron?.onConnectivityChange) {
-      const unsub = window.electron.onConnectivityChange((s) => { if (s?.online) onReconnect(); });
-      return () => { if (typeof unsub === 'function') unsub(); };
-    }
-    window.addEventListener('online', onReconnect);
-    return () => window.removeEventListener('online', onReconnect);
+    const unsub = subscribeConnectivity((s) => {
+      if (s.online && wasOnline === false) onReconnect();
+      wasOnline = s.online;
+    });
+    // Also flush once on load (queue may survive a restart while online).
+    if (localStorage.getItem('accessToken')) onReconnect();
+    return unsub;
   }, [queryClient]);
 
   // ── Xero OAuth2 callback interceptor ────────────────────────────────────
@@ -263,6 +266,7 @@ export default function App() {
     <ErrorBoundary>
     <OnlineStatusBar />
     <SyncStatusIndicator />
+    <Suspense fallback={<div role="status" aria-label="Loading page" style={{display:'flex',alignItems:'center',justifyContent:'center',minHeight:240}}><div className="w-8 h-8 rounded-full border-2 border-t-transparent animate-spin" /></div>}>
     <Routes>
       {typeof window !== 'undefined' && window.electron && !setupComplete && !isAuthenticated && (
         <Route path="*" element={<SetupWizard onComplete={handleSetupComplete} />} />
@@ -270,10 +274,8 @@ export default function App() {
       <Route path="/welcome" element={<WelcomePage />} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/superadmin-login" element={<SuperAdminLoginPage />} />
-      {/* /signup renders LoginPage in get-started mode: the backend has no self-serve
-          owner registration, so it submits a lead via the public POST /api/leads
-          demo-request flow (see handleSignupSubmit in LoginPage). */}
-      <Route path="/signup" element={<LoginPage isSignup={true} />} />
+      {/* Self-serve signup — 14-day trial (POST /api/auth/signup) */}
+      <Route path="/signup" element={<SignupPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
 
@@ -370,6 +372,7 @@ export default function App() {
 
         {/* P4 Routes */}
         <Route path="subscription"       element={<SubscriptionPage />} />
+        <Route path="settings/billing"   element={<SubscriptionPage />} />
         <Route path="menu-analytics"     element={<MenuAnalyticsPage />} />
         <Route path="support"            element={<SupportPage />} />
         <Route path="live"               element={<LiveDashboardPage />} />
@@ -378,6 +381,7 @@ export default function App() {
       {/* 404 Catch All */}
       <Route path="*" element={<NotFoundPage />} />
     </Routes>
+    </Suspense>
     </ErrorBoundary>
   );
 }

@@ -3,13 +3,14 @@ const rateLimit = require('express-rate-limit');
 const router = express.Router();
 const { getDbClient } = require('../../config/database');
 const { authenticate } = require('../../middleware/auth.middleware');
-const { hasPermission } = require('../../middleware/rbac.middleware');
+const { hasPermission, enforceOutletScope } = require('../../middleware/rbac.middleware');
 const { validate } = require('../../middleware/validate.middleware');
 const {
   createReservationSchema, updateReservationSchema, publicReservationSchema,
 } = require('./reservations.validation');
 const reservationService = require('./reservations.service');
 const { sendSuccess, sendError } = require('../../utils/response');
+const { isOwned } = require('../../utils/tenant-scope');
 
 /* ==================================================================
    PUBLIC ROUTES (UNAUTHENTICATED) — customer self-reservation via
@@ -48,7 +49,7 @@ router.post('/public', publicReservationLimiter, validate(publicReservationSchem
 /* ==================================================================
    AUTHENTICATED ROUTES (owner/staff) below this line.
    ================================================================== */
-router.use(authenticate);
+router.use(authenticate, enforceOutletScope);
 
 /** GET /api/reservations */
 router.get('/', hasPermission('MANAGE_POS'), async (req, res, next) => {
@@ -184,9 +185,7 @@ router.patch('/:id', hasPermission('MANAGE_POS'), validate(updateReservationSche
       where: { id: req.params.id, is_deleted: false },
       select: { id: true, outlet_id: true, table_id: true, reservation_date: true, reservation_time: true },
     });
-    if (!existing) return sendError(res, 404, 'Reservation not found');
-    if (!['super_admin', 'owner'].includes(req.user.role) && existing.outlet_id !== req.user.outlet_id)
-      return sendError(res, 403, 'Access denied: cannot access data from another outlet');
+    if (!(await isOwned(existing, req.user))) return sendError(res, 404, 'Reservation not found');
 
     // Seat-action guards: only run when transitioning to 'seated'.
     if (data.status === 'seated') {
@@ -233,9 +232,7 @@ router.delete('/:id', hasPermission('MANAGE_POS'), async (req, res, next) => {
       where: { id: req.params.id, is_deleted: false },
       select: { id: true, outlet_id: true },
     });
-    if (!existing) return sendError(res, 404, 'Reservation not found');
-    if (!['super_admin', 'owner'].includes(req.user.role) && existing.outlet_id !== req.user.outlet_id)
-      return sendError(res, 403, 'Access denied: cannot access data from another outlet');
+    if (!(await isOwned(existing, req.user))) return sendError(res, 404, 'Reservation not found');
     await getDbClient().tableReservation.update({ where: { id: req.params.id }, data: { is_deleted: true } });
     sendSuccess(res, { deleted: true }, 'Reservation deleted');
   } catch (err) { next(err); }

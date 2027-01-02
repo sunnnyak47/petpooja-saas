@@ -85,37 +85,37 @@ export default function RosteringPage() {
 
   const createRosterMut = useMutation({
     mutationFn: (data) => api.post('/rostering', { ...data, outlet_id: outletId }),
-    onSuccess: () => { qc.invalidateQueries(['rosters']); toast.success('Roster created'); setShowCreateRoster(false); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['rosters'] }); toast.success('Roster created'); setShowCreateRoster(false); },
     onError: e => toast.error(e.message),
   });
 
   const publishMut = useMutation({
     mutationFn: (id) => api.post(`/rostering/${id}/publish`, { outlet_id: outletId }),
-    onSuccess: () => { qc.invalidateQueries(['rosters']); toast.success('Roster published ✓'); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['rosters'] }); toast.success('Roster published ✓'); },
     onError: e => toast.error(e.message),
   });
 
   const deleteRosterMut = useMutation({
     mutationFn: (id) => api.delete(`/rostering/${id}`, { params: { outlet_id: outletId } }),
-    onSuccess: () => { qc.invalidateQueries(['rosters']); toast.success('Roster deleted'); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['rosters'] }); toast.success('Roster deleted'); },
     onError: e => toast.error(e.message),
   });
 
   const addShiftMut = useMutation({
     mutationFn: ({ rosterId, data }) => api.post(`/rostering/${rosterId}/assignments`, data),
-    onSuccess: () => { qc.invalidateQueries(['rosters']); toast.success('Shift assigned'); setShowAddShift(null); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['rosters'] }); toast.success('Shift assigned'); setShowAddShift(null); },
     onError: e => toast.error(e.message),
   });
 
   const removeShiftMut = useMutation({
     mutationFn: (assignmentId) => api.delete(`/rostering/assignments/${assignmentId}`),
-    onSuccess: () => { qc.invalidateQueries(['rosters']); toast.success('Shift removed'); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['rosters'] }); toast.success('Shift removed'); },
     onError: e => toast.error(e.message || 'Failed to remove shift'),
   });
 
   const addCertMut = useMutation({
     mutationFn: (data) => api.post('/rostering/certifications', { ...data, outlet_id: outletId }),
-    onSuccess: () => { qc.invalidateQueries(['certifications', 'expiring-certs']); toast.success('Certification added'); setShowAddCert(false); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['certifications', 'expiring-certs'] }); toast.success('Certification added'); setShowAddCert(false); },
     onError: e => toast.error(e.message),
   });
 

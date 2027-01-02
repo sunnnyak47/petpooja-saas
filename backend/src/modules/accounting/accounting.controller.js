@@ -24,6 +24,7 @@ const xport = require('./accounting.export.service');
 const { sendSuccess, sendCreated, sendError } = require('../../utils/response');
 const { getDbClient } = require('../../config/database');
 const prisma = getDbClient();
+const { assertOwned } = require('../../utils/tenant-scope');
 
 /* ── Chart of Accounts ──────────────────────────── */
 
@@ -542,6 +543,10 @@ async function resetAccounting(req, res, next) {
       return res.status(400).json({ success: false, data: null, message: 'Pass { "confirm": true } to reset accounting data' });
     }
     const outletId = req.body.outlet_id || req.user.outlet_id;
+    // Write-side IDOR (Batch 4A): destructive reset must target an outlet
+    // the caller owns (owner = own chain), never a client-named foreign one.
+    const outlet = await prisma.outlet.findFirst({ where: { id: outletId, is_deleted: false } });
+    await assertOwned(outlet, req.user, { label: 'Outlet', outletId: outlet?.id });
     const keepChart = req.body.keep_chart !== false; // default: keep chart of accounts
 
     // Delete children before parents to respect FKs.

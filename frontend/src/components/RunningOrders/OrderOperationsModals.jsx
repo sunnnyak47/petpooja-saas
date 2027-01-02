@@ -661,15 +661,9 @@ export function CustomerAssignModal({ isOpen, onClose, order, outletId, onSucces
       onClose();
     },
     onError: (err) => {
-      // If endpoint doesn't exist yet, inform user and still close gracefully
-      if (err?.response?.status === 404 || err?.response?.status === 405 ||
-          err?.message?.includes('404') || err?.message?.includes('405')) {
-        toast.error('Endpoint not available — use POS to assign customer');
-      } else {
-        const msg = err?.message || 'Failed to assign customer';
-        setInlineError(msg);
-        toast.error(msg);
-      }
+      const msg = err?.response?.data?.message || err?.message || 'Failed to assign customer';
+      setInlineError(msg);
+      toast.error(msg);
     },
   });
 

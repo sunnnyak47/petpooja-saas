@@ -1,6 +1,7 @@
 import axios from 'axios';
 import Constants from 'expo-constants';
 import { getAccessToken, getRefreshToken, setAccessToken, clearTokens } from './tokenStore';
+import { deriveWsUrl } from './wsUrl';
 
 // Resolve the API base URL. Precedence:
 //   1. EXPO_PUBLIC_API_URL env var (per-build override)
@@ -24,6 +25,8 @@ const api = axios.create({
 const ORIGIN = BASE_URL.replace(/\/api\/?$/, '');
 // The socket origin (root, not /api) — the Socket.IO server + /health live here.
 export const API_ORIGIN = ORIGIN;
+// Native WebSocket endpoint on the same origin (never hardcode prod elsewhere).
+export const WS_URL = deriveWsUrl(ORIGIN);
 export function warmup() {
   return axios.get(`${ORIGIN}/health`, { timeout: 60000 }).then(() => true).catch(() => false);
 }
@@ -94,7 +97,12 @@ api.interceptors.response.use(
       error.response?.data?.error ||
       error.message ||
       'Something went wrong';
-    return Promise.reject(new Error(message));
+    const err = new Error(message);
+    // Carry the HTTP status so callers can tell a server rejection (4xx —
+    // do not queue/retry blindly) from a transport failure (no status).
+    err.status = status ?? null;
+    err.code = error.code ?? null;
+    return Promise.reject(err);
   }
 );
 

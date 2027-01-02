@@ -48,6 +48,14 @@ async function runDunningCycle() {
           });
         }
       });
+      await prisma.auditLog.create({
+        data: {
+          action: 'SUBSCRIPTION_PAST_DUE',
+          entity_type: 'subscription_invoice',
+          entity_id: inv.id,
+          new_values: { invoice_number: inv.invoice_number, head_office_id: inv.head_office_id, grace_days: GRACE_DAYS },
+        },
+      }).catch(() => null);
       overdue += 1;
     } catch (err) {
       logger.error('Dunning overdue step failed', { invoiceId: inv.id, error: err.message });
@@ -69,6 +77,14 @@ async function runDunningCycle() {
       const graceElapsed = sub.grace_until && sub.grace_until < now;
       if (graceElapsed && sub.status !== 'suspended') {
         await prisma.subscription.update({ where: { id: sub.id }, data: { status: 'suspended', suspended_at: now } });
+        await prisma.auditLog.create({
+          data: {
+            action: 'SUBSCRIPTION_SUSPENDED_DUNNING',
+            entity_type: 'subscription',
+            entity_id: sub.id,
+            new_values: { head_office_id: sub.head_office_id, grace_until: sub.grace_until },
+          },
+        }).catch(() => null);
         suspended += 1;
       } else if (sub.status === 'past_due') {
         await prisma.subscription.update({ where: { id: sub.id }, data: { status: 'grace' } });

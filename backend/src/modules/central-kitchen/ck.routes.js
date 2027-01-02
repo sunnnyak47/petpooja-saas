@@ -95,7 +95,7 @@ router.get('/outlets', async (req, res, next) => {
 /** Inventory items for a given outlet */
 router.get('/inventory/:outlet_id', async (req, res, next) => {
   try {
-    const items = await ckService.getInventoryItems(req.params.outlet_id);
+    const items = await ckService.getInventoryItems(req.params.outlet_id, req.user);
     sendSuccess(res, items, 'Inventory items retrieved');
   } catch (e) { next(e); }
 });

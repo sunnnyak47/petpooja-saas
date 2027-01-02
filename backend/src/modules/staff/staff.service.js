@@ -30,15 +30,13 @@ async function assertOutletInTenant(outletId, user) {
     select: { head_office_id: true },
   });
   if (!outlet) throw new NotFoundError('Staff record not found');
-  // Owners manage every outlet inside their own head office and already bypass
-  // enforceOutletScope / hasPermission everywhere else. A multi-outlet owner's JWT
-  // can carry head_office_id=null (their primary role has no outlet to derive it
-  // from), or a legacy outlet may have a null head_office_id — in either case the
-  // strict equality below wrongly reported "Staff record not found" and blocked a
-  // valid create. For owners, only reject genuine cross-tenant access (both ids
-  // known AND different); otherwise let them through.
+  // Owners manage every outlet inside their own head office.
   if (user && user.role === 'owner') {
-    if (user.head_office_id && outlet.head_office_id && outlet.head_office_id !== user.head_office_id) {
+    // Fail closed (T-P0-5): an owner whose head office cannot be verified
+    // may only touch their own outlet, never any outlet on the platform.
+    if (outletId === user.outlet_id) return;
+    if (!user.head_office_id || !outlet.head_office_id
+        || outlet.head_office_id !== user.head_office_id) {
       throw new NotFoundError('Staff record not found');
     }
     return;
@@ -336,19 +334,18 @@ async function verifyManagerPIN(outletId, pin) {
 /**
  * Complex: Creates a new User AND their Staff Profile in one go.
  */
-// Floor/kitchen tenant roles (waiter/chef/delivery) aren't seeded with their own
-// permission set yet, so map them to 'cashier' (which has POS access) — mirroring
-// onboarding.service.js. manager/cashier resolve directly. This guarantees every new
-// staff member gets a real, permissioned role instead of being silently skipped.
-const STAFF_ROLE_MAP = {
-  manager: 'manager', cashier: 'cashier',
-  waiter: 'cashier', chef: 'cashier', delivery: 'cashier', captain: 'cashier',
-};
+// Spoken staff roles map to seeded tenant roles with least-privilege presets
+// (tenant-rbac.js): a waiter must NOT become a cashier (payment rights + 10%
+// discount cap instead of 5%), and a chef gets the KDS-only kitchen_staff role.
+const { STAFF_ROLE_MAP } = require('../auth/tenant-rbac');
 
 async function createStaffWithUser(outletId, data) {
   const prisma = getDbClient();
   const bcrypt = require('bcryptjs');
-  const passwordHash = await bcrypt.hash(data.password || 'Staff@123', 12);
+  // No known/default staff password: if the caller does not supply one,
+  // generate a strong random password (staff use PIN login / owner reset).
+  const rawPassword = data.password || `Aa1@${require('crypto').randomBytes(12).toString('hex')}`;
+  const passwordHash = await bcrypt.hash(rawPassword, 12);
 
   // Stamp the outlet's head office so the new staff member shows up in tenant-scoped reads.
   const outlet = await prisma.outlet.findUnique({
@@ -479,6 +476,7 @@ async function getStaffPerformance(outletId, from, to) {
 
 module.exports = {
   assertOutletInTenant,
+  assertUserInTenant,
   listStaff, getStaffProfile, upsertStaffProfile, verifyManagerPIN, createStaffWithUser, changeStaffRole,
   listCertifications, addCertification, deleteCertification,
   getAvailability, setAvailability,

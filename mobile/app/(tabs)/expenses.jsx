@@ -12,6 +12,7 @@ import {
   StatusBar,
   KeyboardAvoidingView,
   RefreshControl,
+  Alert,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -475,14 +476,14 @@ export default function ExpensesScreen() {
   const [year,       setYear]       = useState(now.getFullYear());
 
   // Local budget (editable, not persisted)
-  const [budget,        setBudget]        = useState(140000);
+  const [budget,        setBudget]        = useState(null); // user-set only; no invented default
   const [editingBudget, setEditingBudget] = useState(false);
-  const [budgetInput,   setBudgetInput]   = useState('140000');
+  const [budgetInput,   setBudgetInput]   = useState('');
   const [showAddModal,  setShowAddModal]  = useState(false);
   const [refreshing,    setRefreshing]    = useState(false);
 
   // API
-  const { data, isLoading, refetch } = useExpenses({
+  const { data, isLoading, isError, error, refetch } = useExpenses({
     outlet_id: outletId,
     month:     monthIndex + 1,  // API expects 1-indexed
     year,
@@ -498,8 +499,8 @@ export default function ExpensesScreen() {
 
   const expenses     = localExpenses ?? (data?.items ?? []);
   const total        = data?.total_amount ?? expenses.reduce((s, e) => s + e.amount, 0);
-  const budgetPct    = total / budget;
-  const overBudget   = total > budget;
+  const budgetPct    = budget ? total / budget : 0;
+  const overBudget   = budget != null && total > budget;
 
   // Month navigation
   function prevMonth() {
@@ -512,9 +513,9 @@ export default function ExpensesScreen() {
   }
 
   // Delete — optimistic
-  function handleDeleteExpense(id) {
-    setLocalExpenses(prev => (prev ?? expenses).filter(e => e.id !== id));
-    deleteExpense.mutate(id);
+  async function handleDeleteExpense(id) {
+    try { await deleteExpense.mutateAsync(id); setLocalExpenses(null); }
+    catch (e) { Alert.alert('Delete failed', e?.message || 'Expense was not deleted.'); }
   }
 
   // Create — calls API then invalidates
@@ -530,14 +531,11 @@ export default function ExpensesScreen() {
         notes:          exp.notes,
       });
       setLocalExpenses(null); // let React Query refresh
-    } catch (_) {
-      // optimistic fallback: add to local list so it shows immediately
-      setLocalExpenses(prev => [
-        { id: `tmp_${Date.now()}`, ...exp },
-        ...(prev ?? expenses),
-      ]);
+      setShowAddModal(false);
+    } catch (e) {
+      // Honest failure: do not show an expense the server never saved.
+      Alert.alert('Expense not saved', e?.message || 'Please check connection and try again.');
     }
-    setShowAddModal(false);
   }
 
   function saveBudget() {
@@ -583,7 +581,7 @@ export default function ExpensesScreen() {
       </View>
 
       {/* Budget alert banner */}
-      {budgetPct >= 0.8 && (
+      {budget != null && budgetPct >= 0.8 && (
         <View style={[styles.alertBanner, overBudget && styles.alertBannerRed]}>
           <Ionicons name={overBudget ? 'alert-circle' : 'warning-outline'} size={16} color={overBudget ? C.error : C.gold} />
           <Text style={[styles.alertText, overBudget && styles.alertTextRed]}>
@@ -611,8 +609,13 @@ export default function ExpensesScreen() {
           </View>
         )}
 
+        {isError && (
+          <EmptyState icon="⚠️" title="Couldn't load expenses"
+            subtitle={error?.message || 'Something went wrong. Pull to refresh or retry.'}
+            action={{ label: 'Retry', onPress: refetch }} />
+        )}
         {/* Summary cards */}
-        {!isLoading && (
+        {!isLoading && !isError && (
           <View style={styles.summaryRow}>
             <View style={[styles.summaryCard, { flex: 1.3 }]}>
               <View style={[styles.sumIcon, { backgroundColor: '#FFF0F0' }]}>
@@ -637,12 +640,12 @@ export default function ExpensesScreen() {
                   <Text style={styles.sumLabel}>Budget</Text>
                 </>
               ) : (
-                <TouchableOpacity onPress={() => { setEditingBudget(true); setBudgetInput(String(budget)); }}>
+                <TouchableOpacity onPress={() => { setEditingBudget(true); setBudgetInput(budget == null ? '' : String(budget)); }}>
                   <View style={[styles.sumIcon, { backgroundColor: '#EBF4FF', alignSelf: 'center' }]}>
                     <Ionicons name="create-outline" size={16} color={C.indigo} />
                   </View>
-                  <Text style={styles.sumValue}>{symbol}{budget.toLocaleString()}</Text>
-                  <Text style={styles.sumLabel}>Budget (tap to edit)</Text>
+                  <Text style={styles.sumValue}>{budget == null ? 'Not set' : `${symbol}${budget.toLocaleString()}`}</Text>
+                  <Text style={styles.sumLabel}>{budget == null ? 'Tap to set a monthly budget' : 'Budget (tap to edit)'}</Text>
                 </TouchableOpacity>
               )}
             </View>
@@ -656,15 +659,15 @@ export default function ExpensesScreen() {
                 />
               </View>
               <Text style={[styles.sumValue, { color: overBudget ? C.error : C.success }]}>
-                {overBudget ? '-' : '+'}{symbol}{Math.abs(budget - total).toLocaleString()}
+                {budget == null ? '—' : `${overBudget ? '-' : '+'}${symbol}${Math.abs(budget - total).toLocaleString()}`}
               </Text>
-              <Text style={styles.sumLabel}>{overBudget ? 'Over budget' : 'Under budget'}</Text>
+              <Text style={styles.sumLabel}>{budget == null ? 'No budget set' : overBudget ? 'Over budget' : 'Under budget'}</Text>
             </View>
           </View>
         )}
 
         {/* Category pills */}
-        {!isLoading && catTotals.some(c => c.total > 0) && (
+        {!isLoading && !isError && catTotals.some(c => c.total > 0) && (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>By Category</Text>
             <ScrollView horizontal
@@ -683,7 +686,7 @@ export default function ExpensesScreen() {
         )}
 
         {/* 7-day trend */}
-        {!isLoading && dailyData.some(d => d.amount > 0) && (
+        {!isLoading && !isError && dailyData.some(d => d.amount > 0) && (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>7-Day Trend (last 7 days of month)</Text>
             <MiniBarChart data={dailyData} />
@@ -692,7 +695,7 @@ export default function ExpensesScreen() {
         )}
 
         {/* Expense list */}
-        {!isLoading && (
+        {!isLoading && !isError && (
           groups.length === 0 ? (
             <EmptyState
               icon="receipt-outline"

@@ -15,19 +15,19 @@ const { validate } = require('../../middleware/validate.middleware');
 const {
   createCategorySchema, updateCategorySchema,
   createMenuItemSchema, updateMenuItemSchema,
-  createVariantSchema, createAddonGroupSchema, createAddonSchema,
+  createVariantSchema, updateVariantSchema, updateAddonSchema, createAddonGroupSchema, createAddonSchema,
   bulkPriceUpdateSchema, bulkAvailabilitySchema,
   createMenuScheduleSchema, createComboSchema,
 } = require('./menu.validation');
 const { auditLog } = require('../../middleware/audit.middleware');
 
 /* -- AI Menu Sync -- five input modes, all funnel into the same review/confirm step -- */
-router.post('/ai/scan-menu',   authenticate, hasPermission('MANAGE_MENU'), upload.single('image'), auditLog('menu'), aiMenuController.scanMenu);
-router.post('/ai/scan-pdf',    authenticate, hasPermission('MANAGE_MENU'), upload.single('pdf'),   auditLog('menu'), aiMenuController.scanPdf);
-router.post('/ai/parse-text',  authenticate, hasPermission('MANAGE_MENU'),                          auditLog('menu'), aiMenuController.parseText);
-router.post('/ai/parse-url',   authenticate, hasPermission('MANAGE_MENU'),                          auditLog('menu'), aiMenuController.parseUrl);
-router.post('/ai/parse-csv',   authenticate, hasPermission('MANAGE_MENU'), upload.single('file'),  auditLog('menu'), aiMenuController.parseCsv);
-router.post('/ai/confirm-sync',authenticate, hasPermission('MANAGE_MENU'),                          auditLog('menu'), aiMenuController.confirmSync);
+router.post('/ai/scan-menu',   authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), upload.single('image'), auditLog('menu'), aiMenuController.scanMenu);
+router.post('/ai/scan-pdf',    authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), upload.single('pdf'),   auditLog('menu'), aiMenuController.scanPdf);
+router.post('/ai/parse-text',  authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'),                          auditLog('menu'), aiMenuController.parseText);
+router.post('/ai/parse-url',   authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'),                          auditLog('menu'), aiMenuController.parseUrl);
+router.post('/ai/parse-csv',   authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), upload.single('file'),  auditLog('menu'), aiMenuController.parseCsv);
+router.post('/ai/confirm-sync',authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'),                          auditLog('menu'), aiMenuController.confirmSync);
 
 /* -- Categories -- */
 // enforceOutletScope pins body.outlet_id to the caller's own outlet for scoped
@@ -35,9 +35,9 @@ router.post('/ai/confirm-sync',authenticate, hasPermission('MANAGE_MENU'),      
 // creating/writing menu data in another outlet via an attacker-supplied outlet_id.
 router.post('/categories', authenticate, enforceOutletScope, hasPermission('MANAGE_CATEGORIES'), validate(createCategorySchema), auditLog('menu'), menuController.createCategory);
 router.get('/categories', authenticate, enforceOutletScope, menuController.listCategories);
-router.patch('/categories/:id', authenticate, hasPermission('MANAGE_CATEGORIES'), validate(updateCategorySchema), auditLog('menu'), menuController.updateCategory);
-router.delete('/categories/:id', authenticate, hasPermission('MANAGE_CATEGORIES'), auditLog('menu'), menuController.deleteCategory);
-router.post('/categories/reorder', authenticate, hasPermission('MANAGE_CATEGORIES'), auditLog('menu'), menuController.reorderCategories);
+router.patch('/categories/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_CATEGORIES'), validate(updateCategorySchema), auditLog('menu'), menuController.updateCategory);
+router.delete('/categories/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_CATEGORIES'), auditLog('menu'), menuController.deleteCategory);
+router.post('/categories/reorder', authenticate, enforceOutletScope, hasPermission('MANAGE_CATEGORIES'), auditLog('menu'), menuController.reorderCategories);
 
 /* -- Menu Items -- */
 // enforceOutletScope forces body.outlet_id to the caller's outlet (owners bypass),
@@ -45,21 +45,21 @@ router.post('/categories/reorder', authenticate, hasPermission('MANAGE_CATEGORIE
 router.post('/items', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(createMenuItemSchema), auditLog('menu'), menuController.createMenuItem);
 router.get('/items', authenticate, enforceOutletScope, menuController.listMenuItems);
 router.get('/items/:id', authenticate, enforceOutletScope, menuController.getMenuItem);
-router.patch('/items/:id', authenticate, hasPermission('MANAGE_MENU'), validate(updateMenuItemSchema), auditLog('menu'), menuController.updateMenuItem);
-router.delete('/items/:id', authenticate, hasPermission('MANAGE_MENU'), auditLog('menu'), menuController.deleteMenuItem);
-router.post('/upload-image', authenticate, hasPermission('MANAGE_MENU'), upload.single('image'), menuController.uploadImage);
+router.patch('/items/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(updateMenuItemSchema), auditLog('menu'), menuController.updateMenuItem);
+router.delete('/items/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), auditLog('menu'), menuController.deleteMenuItem);
+router.post('/upload-image', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), upload.single('image'), menuController.uploadImage);
 
 /* -- Variants -- */
-router.post('/items/:id/variants', authenticate, hasPermission('MANAGE_MENU'), validate(createVariantSchema), auditLog('menu'), menuController.createVariant);
-router.patch('/variants/:id', authenticate, hasPermission('MANAGE_MENU'), auditLog('menu'), menuController.updateVariant);
-router.delete('/variants/:id', authenticate, hasPermission('MANAGE_MENU'), auditLog('menu'), menuController.deleteVariant);
+router.post('/items/:id/variants', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(createVariantSchema), auditLog('menu'), menuController.createVariant);
+router.patch('/variants/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(updateVariantSchema), auditLog('menu'), menuController.updateVariant);
+router.delete('/variants/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), auditLog('menu'), menuController.deleteVariant);
 
 /* -- Addon Groups & Addons -- */
-router.post('/addon-groups', authenticate, hasPermission('MANAGE_MENU'), validate(createAddonGroupSchema), auditLog('menu'), menuController.createAddonGroup);
+router.post('/addon-groups', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(createAddonGroupSchema), auditLog('menu'), menuController.createAddonGroup);
 router.get('/addon-groups', authenticate, enforceOutletScope, menuController.listAddonGroups);
-router.post('/addons', authenticate, hasPermission('MANAGE_MENU'), validate(createAddonSchema), auditLog('menu'), menuController.createAddon);
-router.patch('/addons/:id', authenticate, hasPermission('MANAGE_MENU'), auditLog('menu'), menuController.updateAddon);
-router.delete('/addons/:id', authenticate, hasPermission('MANAGE_MENU'), auditLog('menu'), menuController.deleteAddon);
+router.post('/addons', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(createAddonSchema), auditLog('menu'), menuController.createAddon);
+router.patch('/addons/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(updateAddonSchema), auditLog('menu'), menuController.updateAddon);
+router.delete('/addons/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), auditLog('menu'), menuController.deleteAddon);
 
 /* -- Bulk Operations -- */
 // enforceOutletScope forces body.outlet_id to the caller's outlet (owners bypass),
@@ -73,8 +73,8 @@ router.post('/items/bulk-availability', authenticate, enforceOutletScope, hasPer
 router.post('/items/:itemId/outlet-override', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), auditLog('menu'), menuController.setOutletOverride);
 
 /* -- Menu Scheduling -- */
-router.post('/items/:id/schedules', authenticate, hasPermission('MANAGE_MENU'), validate(createMenuScheduleSchema), auditLog('menu'), menuController.createSchedule);
-router.delete('/schedules/:id', authenticate, hasPermission('MANAGE_MENU'), auditLog('menu'), menuController.deleteSchedule);
+router.post('/items/:id/schedules', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), validate(createMenuScheduleSchema), auditLog('menu'), menuController.createSchedule);
+router.delete('/schedules/:id', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), auditLog('menu'), menuController.deleteSchedule);
 
 /* -- Item Combos -- */
 // enforceOutletScope forces body.outlet_id to the caller's outlet (owners bypass),
@@ -86,21 +86,21 @@ router.get('/combos', authenticate, enforceOutletScope, menuController.listCombo
 const menuTemplatesSvc = require('./menu-templates.service');
 const { sendSuccess } = require('../../utils/response');
 
-router.get('/templates', authenticate, async (req, res, next) => {
+router.get('/templates', authenticate, enforceOutletScope, async (req, res, next) => {
   try {
     const list = await menuTemplatesSvc.listTemplates(req.query.region);
     sendSuccess(res, list, 'Menu templates retrieved');
   } catch (e) { next(e); }
 });
 
-router.post('/templates/seed', authenticate, isSuperAdmin, async (req, res, next) => {
+router.post('/templates/seed', authenticate, enforceOutletScope, isSuperAdmin, async (req, res, next) => {
   try {
     const result = await menuTemplatesSvc.seedTemplates();
     sendSuccess(res, result, 'Templates seeded');
   } catch (e) { next(e); }
 });
 
-router.post('/apply-template', authenticate, hasPermission('MANAGE_MENU'), async (req, res, next) => {
+router.post('/apply-template', authenticate, enforceOutletScope, hasPermission('MANAGE_MENU'), async (req, res, next) => {
   try {
     const { outlet_id, template_name } = req.body;
     const outletId = outlet_id || req.user.outlet_id;

@@ -4,6 +4,7 @@
  */
 
 const authService = require('./auth.service');
+const signupService = require('./signup.service');
 const sessionService = require('./session.service');
 const superadminService = require('../superadmin/superadmin.service');
 const { sendSuccess, sendCreated, sendError } = require('../../utils/response');
@@ -22,6 +23,25 @@ async function register(req, res, next) {
     const auditInfo = { ip: req.ip, user_agent: req.get('User-Agent'), performed_by: req.user?.id, performed_by_role: req.user?.role, performed_by_head_office: req.user?.head_office_id };
     const user = await authService.register(req.body, auditInfo);
     sendCreated(res, user, 'User registered successfully');
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * POST /api/auth/signup — Self-serve restaurant signup (14-day trial).
+ * Public, strictly rate-limited, Joi-validated. Creates head office +
+ * first outlet + owner + trial subscription atomically; returns 201 with
+ * the trial window. No tokens — owner logs in next.
+ * @param {import('express').Request} req
+ * @param {import('express').Response} res
+ * @param {import('express').NextFunction} next
+ */
+async function signup(req, res, next) {
+  try {
+    const auditInfo = { ip: req.ip, user_agent: req.get('User-Agent') };
+    const result = await signupService.signupRestaurant(req.body, auditInfo);
+    sendCreated(res, result, 'Your 14-day free trial has started. Log in to set up your restaurant.');
   } catch (error) {
     next(error);
   }
@@ -188,7 +208,7 @@ async function resetPasswordToken(req, res, next) {
 async function changePassword(req, res, next) {
   try {
     const { current_password, new_password } = req.body;
-    const result = await authService.changeOwnPassword(req.user.id, current_password, new_password);
+    const result = await authService.changeOwnPassword(req.user.id, current_password, new_password, req.user.sid || null);
     sendSuccess(res, result, result.message);
   } catch (error) {
     next(error);
@@ -258,6 +278,7 @@ async function logoutOtherDevices(req, res, next) {
 
 module.exports = {
   register,
+  signup,
   login,
   refreshToken,
   logout,

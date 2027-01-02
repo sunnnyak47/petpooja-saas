@@ -22,6 +22,8 @@ import {
   Modal,
   Pressable,
   ScrollView,
+  Alert,
+  TextInput,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { FlashList } from '@shopify/flash-list';
@@ -33,7 +35,10 @@ import { useTheme } from '../../src/context/ThemeContext';
 import { useOutlet } from '../../src/context/OutletContext';
 import { useCurrency } from '../../src/hooks/useCurrency';
 import { EmptyState } from '../../src/components/EmptyState';
-import { useSettlements, useSettlementDetail } from '../../src/hooks/useSettlements';
+import { useSettlements, useSettlementDetail, useSettlementActions } from '../../src/hooks/useSettlements';
+import { useAuth } from '../../src/context/AuthContext';
+import { canAccessOwner } from '../../src/lib/roles';
+import { parseSettlementLines } from '../../src/lib/finance';
 import {
   filterSettlements,
   statusMeta,
@@ -102,7 +107,7 @@ function SettlementRow({ item, colors, s, fmtMoney, onOpen }) {
 }
 
 // ─── Detail sheet ────────────────────────────────────────────────────────────
-function DetailSheet({ base, colors, s, fmtMoney, onClose }) {
+function DetailSheet({ base, colors, s, fmtMoney, onClose, canManage, actions }) {
   const { settlement, isLoading, isError } = useSettlementDetail(base?.id);
   const data = settlement || base; // show list-known fields instantly, enrich with lines
   const lines = Array.isArray(settlement?.lines) ? settlement.lines : [];
@@ -177,6 +182,23 @@ function DetailSheet({ base, colors, s, fmtMoney, onClose }) {
                 <Text style={s.linesEmpty}>No individual lines on this settlement.</Text>
               )}
 
+              {canManage && String(data.status).toLowerCase() !== 'closed' ? (
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 18 }}>
+                  <TouchableOpacity style={[s.closeBtn, { flex: 1, marginTop: 0, backgroundColor: colors.accent, borderColor: colors.accent }]}
+                    disabled={actions.reconcile.isPending} activeOpacity={0.85}
+                    onPress={async () => { try { await actions.reconcile.mutateAsync(data.id);
+                      Alert.alert('Reconciled', 'Lines were matched against orders. Check variance above.');
+                    } catch (e) { Alert.alert('Reconcile failed', e?.message || 'Please try again.'); } }}>
+                    <Text style={[s.closeBtnText, { color: '#fff' }]}>{actions.reconcile.isPending ? 'Reconciling…' : 'Reconcile'}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={[s.closeBtn, { flex: 1, marginTop: 0 }]} disabled={actions.close.isPending} activeOpacity={0.85}
+                    onPress={() => Alert.alert('Close settlement?', 'Closing locks this batch. Reconcile first if variance is open.',
+                      [{ text: 'Cancel', style: 'cancel' }, { text: 'Close batch', onPress: async () => {
+                        try { await actions.close.mutateAsync(data.id); onClose(); }
+                        catch (e) { Alert.alert('Close failed', e?.message || 'Please try again.'); } } }])}>
+                    <Text style={s.closeBtnText}>{actions.close.isPending ? 'Closing…' : 'Close batch'}</Text>
+                  </TouchableOpacity>
+                </View>) : null}
               <TouchableOpacity style={s.closeBtn} onPress={onClose} activeOpacity={0.85}>
                 <Text style={s.closeBtnText}>Close</Text>
               </TouchableOpacity>
@@ -209,6 +231,25 @@ export default function SettlementsScreen() {
   } = useSettlements();
 
   const [status, setStatus] = useState('all');
+  const { user } = useAuth();
+  const canManage = canAccessOwner(user?.role);
+  const actions = useSettlementActions();
+  const [showImport, setShowImport] = useState(false);
+  const [imp, setImp] = useState({ provider: 'razorpay', reference: '', net: '', csv: '' });
+  async function submitImport() {
+    const { lines, errors } = parseSettlementLines(imp.csv);
+    if (errors.length) { Alert.alert('Check CSV lines', errors.slice(0, 3).join('\n')); return; }
+    const net = Number(imp.net);
+    if (!(net >= 0) || imp.net === '') { Alert.alert('Net amount needed', 'Enter the net amount credited by the provider.'); return; }
+    try {
+      await actions.create.mutateAsync({ provider: imp.provider, reference: imp.reference || null,
+        settlement_date: new Date().toISOString().slice(0, 10), net_amount: net,
+        currency: isAU ? 'AUD' : 'INR', lines });
+      setShowImport(false); setImp({ provider: 'razorpay', reference: '', net: '', csv: '' });
+      Alert.alert('Settlement imported', lines.length ? `${lines.length} lines added — open it and tap Reconcile.` : 'Batch created with no lines.');
+      refetch();
+    } catch (e) { Alert.alert('Import failed', e?.message || 'Please try again.'); }
+  }
   const [selected, setSelected] = useState(null);
 
   const filtered = useMemo(() => filterSettlements(rows, { status }), [rows, status]);
@@ -246,6 +287,11 @@ export default function SettlementsScreen() {
         </View>
       ) : null}
 
+      {canManage ? (
+        <TouchableOpacity style={[s.filterChip, { marginTop: 12, backgroundColor: colors.accent, borderColor: colors.accent }]}
+          onPress={() => setShowImport(true)} activeOpacity={0.85}>
+          <Text style={[s.filterChipText, { color: '#fff' }]}>+ Import settlement</Text>
+        </TouchableOpacity>) : null}
       <View style={s.filterRow}>
         {STATUS_FILTERS.map((k) => (
           <TouchableOpacity
@@ -312,8 +358,41 @@ export default function SettlementsScreen() {
         />
       )}
 
+      <Modal visible={showImport} transparent animationType="slide" onRequestClose={() => setShowImport(false)}>
+        <View style={s.sheetOverlay}><Pressable style={{ flex: 1 }} onPress={() => setShowImport(false)} />
+          <View style={s.sheet}><ScrollView showsVerticalScrollIndicator={false}>
+            <View style={s.sheetHandle} />
+            <Text style={s.sheetTitle}>Import settlement</Text>
+            <Text style={s.linesEmpty}>Provider payout batch for today. Paste lines as CSV: transaction_id,order_ref,type,amount,fee</Text>
+            <View style={[s.filterRow, { marginTop: 14 }]}>
+              {['razorpay', 'card_acquirer', 'upi', 'bank', 'manual'].map((pr) => (
+                <TouchableOpacity key={pr} onPress={() => setImp({ ...imp, provider: pr })}
+                  style={[s.filterChip, imp.provider === pr && { backgroundColor: colors.accent, borderColor: colors.accent }]}>
+                  <Text style={[s.filterChipText, imp.provider === pr && { color: '#fff' }]}>{pr.replace(/_/g, ' ')}</Text>
+                </TouchableOpacity>))}
+            </View>
+            <TextInput style={s.importInput} value={imp.reference} onChangeText={(v) => setImp({ ...imp, reference: v })}
+              placeholder="Reference (optional)" placeholderTextColor={colors.textMuted} />
+            <TextInput style={s.importInput} value={imp.net} onChangeText={(v) => setImp({ ...imp, net: v })}
+              keyboardType="decimal-pad" placeholder="Net amount credited" placeholderTextColor={colors.textMuted} />
+            <TextInput style={[s.importInput, { minHeight: 110, textAlignVertical: 'top' }]} value={imp.csv}
+              onChangeText={(v) => setImp({ ...imp, csv: v })} multiline
+              placeholder={'txn_123,ORD-1,payment,500,10\ntxn_124,ORD-2,payment,300,6'} placeholderTextColor={colors.textMuted} />
+            <TouchableOpacity style={[s.closeBtn, { backgroundColor: colors.accent, borderColor: colors.accent }]}
+              disabled={actions.create.isPending} onPress={submitImport} activeOpacity={0.85}>
+              <Text style={[s.closeBtnText, { color: '#fff' }]}>{actions.create.isPending ? 'Importing…' : 'Import'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={s.closeBtn} onPress={() => setShowImport(false)} activeOpacity={0.85}>
+              <Text style={s.closeBtnText}>Cancel</Text>
+            </TouchableOpacity>
+          </ScrollView></View>
+        </View>
+      </Modal>
+
       <DetailSheet
         base={selected}
+        canManage={canManage}
+        actions={actions}
         colors={colors}
         s={s}
         fmtMoney={fmtFull}
@@ -392,5 +471,7 @@ function makeStyles(c) {
 
     closeBtn: { height: 50, alignItems: 'center', justifyContent: 'center', borderRadius: 13, borderWidth: 1, borderColor: c.border, backgroundColor: c.pillBg, marginTop: 18 },
     closeBtnText: { color: c.textSecondary, fontWeight: '700', fontSize: 14.5 },
+    importInput: { backgroundColor: c.card, borderWidth: 1, borderColor: c.border, borderRadius: 12,
+      paddingHorizontal: 14, paddingVertical: 12, color: c.text, fontSize: 14, marginTop: 10 },
   });
 }

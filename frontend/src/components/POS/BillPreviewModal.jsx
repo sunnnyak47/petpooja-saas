@@ -1,4 +1,5 @@
 import Modal from '../Modal';
+import toast from 'react-hot-toast';
 import { Printer, Share2, ClipboardCheck, X } from 'lucide-react';
 import useBranding from '../../hooks/useBranding';
 import { useCurrency } from '../../hooks/useCurrency';
@@ -12,6 +13,28 @@ export default function BillPreviewModal({ isOpen, onClose, order, onPrint }) {
   if (!order) return null;
 
   const formatDate = (date) => new Date(date).toLocaleString();
+
+  const handleShare = async () => {
+    const lines = [
+      order.outlet?.name || branding.platform_name,
+      `Bill ${order.invoice_number || order.order_number || ''}`,
+      ...(order.order_items || []).map(i => `${i.quantity} x ${i.name} — ${symbol}${Number(i.item_total || 0).toFixed(2)}`),
+      `Grand Total: ${symbol}${Number(order.grand_total || 0).toFixed(2)}`,
+    ];
+    const text = lines.join('\n');
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: 'Bill', text });
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        toast.success('Bill summary copied to clipboard');
+      } else {
+        toast.error('Sharing is not supported in this browser');
+      }
+    } catch (err) {
+      if (err?.name !== 'AbortError') toast.error('Could not share bill');
+    }
+  };
 
   // Derive the actual tax-component rate: prefer an explicit rate field on the
   // order, otherwise back it out from the component amount vs. the taxable base.
@@ -41,7 +64,7 @@ export default function BillPreviewModal({ isOpen, onClose, order, onPrint }) {
         <div className="flex-1 bg-white text-gray-900 p-8 rounded-xl shadow-inner overflow-y-auto mb-4 font-mono text-sm leading-tight">
           <div className="text-center mb-6">
             <h2 className="text-xl font-bold uppercase tracking-widest">{order.outlet?.name || `${branding.platform_name} Restaurant`}</h2>
-            <p className="text-[10px] mt-1">{order.outlet?.address || '123 Food Street, Main City'}</p>
+            {order.outlet?.address && <p className="text-[10px] mt-1">{order.outlet.address}</p>}
             {isAU
               ? order.outlet?.abn && <p className="text-[10px]">ABN: {order.outlet.abn}</p>
               : order.outlet?.gstin && <p className="text-[10px]">GSTIN: {order.outlet.gstin}</p>}
@@ -78,6 +101,7 @@ export default function BillPreviewModal({ isOpen, onClose, order, onPrint }) {
           <div className="border-t border-dashed border-gray-300 mb-2"></div>
 
           <div className="space-y-2 mb-4">
+            {(!order.order_items?.length) && <p className="text-[11px] opacity-60">No items on this bill.</p>}
             {order.order_items?.map((item, idx) => (
               <div key={item.id} className="grid grid-cols-12 text-[11px]">
                 <span className="col-span-1">{idx + 1}</span>
@@ -87,7 +111,7 @@ export default function BillPreviewModal({ isOpen, onClose, order, onPrint }) {
                   {item.addons?.map(a => <p key={a.id} className="text-[9px] pl-2 opacity-70">+ {a.name}</p>)}
                 </div>
                 <span className="col-span-1 text-center">{item.quantity}</span>
-                <span className="col-span-3 text-right">{symbol}{Number(item.item_total).toFixed(2)}</span>
+                <span className="col-span-3 text-right">{symbol}{Number(item.item_total ?? (Number(item.unit_price||item.price||0)*Number(item.quantity||0))).toFixed(2)}</span>
               </div>
             ))}
           </div>
@@ -95,7 +119,7 @@ export default function BillPreviewModal({ isOpen, onClose, order, onPrint }) {
           <div className="border-t border-dashed border-gray-300 pt-2 space-y-1">
             <div className="flex justify-between text-[11px]">
                <span>Subtotal</span>
-               <span>{symbol}{Number(order.subtotal).toFixed(2)}</span>
+               <span>{symbol}{Number(order.subtotal||0).toFixed(2)}</span>
             </div>
             {isAU ? (
               Number(order.grand_total) > 0 && (
@@ -109,13 +133,13 @@ export default function BillPreviewModal({ isOpen, onClose, order, onPrint }) {
                 {Number(order.cgst) > 0 && (
                   <div className="flex justify-between text-[10px] opacity-70">
                     <span>CGST{fmtRate(cgstRate)}</span>
-                    <span>{symbol}{Number(order.cgst).toFixed(2)}</span>
+                    <span>{symbol}{Number(order.cgst||0).toFixed(2)}</span>
                   </div>
                 )}
                 {Number(order.sgst) > 0 && (
                   <div className="flex justify-between text-[10px] opacity-70">
                     <span>SGST{fmtRate(sgstRate)}</span>
-                    <span>{symbol}{Number(order.sgst).toFixed(2)}</span>
+                    <span>{symbol}{Number(order.sgst||0).toFixed(2)}</span>
                   </div>
                 )}
                 {/* Inter-state IN order: GST lands entirely in igst — print it. */}
@@ -127,14 +151,38 @@ export default function BillPreviewModal({ isOpen, onClose, order, onPrint }) {
                 )}
               </>
             )}
+            {Number(order.discount_amount ?? order.discount ?? 0) > 0 && (
+              <div className="flex justify-between text-[11px]">
+                <span>Discount</span>
+                <span>-{symbol}{Number(order.discount_amount ?? order.discount).toFixed(2)}</span>
+              </div>
+            )}
+            {Number(order.service_charge ?? 0) > 0 && (
+              <div className="flex justify-between text-[11px]">
+                <span>Service Charge</span>
+                <span>{symbol}{Number(order.service_charge).toFixed(2)}</span>
+              </div>
+            )}
+            {Number(order.tip_amount ?? order.tip ?? 0) > 0 && (
+              <div className="flex justify-between text-[11px]">
+                <span>Tip</span>
+                <span>{symbol}{Number(order.tip_amount ?? order.tip).toFixed(2)}</span>
+              </div>
+            )}
+            {Number(order.rounding_amount ?? order.round_off ?? 0) !== 0 && (
+              <div className="flex justify-between text-[11px]">
+                <span>Round Off</span>
+                <span>{symbol}{Number(order.rounding_amount ?? order.round_off).toFixed(2)}</span>
+              </div>
+            )}
             <div className="flex justify-between font-bold text-base border-t border-double border-gray-900 pt-2 mt-2">
                <span>GRAND TOTAL</span>
-               <span>{symbol}{Number(order.grand_total).toFixed(2)}</span>
+               <span>{symbol}{Number(order.grand_total||0).toFixed(2)}</span>
             </div>
           </div>
 
           <div className="mt-8 text-center text-[10px] space-y-1">
-            <p className="font-bold uppercase tracking-widest italic">Thank You! Visit Again</p>
+            <p className="font-bold uppercase tracking-widest italic">{(() => { try { return JSON.parse(localStorage.getItem('msrm_settings') || '{}').footer_text || 'Thank You! Visit Again'; } catch { return 'Thank You! Visit Again'; } })()}</p>
             <p>Order #{order.order_number}</p>
             <p>Powered by {branding.platform_name}</p>
           </div>
@@ -146,7 +194,7 @@ export default function BillPreviewModal({ isOpen, onClose, order, onPrint }) {
           <button onClick={onPrint} className="btn-brand flex-1 py-3 text-sm font-bold flex items-center justify-center gap-2">
             <Printer className="w-4 h-4" /> Print Bill
           </button>
-          <button className="btn-ghost p-3 rounded-xl border border-surface-700">
+          <button onClick={handleShare} title="Share bill summary" aria-label="Share bill summary" className="btn-ghost p-3 rounded-xl border border-surface-700">
             <Share2 className="w-5 h-5 text-surface-400" />
           </button>
         </div>

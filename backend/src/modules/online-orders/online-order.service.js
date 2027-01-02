@@ -9,6 +9,7 @@ const { getIO } = require('../../socket/index');
 const logger = require('../../config/logger');
 const { NotFoundError, BadRequestError } = require('../../utils/errors');
 const pushService = require('../notifications/push.service');
+const { mintGuestToken } = require('./guest-order.service');
 
 /**
  * Places an order from the customer-facing QR menu.
@@ -23,29 +24,48 @@ const pushService = require('../notifications/push.service');
  */
 async function placeCustomerOrder(orderData) {
   const prisma = getDbClient();
-  
-  // 1. Validate Table & Outlet Correlation
-  const table = await prisma.table.findFirst({
-    where: { id: orderData.table_id, outlet_id: orderData.outlet_id, is_deleted: false }
-  });
-  if (!table) throw new NotFoundError('Invalid table or outlet provided');
 
-  // 2. Prepare order data for core service
+  // 1. Validate table/outlet correlation BEFORE creating anything, so a bad
+  //    table can never leave an orphan order behind. No table is valid: the
+  //    order is a takeaway-style QR order (previously this path crashed /
+  //    500'd trying to update a table with an undefined id).
+  let table = null;
+  if (orderData.table_id) {
+    table = await prisma.table.findFirst({
+      where: { id: orderData.table_id, outlet_id: orderData.outlet_id, is_deleted: false }
+    });
+    if (!table) throw new NotFoundError('Invalid table or outlet provided');
+  }
+
+  // 2. Whitelist exactly what the public caller may influence. Discount,
+  //    status, customer linkage and price/total fields are never forwarded
+  //    (the public Joi schema also rejects them); totals are computed from
+  //    DB menu prices inside createOrder. No hardcoded/test outlet or table
+  //    fallback exists in this path.
   const processedData = {
-    ...orderData,
+    outlet_id: orderData.outlet_id,
+    table_id: table ? table.id : null,
+    customer_name: orderData.customer_name || null,
+    customer_phone: orderData.customer_phone || null,
+    notes: orderData.notes || null,
+    items: (orderData.items || []).map((item) => ({
+      menu_item_id: item.menu_item_id,
+      variant_id: item.variant_id || null,
+      quantity: item.quantity,
+      notes: item.notes || null,
+      addons: (item.addons || []).map((addon) => ({
+        addon_id: addon.addon_id,
+        quantity: addon.quantity || 1,
+      })),
+    })),
     source: 'qr',
     order_type: 'qr_order',
     status: 'pending' // Online orders must be accepted by staff
   };
 
-  // 3. Create the order
+  // 3. Create the order. createOrder seizes the table atomically inside its
+  //    transaction, so no post-create table update is needed here.
   const createdOrder = await orderService.createOrder(processedData, null);
-
-  // 4. Mark table as OCCUPIED
-  await prisma.table.update({
-    where: { id: orderData.table_id },
-    data: { status: 'occupied', current_order_id: createdOrder.id }
-  });
 
   // 5. Notify POS for "New Incoming Order" alert
   const io = getIO();
@@ -53,7 +73,7 @@ async function placeCustomerOrder(orderData) {
     io.of('/orders').to(`outlet:${orderData.outlet_id}`).emit('new_online_order', {
       order_id: createdOrder.id,
       order_number: createdOrder.order_number,
-      table_number: table.table_number,
+      table_number: table ? table.table_number : null,
       customer_name: orderData.customer_name,
       total_amount: createdOrder.total_amount,
       items_count: orderData.items.length
@@ -66,12 +86,21 @@ async function placeCustomerOrder(orderData) {
   try {
     pushService.sendToOutlet(orderData.outlet_id, {
       title: 'New table order',
-      body: `Table ${table.table_number} placed order ${createdOrder.order_number}`,
+      body: table ? `Table ${table.table_number} placed order ${createdOrder.order_number}` : `QR order ${createdOrder.order_number} placed`,
       data: { type: 'new_online_order', order_id: createdOrder.id, screen: 'order' },
     }).catch(() => {});
   } catch (_) { /* never throws */ }
 
-  return createdOrder;
+  // Guest tracking/pay link token: unguessable, expiring, scoped to this
+  // order+outlet. Null when no signing secret is configured — placement
+  // must never fail because tracking is unavailable.
+  let guestToken = null;
+  try { guestToken = mintGuestToken(createdOrder.id, orderData.outlet_id); } catch (_) { guestToken = null; }
+  return {
+    ...createdOrder,
+    guest_token: guestToken,
+    guest_status_path: guestToken ? `/order-status?token=${guestToken}` : null,
+  };
 }
 
 /**

@@ -601,7 +601,7 @@ function Step4({ data, onChange, country }) {
     <div className="space-y-6">
       <div>
         <h2 className="text-2xl font-bold text-gray-900">Build Your Team</h2>
-        <p className="text-gray-500 mt-1">Add staff members who will use MS-RM POS.</p>
+        <p className="text-gray-500 mt-1">Add staff members who will use MSRM POS.</p>
       </div>
 
       <div className="p-4 bg-gray-50 rounded-xl border border-gray-200 space-y-3">
@@ -817,7 +817,7 @@ function Step7({ wizardData, completedSteps, onComplete, saving }) {
 
         <div>
           <h2 className="text-3xl font-bold text-gray-900">You're all set</h2>
-          <p className="text-gray-500 mt-2">Your restaurant is ready to launch on MS-RM.</p>
+          <p className="text-gray-500 mt-2">Your restaurant is ready to launch on MSRM.</p>
         </div>
 
         <div className="w-full max-w-sm space-y-2 text-left">
@@ -1008,7 +1008,7 @@ export default function OnboardingPage() {
           localStorage.setItem('msrm_user', JSON.stringify(u));
         }
       } catch { /* ignore */ }
-      toast.success("Welcome to MS-RM! Let's build something great 🚀");
+      toast.success("Welcome to MSRM! Let's build something great 🚀");
       window.location.href = '/';
     } catch {
       toast.error('Something went wrong. Please try again.');
@@ -1118,7 +1118,7 @@ export default function OnboardingPage() {
               </button>
             )}
             <p className="text-slate-400 text-sm">
-              MS-RM System &mdash; You can change these settings anytime from the dashboard.
+              MSRM &mdash; You can change these settings anytime from the dashboard.
             </p>
           </div>
         </div>

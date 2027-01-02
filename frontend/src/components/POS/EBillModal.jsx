@@ -4,6 +4,7 @@ import { Send, Phone, Mail, MessageCircle, CheckCircle } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '../../lib/api';
 import { useRegion } from '../../hooks/useRegion';
+import { isOfflineMode } from '../../lib/connectivity';
 
 const METHODS = [
   { id: 'whatsapp', label: 'WhatsApp', Icon: MessageCircle, color: '#25D366', bg: 'rgba(37,211,102,0.1)' },
@@ -41,6 +42,7 @@ export default function EBillModal({ isOpen, onClose, customer, orderId }) {
   }, [isOpen, customer]);
 
   const handleSend = async () => {
+    if (isOfflineMode()) { toast.error('eBill needs internet. Print the bill instead.'); return; }
     if (!orderId) {
       toast.error('No active order — punch KOT first');
       return;

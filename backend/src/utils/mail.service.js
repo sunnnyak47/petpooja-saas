@@ -9,7 +9,7 @@
  *
  * Add to .env to enable real email:
  *   MAIL_FROM=noreply@yourdomain.com
- *   MAIL_FROM_NAME=MS-RM System
+ *   MAIL_FROM_NAME=MSRM
  *
  *   # Option A — Gmail (use an App Password, not your account password)
  *   SMTP_HOST=smtp.gmail.com
@@ -101,21 +101,16 @@ async function getTransporter() {
  */
 async function sendMail({ to, subject, html, text, attachments }) {
   const fromEmail = process.env.MAIL_FROM || process.env.SENDGRID_FROM_EMAIL || 'noreply@ms-rm.local';
-  const fromName  = process.env.MAIL_FROM_NAME || 'MS-RM System';
+  const fromName  = process.env.MAIL_FROM_NAME || 'MSRM';
   const from = `"${fromName}" <${fromEmail}>`;
 
   const transporter = await getTransporter();
 
-  // Console-only fallback
+  // Console-only fallback: NOT sent. Never log the body — password-reset
+  // links and other secrets travel in it (Batch 2A).
   if (!transporter) {
-    logger.info('\n' + '─'.repeat(72));
-    logger.info(`📧  EMAIL (console-only — no SMTP configured)`);
-    logger.info(`To:      ${to}`);
-    logger.info(`Subject: ${subject}`);
-    logger.info('─'.repeat(72));
-    logger.info((text || html || '').slice(0, 1200));
-    logger.info('─'.repeat(72) + '\n');
-    return { transport: 'console', previewUrl: null };
+    logger.warn('Email not sent — no SMTP/SendGrid configured', { to, subject });
+    return { transport: 'console', previewUrl: null, sent: false };
   }
 
   const info = await transporter.sendMail({ from, to, subject, html, text, ...(attachments && attachments.length ? { attachments } : {}) });
@@ -133,7 +128,7 @@ async function sendMail({ to, subject, html, text, attachments }) {
     logger.info('─'.repeat(72) + '\n');
   }
 
-  return { transport: transportKind, messageId: info.messageId, previewUrl };
+  return { transport: transportKind, messageId: info.messageId, previewUrl, sent: transportKind !== 'console' };
 }
 
 /* ────────────────── Templates ────────────────── */
@@ -204,7 +199,7 @@ function passwordResetText({ resetLink, platformName }) {
  * @param {string} resetLink   Full URL including the token
  * @param {string} platformName
  */
-async function sendPasswordResetEmail(email, resetLink, platformName = 'MS-RM System') {
+async function sendPasswordResetEmail(email, resetLink, platformName = 'MSRM') {
   try {
     const result = await sendMail({
       to: email,
@@ -219,7 +214,21 @@ async function sendPasswordResetEmail(email, resetLink, platformName = 'MS-RM Sy
   }
 }
 
+/**
+ * Whether a real mail transport is configured (SMTP or SendGrid). Ethereal
+ * counts only outside production. Callers use this to answer honestly
+ * ("email not configured") instead of fake-sending.
+ * @returns {boolean}
+ */
+function isEmailConfigured() {
+  const { SMTP_HOST, SMTP_USER, SMTP_PASS, SENDGRID_API_KEY, NODE_ENV } = process.env;
+  if (SMTP_HOST && SMTP_USER && SMTP_PASS) return true;
+  if (SENDGRID_API_KEY && !PLACEHOLDER_SG.includes(SENDGRID_API_KEY)) return true;
+  return NODE_ENV !== 'production';
+}
+
 module.exports = {
   sendPasswordResetEmail,
   sendMail, // exported for other transactional emails later
+  isEmailConfigured,
 };

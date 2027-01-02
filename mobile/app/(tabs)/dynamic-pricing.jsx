@@ -69,7 +69,7 @@ function LiveRuleRow({ rule, colors, s, fmt }) {
 }
 
 // ─── One rule card ────────────────────────────────────────────────────────────
-function RuleCard({ rule, colors, s, fmt, live, busy, onToggle }) {
+function RuleCard({ rule, colors, s, fmt, live, busy, onToggle, onDelete }) {
   const active = isRuleActive(rule);
   const tone = adjustmentColor(rule, colors);
   const kind = actionKind(rule);
@@ -94,6 +94,9 @@ function RuleCard({ rule, colors, s, fmt, live, busy, onToggle }) {
             </View>
             <Text style={s.trigger} numberOfLines={1}>{triggerLabel(rule.trigger_type)}</Text>
           </View>
+          <TouchableOpacity onPress={() => onDelete && onDelete(rule)} hitSlop={8} accessibilityLabel="Delete pricing rule" style={{ padding: 4 }}>
+            <Ionicons name="trash-outline" size={18} color={colors.textMuted} />
+          </TouchableOpacity>
           {busy ? (
             <ActivityIndicator size="small" color={colors.accent} style={s.switchBox} />
           ) : (
@@ -135,11 +138,13 @@ export default function DynamicPricingScreen() {
   const {
     rules, stats, liveRules, liveIds, liveContext, affectedCount,
     analytics, isLoading, isError, isRefetching, refetch,
-    toggleRule, togglingId, hasOutlet,
+    toggleRule, togglingId, createRule, isCreating, deleteRule, hasOutlet,
   } = useDynamicPricing();
 
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('all');
+  const [showCreate, setShowCreate] = useState(false);
+  const [form, setForm] = useState({ name: '', action_type: 'discount', action_value: '', time_start: '', time_end: '' });
 
   const filtered = useMemo(() => filterRules(rules, { q: query, status }), [rules, query, status]);
 
@@ -151,6 +156,44 @@ export default function DynamicPricingScreen() {
       Alert.alert('Could not update rule', apiErrorMessage(err, 'Please try again.'));
     }
   }, [toggleRule]);
+
+  const onDelete = useCallback((rule) => {
+    Alert.alert('Delete pricing rule', `Remove "${ruleName(rule)}"?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: async () => {
+        try { await deleteRule(ruleId(rule)); }
+        catch (err) { Alert.alert('Could not delete', apiErrorMessage(err, 'Please try again.')); }
+      } },
+    ]);
+  }, [deleteRule]);
+
+  const onCreate = useCallback(async () => {
+    const value = parseFloat(form.action_value);
+    if (!form.name.trim() || Number.isNaN(value) || value <= 0) {
+      Alert.alert('Check rule', 'Give the rule a name and a value above 0.');
+      return;
+    }
+    const timeOk = (v) => !v || /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+    if (!timeOk(form.time_start) || !timeOk(form.time_end)) {
+      Alert.alert('Check times', 'Use 24-hour HH:MM, e.g. 15:00.');
+      return;
+    }
+    try {
+      await createRule({
+        name: form.name.trim(),
+        trigger_type: form.time_start && form.time_end ? 'time_of_day' : 'manual',
+        action_type: form.action_type,
+        action_value: value,
+        action_unit: 'percent',
+        item_target: 'all',
+        is_active: true,
+        ...(form.time_start ? { time_start: form.time_start } : {}),
+        ...(form.time_end ? { time_end: form.time_end } : {}),
+      });
+      setForm({ name: '', action_type: 'discount', action_value: '', time_start: '', time_end: '' });
+      setShowCreate(false);
+    } catch (err) { Alert.alert('Could not create rule', apiErrorMessage(err, 'Please try again.')); }
+  }, [form, createRule]);
 
   const outletName = currentOutlet?.name || 'Selected outlet';
 
@@ -204,6 +247,38 @@ export default function DynamicPricingScreen() {
           <Text style={s.analyticsText}>
             {analytics.total_applications} application{analytics.total_applications === 1 ? '' : 's'} · {fmt(Math.abs(analytics.total_saving))} {analytics.total_saving < 0 ? 'added' : 'saved'}
           </Text>
+        </View>
+      ) : null}
+
+
+      <TouchableOpacity onPress={() => setShowCreate((v) => !v)} style={{ marginTop: 14, alignSelf: 'flex-start' }}>
+        <Text style={{ color: colors.accent, fontWeight: '800' }}>{showCreate ? 'Cancel' : '+ New pricing rule'}</Text>
+      </TouchableOpacity>
+      {showCreate ? (
+        <View style={{ backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, borderRadius: 14, padding: 14, marginTop: 10 }}>
+          <TextInput style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: colors.text, marginBottom: 10 }}
+            value={form.name} onChangeText={(v) => setForm((f) => ({ ...f, name: v }))} placeholder="Rule name (e.g. Happy hour)" placeholderTextColor={colors.textMuted} />
+          <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+            {[['discount', 'Discount'], ['surcharge', 'Surcharge']].map(([k, label]) => (
+              <TouchableOpacity key={k} onPress={() => setForm((f) => ({ ...f, action_type: k }))}
+                style={{ paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: form.action_type === k ? colors.accent : colors.border, backgroundColor: form.action_type === k ? colors.accent : 'transparent' }}>
+                <Text style={{ color: form.action_type === k ? '#fff' : colors.text, fontWeight: '700' }}>{label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          <TextInput style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: colors.text, marginBottom: 10 }}
+            value={form.action_value} onChangeText={(v) => setForm((f) => ({ ...f, action_value: v }))} placeholder="Value % (e.g. 15)" placeholderTextColor={colors.textMuted} keyboardType="decimal-pad" />
+          <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
+            <TextInput style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: colors.text }}
+              value={form.time_start} onChangeText={(v) => setForm((f) => ({ ...f, time_start: v }))} placeholder="From HH:MM (optional)" placeholderTextColor={colors.textMuted} />
+            <TextInput style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, color: colors.text }}
+              value={form.time_end} onChangeText={(v) => setForm((f) => ({ ...f, time_end: v }))} placeholder="To HH:MM (optional)" placeholderTextColor={colors.textMuted} />
+          </View>
+          <TouchableOpacity onPress={onCreate} disabled={isCreating}
+            style={{ backgroundColor: colors.accent, borderRadius: 10, paddingVertical: 12, alignItems: 'center', opacity: isCreating ? 0.6 : 1 }}>
+            <Text style={{ color: '#fff', fontWeight: '700' }}>{isCreating ? 'Creating…' : 'Create rule (all items)'}</Text>
+          </TouchableOpacity>
+          <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 8 }}>Applies to all items. Category/item targeting and weather/demand triggers stay on the web dashboard.</Text>
         </View>
       ) : null}
 
@@ -284,7 +359,7 @@ export default function DynamicPricingScreen() {
           {ListHeader}
           {filtered.length === 0 ? (
             rules.length === 0 ? (
-              <EmptyState icon="🏷️" title="No pricing rules yet" subtitle="Create rules on the dashboard and they'll appear here." />
+              <EmptyState icon="🏷️" title="No pricing rules yet" subtitle="Tap + New pricing rule above to create your first rule." />
             ) : (
               <EmptyState icon="🔍" title="No matches" subtitle="No rules match your search or filter." />
             )
@@ -299,6 +374,7 @@ export default function DynamicPricingScreen() {
                   live={liveIds.has(ruleId(rule))}
                   busy={togglingId === ruleId(rule)}
                   onToggle={onToggle}
+                  onDelete={onDelete}
                 />
               </View>
             ))

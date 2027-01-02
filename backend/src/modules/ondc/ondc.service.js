@@ -7,7 +7,9 @@ const { getDbClient } = require('../../config/database');
 const logger = require('../../config/logger');
 const { NotFoundError, BadRequestError, ConflictError } = require('../../utils/errors');
 const { parsePagination } = require('../../utils/helpers');
+const { assertOwned, actorFromOutletArg } = require('../../utils/tenant-scope');
 const crypto = require('crypto');
+const { simulationAllowed, labelSimulation } = require('../../utils/simulation');
 
 /* ─────────────────────────────────────────
    SELLER PROFILE
@@ -108,11 +110,15 @@ async function submitForReview(outletId) {
     },
   });
 
-  // Simulate auto-verify after 2 seconds (demo mode — in prod this is manual)
-  setTimeout(() => autoApprove(outletId), 3000);
+  // Demo auto-verify runs ONLY outside production (or when simulations are
+  // explicitly allowed). In production the profile stays under_review —
+  // there is no live ONDC registration behind this yet.
+  if (simulationAllowed()) {
+    setTimeout(() => autoApprove(outletId), 3000);
+  }
 
   logger.info('ONDC profile submitted for review', { outletId, providerId });
-  return updated;
+  return labelSimulation(updated);
 }
 
 async function autoApprove(outletId) {
@@ -160,7 +166,19 @@ async function toggleLive(outletId, goLive) {
 /**
  * Simulate incoming ONDC order webhook (called by external ONDC network or our test simulator).
  */
-async function receiveOndcWebhook(payload) {
+async function receiveOndcWebhook(payload, { simulation = false } = {}) {
+  // The public ONDC webhook is UNSIGNED (no ED25519 verification yet), so it
+  // must not create paid orders from the open internet. It stays disabled
+  // until ONDC_WEBHOOK_ENABLED=true is set alongside real signature
+  // verification; the internal simulator passes { simulation: true }.
+  if (!simulation && process.env.ONDC_WEBHOOK_ENABLED !== 'true') {
+    logger.warn('ONDC webhook received but disabled (unsigned webhook not live)');
+    return {
+      ack: { status: 'NACK', error: { code: '30004', message: 'ONDC webhook is not live' } },
+      simulation: true,
+      not_live: true,
+    };
+  }
   const prisma = getDbClient();
 
   const { context, message } = payload;
@@ -238,7 +256,9 @@ async function receiveOndcWebhook(payload) {
   }
 
   logger.info('ONDC order received', { ondcOrderId, outletId: sellerProfile.outlet_id });
-  return { ack: { status: 'ACK' }, order_id: ondcOrder.id };
+  return simulation
+    ? labelSimulation({ ack: { status: 'ACK' }, order_id: ondcOrder.id })
+    : { ack: { status: 'ACK' }, order_id: ondcOrder.id };
 }
 
 /**
@@ -270,8 +290,8 @@ async function acceptOrder(orderId, prepTimeMinutes, outletId) {
   const prisma = getDbClient();
   // Cross-tenant IDOR fix: when an outlet scope is supplied (non-owner caller), only match
   // orders belonging to that outlet so a user can't mutate another tenant's ONDC order.
-  const order = await prisma.ondcOrder.findFirst({ where: { id: orderId, is_deleted: false, ...(outletId ? { outlet_id: outletId } : {}) } });
-  if (!order) throw new NotFoundError('ONDC order not found');
+  const order = await prisma.ondcOrder.findFirst({ where: { id: orderId, is_deleted: false } });
+  await assertOwned(order, actorFromOutletArg(outletId), { label: 'ONDC order' });
   if (!['pending'].includes(order.status)) throw new BadRequestError(`Order already ${order.status}`);
 
   const updated = await prisma.ondcOrder.update({
@@ -300,8 +320,8 @@ async function acceptOrder(orderId, prepTimeMinutes, outletId) {
 async function rejectOrder(orderId, reason, outletId) {
   const prisma = getDbClient();
   // Cross-tenant IDOR fix: scope lookup to the caller's outlet when provided.
-  const order = await prisma.ondcOrder.findFirst({ where: { id: orderId, is_deleted: false, ...(outletId ? { outlet_id: outletId } : {}) } });
-  if (!order) throw new NotFoundError('ONDC order not found');
+  const order = await prisma.ondcOrder.findFirst({ where: { id: orderId, is_deleted: false } });
+  await assertOwned(order, actorFromOutletArg(outletId), { label: 'ONDC order' });
   if (!['pending'].includes(order.status)) throw new BadRequestError(`Order already ${order.status}`);
 
   const updated = await prisma.ondcOrder.update({
@@ -329,8 +349,8 @@ async function rejectOrder(orderId, reason, outletId) {
 async function updateOrderStatus(orderId, newStatus, outletId) {
   const prisma = getDbClient();
   // Cross-tenant IDOR fix: scope lookup to the caller's outlet when provided.
-  const order = await prisma.ondcOrder.findFirst({ where: { id: orderId, is_deleted: false, ...(outletId ? { outlet_id: outletId } : {}) } });
-  if (!order) throw new NotFoundError('ONDC order not found');
+  const order = await prisma.ondcOrder.findFirst({ where: { id: orderId, is_deleted: false } });
+  await assertOwned(order, actorFromOutletArg(outletId), { label: 'ONDC order' });
 
   const allowed = { accepted: ['preparing'], preparing: ['ready'], ready: ['picked_up'] };
   if (!allowed[order.status]?.includes(newStatus)) {
@@ -447,7 +467,7 @@ async function simulateOrder(outletId) {
     },
   };
 
-  return await receiveOndcWebhook(payload);
+  return await receiveOndcWebhook(payload, { simulation: true });
 }
 
 /* ─────────────────────────────────────────

@@ -242,13 +242,21 @@ export function getOfflineOrderById(orderId) {
  *
  * @returns {Array} Array of unsynced orders with their items
  */
-export function getPendingOrders() {
+export function getPendingOrders(outletId) {
   const db = getDb();
 
   try {
-    const orderRows = db.getAllSync(
-      'SELECT * FROM offline_orders WHERE synced = 0 ORDER BY created_at ASC'
-    );
+    // Outlet-scoped when an outlet is given: pushing another outlet's queue
+    // under this session gets scope-rejected, burns the retry budget and
+    // abandons a real sale. Other outlets' orders wait for their outlet.
+    const orderRows = outletId
+      ? db.getAllSync(
+          'SELECT * FROM offline_orders WHERE synced = 0 AND outlet_id = ? ORDER BY created_at ASC',
+          [outletId]
+        )
+      : db.getAllSync(
+          'SELECT * FROM offline_orders WHERE synced = 0 ORDER BY created_at ASC'
+        );
 
     return orderRows.map((row) => {
       const order = parseOrder(row);
@@ -396,6 +404,19 @@ export function deleteOldSyncedOrders(daysOld = 7) {
   } catch (error) {
     db.execSync('ROLLBACK');
     console.error('[OfflineOrders] Failed to delete old orders:', error);
+    return 0;
+  }
+}
+
+/** Count orders the sync engine gave up on (synced = -1) for an outlet. */
+export function getAbandonedCount(outletId) {
+  try {
+    const db = getDb();
+    const rows = outletId
+      ? db.getAllSync('SELECT COUNT(*) as count FROM offline_orders WHERE synced = -1 AND outlet_id = ?', [outletId])
+      : db.getAllSync('SELECT COUNT(*) as count FROM offline_orders WHERE synced = -1');
+    return rows[0]?.count ?? 0;
+  } catch {
     return 0;
   }
 }

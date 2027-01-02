@@ -37,6 +37,12 @@ import {
 import { useOutlet } from '../../src/context/OutletContext';
 import { useCurrency } from '../../src/hooks/useCurrency';
 import api from '../../src/lib/api';
+import { useLocalSearchParams } from 'expo-router';
+
+function errMsg(e, fallback) {
+  return e?.response?.data?.message || e?.response?.data?.error || e?.message || fallback;
+}
+const OPEN_STATUSES = ['pending', 'ordered', 'draft', 'sent', 'approved', 'submitted', 'partially_received'];
 
 // ─── Theme ────────────────────────────────────────────────────────────────────
 const T = {
@@ -68,6 +74,8 @@ const STATUS = {
   draft:     { color: T.text3,          bg: T.border,        label: 'Draft' },
   sent:      { color: T.orderedColor,   bg: T.orderedBg,    label: 'Sent' },
   approved:  { color: T.pendingColor,   bg: T.pendingBg,    label: 'Approved' },
+  submitted: { color: T.orderedColor,   bg: T.orderedBg,    label: 'Submitted' },
+  partially_received: { color: T.pendingColor, bg: T.pendingBg, label: 'Partially Received' },
 };
 
 function statusCfg(status) {
@@ -106,7 +114,7 @@ function StatCard({ label, value, icon, iconColor }) {
 }
 
 // ─── PO Card ──────────────────────────────────────────────────────────────────
-function POCard({ po, index, onMarkReceived, onCancel }) {
+function POCard({ po, index, onMarkReceived, onCancel, onPress }) {
   const { symbol } = useCurrency();
   const cfg = statusCfg(po.status);
   const total = parseFloat(po.total_amount || 0);
@@ -129,6 +137,7 @@ function POCard({ po, index, onMarkReceived, onCancel }) {
 
   return (
     <Container {...enterProp} style={styles.card}>
+      <TouchableOpacity activeOpacity={0.85} onPress={() => onPress && onPress(po)}>
       {/* Top row: PO number + status badge */}
       <View style={styles.cardRow}>
         <Text style={styles.poNum}>{po.po_number || `PO-${po.id}`}</Text>
@@ -150,6 +159,7 @@ function POCard({ po, index, onMarkReceived, onCancel }) {
         </Text>
         <Text style={styles.dateText}>{date}</Text>
       </View>
+      </TouchableOpacity>
 
       {/* Action buttons */}
       {(canReceive || canCancel) && (
@@ -199,7 +209,7 @@ function EmptyState() {
 // ─── Create PO Modal ──────────────────────────────────────────────────────────
 const EMPTY_ITEM = () => ({ name: '', qty: '', price: '' });
 
-function CreatePOModal({ visible, onClose, onCreate, outletId }) {
+function CreatePOModal({ visible, onClose, onCreate, outletId, prefill }) {
   const insets = useSafeAreaInsets();
   const { symbol } = useCurrency();
   // Backend links a PO to a supplier by supplier_id (uuid FK) — a free-text name is
@@ -209,6 +219,8 @@ function CreatePOModal({ visible, onClose, onCreate, outletId }) {
   const [supplierId, setSupplierId] = useState(null);
   const [items, setItems] = useState([EMPTY_ITEM()]);
   const [submitting, setSubmitting] = useState(false);
+  const [newSupplier, setNewSupplier] = useState('');
+  const [invItems, setInvItems] = useState([]);
 
   React.useEffect(() => {
     if (!visible) return;
@@ -217,13 +229,49 @@ function CreatePOModal({ visible, onClose, onCreate, outletId }) {
     api.get('/suppliers', { params: outletId ? { outlet_id: outletId } : {} })
       .then((res) => {
         if (cancelled) return;
-        const list = res?.data ?? res ?? [];
+        const list = res?.data?.data ?? res?.data ?? res ?? [];
         setSuppliers(Array.isArray(list) ? list : []);
       })
       .catch(() => { if (!cancelled) setSuppliers([]); })
       .finally(() => { if (!cancelled) setSuppliersLoading(false); });
+    // Inventory items for linked lines (only linked lines stock on receive).
+    api.get('/inventory/stock', { params: outletId ? { outlet_id: outletId } : {} })
+      .then((res) => {
+        if (cancelled) return;
+        const list = res?.data?.data ?? res?.data ?? [];
+        setInvItems(Array.isArray(list) ? list : []);
+      })
+      .catch(() => { if (!cancelled) setInvItems([]); });
+    if (prefill?.name) {
+      setItems([{
+        name: prefill.name,
+        qty: prefill.qty || '1',
+        price: prefill.price || '',
+        inventory_item_id: prefill.itemId || null,
+        unit: prefill.unit || undefined,
+      }]);
+    }
     return () => { cancelled = true; };
-  }, [visible, outletId]);
+  }, [visible, outletId, prefill]);
+
+  const createSupplier = useCallback(async () => {
+    const name = newSupplier.trim();
+    if (!name) { Alert.alert('Validation', 'Supplier name is required.'); return; }
+    if (!outletId) { Alert.alert('No outlet', 'Select an outlet first.'); return; }
+    try {
+      const res = await api.post('/suppliers', { name, outlet_id: outletId });
+      const supplier = res?.data?.data ?? res?.data;
+      if (supplier?.id) {
+        setSuppliers((prev) => [...prev, supplier]);
+        setSupplierId(supplier.id);
+        setNewSupplier('');
+      } else {
+        Alert.alert('Could not create supplier', 'Server did not return the new supplier.');
+      }
+    } catch (e) {
+      Alert.alert('Could not create supplier', errMsg(e, 'Please retry.'));
+    }
+  }, [newSupplier, outletId]);
 
   const slideY = useSharedValue(500);
   React.useEffect(() => {
@@ -268,17 +316,29 @@ function CreatePOModal({ visible, onClose, onCreate, outletId }) {
       Alert.alert('Required', 'Add at least one item.');
       return;
     }
+    for (const it of validItems) {
+      const q = parseFloat(it.qty);
+      if (!it.qty || isNaN(q) || q <= 0) {
+        Alert.alert('Validation', `Enter a quantity above 0 for "${it.name.trim()}".`);
+        return;
+      }
+      const pr = parseFloat(it.price);
+      if (it.price === '' || isNaN(pr) || pr < 0) {
+        Alert.alert('Validation', `Enter a unit price (0 allowed only if free) for "${it.name.trim()}".`);
+        return;
+      }
+    }
     setSubmitting(true);
     try {
       await onCreate({
         // Backend expects supplier_id (uuid). Optional — a PO can have no supplier.
         supplier_id: supplierId || null,
         items: validItems.map(it => ({
-          // Backend PO line-item field is `item_name`, not `name` — a `name` key is
-          // stripped by validation and the supplier/items silently drop.
           item_name: it.name.trim(),
-          quantity: parseFloat(it.qty) || 1,
+          quantity: parseFloat(it.qty),
           unit_price: parseFloat(it.price) || 0,
+          ...(it.inventory_item_id ? { inventory_item_id: it.inventory_item_id } : {}),
+          ...(it.unit ? { unit: it.unit } : {}),
         })),
         total_amount: total,
       });
@@ -286,7 +346,7 @@ function CreatePOModal({ visible, onClose, onCreate, outletId }) {
       setItems([EMPTY_ITEM()]);
       onClose();
     } catch (e) {
-      Alert.alert('Error', e?.message || 'Failed to create purchase order');
+      Alert.alert('Error', errMsg(e, 'Failed to create purchase order'));
     } finally {
       setSubmitting(false);
     }
@@ -316,7 +376,7 @@ function CreatePOModal({ visible, onClose, onCreate, outletId }) {
               <Text style={styles.supplierHint}>Loading suppliers…</Text>
             ) : suppliers.length === 0 ? (
               <Text style={styles.supplierHint}>
-                No suppliers yet — this PO will be created without one.
+                No suppliers yet — add one below, or create this PO without one.
               </Text>
             ) : (
               <View style={styles.supplierChips}>
@@ -338,8 +398,49 @@ function CreatePOModal({ visible, onClose, onCreate, outletId }) {
               </View>
             )}
 
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+              <TextInput
+                style={[styles.input, { flex: 1 }]}
+                value={newSupplier}
+                onChangeText={setNewSupplier}
+                placeholder="New supplier name"
+                placeholderTextColor={T.text3}
+                returnKeyType="done"
+                onSubmitEditing={createSupplier}
+              />
+              <TouchableOpacity style={styles.addItemBtn} onPress={createSupplier}>
+                <Text style={styles.addItemText}>Add supplier</Text>
+              </TouchableOpacity>
+            </View>
+
             {/* Items */}
             <Text style={[styles.inputLabel, { marginTop: 16 }]}>Items</Text>
+            {invItems.length > 0 && (
+              <>
+                <Text style={styles.supplierHint}>Tap an inventory item to add a linked line (linked lines add stock when received; free-text lines do not).</Text>
+                <View style={styles.supplierChips}>
+                  {invItems.slice(0, 30).map((inv) => (
+                    <TouchableOpacity
+                      key={inv.id}
+                      style={styles.supplierChip}
+                      activeOpacity={0.8}
+                      onPress={() => setItems((prev) => [
+                        ...prev.filter((x) => x.name.trim()),
+                        {
+                          name: inv.name,
+                          qty: '1',
+                          price: String(inv.cost_per_unit ?? inv.price ?? ''),
+                          inventory_item_id: inv.id,
+                          unit: inv.unit || undefined,
+                        },
+                      ])}
+                    >
+                      <Text style={styles.supplierChipText}>{inv.name}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </>
+            )}
             {items.map((item, idx) => (
               <View key={idx} style={styles.itemRow}>
                 <TextInput
@@ -372,6 +473,9 @@ function CreatePOModal({ visible, onClose, onCreate, outletId }) {
                 )}
               </View>
             ))}
+            {items.some((it) => it.name.trim() && !it.inventory_item_id) && (
+              <Text style={styles.supplierHint}>Free-text lines won't add inventory stock on receive — link them above if stock should increase.</Text>
+            )}
 
             <TouchableOpacity style={styles.addItemBtn} onPress={addItem}>
               <Ionicons name="add-circle-outline" size={18} color={T.text1} />
@@ -430,9 +534,24 @@ export default function PurchaseOrdersScreen() {
   const insets = useSafeAreaInsets();
   const { symbol } = useCurrency();
   const [modalVisible, setModalVisible] = useState(false);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [detailPO, setDetailPO] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const params = useLocalSearchParams();
+  const prefill = useMemo(() => (
+    params?.prefill_name
+      ? { itemId: params.prefill_item_id || null, name: String(params.prefill_name), qty: String(params.prefill_qty || '1'), price: String(params.prefill_price || ''), unit: params.prefill_unit ? String(params.prefill_unit) : undefined }
+      : null
+  ), [params?.prefill_name, params?.prefill_item_id, params?.prefill_qty, params?.prefill_price, params?.prefill_unit]);
+
+  // Arriving from Inventory "Reorder (PO)" opens the create sheet prefilled.
+  React.useEffect(() => {
+    if (prefill) setModalVisible(true);
+  }, [prefill]);
 
   const { outletId } = useOutlet();
-  const { data: raw, isLoading, isFetching, refetch } = usePurchaseOrders();
+  const { data: raw, isLoading, isError, error, isFetching, refetch } = usePurchaseOrders();
   const createPO = useCreatePurchaseOrder();
   const receivePO = useReceivePurchaseOrder();
   const cancelPO  = useCancelPurchaseOrder();
@@ -447,25 +566,24 @@ export default function PurchaseOrdersScreen() {
     const now = new Date();
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
     let pendingCount = 0;
-    let pendingDelivery = 0;
+    let receivedCount = 0;
     let monthSpend = 0;
 
     for (const po of pos) {
-      if (['pending', 'ordered', 'draft', 'sent', 'approved'].includes(po.status)) {
-        pendingCount++;
-        pendingDelivery++;
-      }
+      if (OPEN_STATUSES.includes(po.status)) pendingCount++;
+      if (['received', 'delivered'].includes(po.status)) receivedCount++;
       const d = new Date(po.order_date || po.created_at);
-      if (d >= monthStart) {
+      // Cancelled POs are not spend.
+      if (d >= monthStart && po.status !== 'cancelled') {
         monthSpend += parseFloat(po.total_amount || 0);
       }
     }
-    return { pendingCount, monthSpend, pendingDelivery };
+    return { pendingCount, monthSpend, receivedCount };
   }, [pos]);
 
   const totalPending = useMemo(() => {
     return pos
-      .filter(p => ['pending', 'ordered', 'draft', 'sent', 'approved'].includes(p.status))
+      .filter(p => OPEN_STATUSES.includes(p.status))
       .reduce((sum, p) => sum + parseFloat(p.total_amount || 0), 0);
   }, [pos]);
 
@@ -482,7 +600,7 @@ export default function PurchaseOrdersScreen() {
           onPress: () => {
             receivePO.mutate(
               { id: po.id, outlet_id: outletId },
-              { onError: (e) => Alert.alert('Error', e?.message || 'Failed to update') }
+              { onError: (e) => Alert.alert('Error', errMsg(e, 'Failed to update')) }
             );
           },
         },
@@ -502,7 +620,7 @@ export default function PurchaseOrdersScreen() {
           onPress: () => {
             cancelPO.mutate(
               { id: po.id, outlet_id: outletId },
-              { onError: (e) => Alert.alert('Error', e?.message || 'Failed to cancel') }
+              { onError: (e) => Alert.alert('Error', errMsg(e, 'Failed to cancel')) }
             );
           },
         },
@@ -514,14 +632,44 @@ export default function PurchaseOrdersScreen() {
     await createPO.mutateAsync({ ...data, outlet_id: outletId });
   }, [createPO, outletId]);
 
+  const openDetail = useCallback(async (po) => {
+    setDetailPO(po);
+    setDetailLoading(true);
+    try {
+      const res = await api.get(`/purchase-orders/${po.id}`, { params: outletId ? { outlet_id: outletId } : {} });
+      const full = res?.data?.data ?? res?.data;
+      if (full?.id) setDetailPO(full);
+    } catch {
+      // Keep list-row data; detail fetch failure is non-fatal.
+    } finally {
+      setDetailLoading(false);
+    }
+  }, [outletId]);
+
+  const filteredPOs = useMemo(() => {
+    let list = pos;
+    if (statusFilter !== 'all') {
+      list = list.filter((po) => (statusFilter === 'open' ? OPEN_STATUSES.includes(po.status) : po.status === statusFilter));
+    }
+    if (search.trim()) {
+      const q = search.toLowerCase();
+      list = list.filter((po) =>
+        (po.po_number || '').toLowerCase().includes(q) ||
+        (po.supplier?.name || po.supplier_name || '').toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }, [pos, search, statusFilter]);
+
   const renderItem = useCallback(({ item, index }) => (
     <POCard
       po={item}
       index={index}
       onMarkReceived={handleMarkReceived}
       onCancel={handleCancel}
+      onPress={openDetail}
     />
-  ), [handleMarkReceived, handleCancel]);
+  ), [handleMarkReceived, handleCancel, openDetail]);
 
   const keyExtractor = useCallback(
     (item) => String(item.id || item.po_number || Math.random()),
@@ -545,8 +693,8 @@ export default function PurchaseOrdersScreen() {
         iconColor={T.orderedColor}
       />
       <StatCard
-        label="Awaiting"
-        value={String(stats.pendingDelivery)}
+        label="Received"
+        value={String(stats.receivedCount)}
         icon="cube-outline"
         iconColor={T.deliveredColor}
       />
@@ -573,8 +721,57 @@ export default function PurchaseOrdersScreen() {
         )}
       </View>
 
+      {/* Search + status filter */}
+      <View style={{ paddingHorizontal: 16, paddingTop: 12, backgroundColor: T.card }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: T.pageBg, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 }}>
+          <Ionicons name="search-outline" size={16} color={T.text3} />
+          <TextInput
+            style={{ flex: 1, marginLeft: 8, color: T.text1 }}
+            placeholder="Search PO number or supplier…"
+            placeholderTextColor={T.text3}
+            value={search}
+            onChangeText={setSearch}
+            returnKeyType="search"
+          />
+          {search.length > 0 && (
+            <TouchableOpacity onPress={() => setSearch('')} hitSlop={6}>
+              <Ionicons name="close-circle" size={16} color={T.text3} />
+            </TouchableOpacity>
+          )}
+        </View>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 10 }}>
+          {[
+            { key: 'all', label: 'All' },
+            { key: 'open', label: 'Open' },
+            { key: 'received', label: 'Received' },
+            { key: 'cancelled', label: 'Cancelled' },
+          ].map((f) => {
+            const active = statusFilter === f.key;
+            return (
+              <TouchableOpacity
+                key={f.key}
+                onPress={() => setStatusFilter(f.key)}
+                style={[styles.supplierChip, active && styles.supplierChipActive]}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.supplierChipText, active && styles.supplierChipTextActive]}>{f.label}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      </View>
+
       {/* Content */}
-      {isLoading ? (
+      {isError ? (
+        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+          <Ionicons name="cloud-offline-outline" size={44} color={T.text3} />
+          <Text style={{ fontSize: 16, fontWeight: '700', color: T.text1, marginTop: 12 }}>Could not load purchase orders</Text>
+          <Text style={{ color: T.text2, textAlign: 'center', marginTop: 6 }}>{errMsg(error, 'Check your connection and retry.')}</Text>
+          <TouchableOpacity onPress={() => refetch()} style={{ marginTop: 16, backgroundColor: T.text1, paddingHorizontal: 20, paddingVertical: 10, borderRadius: 999 }}>
+            <Text style={{ color: '#FFF', fontWeight: '700' }}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      ) : isLoading ? (
         <ScrollView
           contentContainerStyle={{ padding: 16, paddingBottom: 100 + insets.bottom }}
           showsVerticalScrollIndicator={false}
@@ -583,7 +780,7 @@ export default function PurchaseOrdersScreen() {
         </ScrollView>
       ) : (
         <FlashList
-          data={pos}
+          data={filteredPOs}
           renderItem={renderItem}
           keyExtractor={keyExtractor}
           estimatedItemSize={145}
@@ -611,7 +808,46 @@ export default function PurchaseOrdersScreen() {
         onClose={() => setModalVisible(false)}
         onCreate={handleCreate}
         outletId={outletId}
+        prefill={prefill}
       />
+
+      {/* PO detail */}
+      <Modal transparent animationType="slide" visible={!!detailPO} onRequestClose={() => setDetailPO(null)}>
+        <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={() => setDetailPO(null)} />
+        <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
+          <View style={styles.sheetHandle} />
+          {detailPO && (
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <Text style={styles.sheetTitle}>{detailPO.po_number || `PO-${detailPO.id}`}</Text>
+              <Text style={styles.supplierHint}>
+                {detailPO.supplier?.name || detailPO.supplier_name || 'No supplier'} · {statusCfg(detailPO.status).label}
+              </Text>
+              {detailLoading && <Text style={styles.supplierHint}>Loading lines…</Text>}
+              {(detailPO.po_items || detailPO.items || []).map((line, i) => (
+                <View key={line.id || i} style={[styles.cardRow, { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: T.border }]}>
+                  <Text style={{ flex: 1, color: T.text1 }}>
+                    {line.item_name || line.name || 'Item'}
+                    {line.inventory_item_id ? '' : ' (not linked to inventory)'}
+                  </Text>
+                  <Text style={{ color: T.text2 }}>
+                    {Number(line.ordered_quantity ?? line.quantity ?? 0)} × {symbol}{Number(line.unit_price ?? 0).toLocaleString('en-IN')}
+                  </Text>
+                </View>
+              ))}
+              {!detailLoading && !(detailPO.po_items || detailPO.items)?.length && (
+                <Text style={styles.supplierHint}>No line details returned for this PO.</Text>
+              )}
+              <View style={styles.totalRow}>
+                <Text style={styles.totalLabel}>Total</Text>
+                <Text style={styles.totalValue}>{symbol}{parseFloat(detailPO.total_amount || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}</Text>
+              </View>
+              <TouchableOpacity style={styles.submitBtn} onPress={() => setDetailPO(null)} activeOpacity={0.85}>
+                <Text style={styles.submitText}>Close</Text>
+              </TouchableOpacity>
+            </ScrollView>
+          )}
+        </View>
+      </Modal>
     </View>
   );
 }

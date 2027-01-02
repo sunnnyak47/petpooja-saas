@@ -37,6 +37,8 @@ function initSentry() {
       dsn: process.env.SENTRY_DSN,
       environment: process.env.SENTRY_ENVIRONMENT || process.env.NODE_ENV || 'development',
       release: process.env.SENTRY_RELEASE || undefined,
+      // Never attach request bodies/headers (tokens, customer PII) by default.
+      sendDefaultPii: false,
       // Performance tracing is opt-in and off by default (errors only).
       tracesSampleRate: Number.parseFloat(process.env.SENTRY_TRACES_SAMPLE_RATE || '0') || 0,
     });
@@ -73,4 +75,35 @@ function getSentry() {
   return Sentry;
 }
 
-module.exports = { initSentry, setupSentryErrorHandler, getSentry };
+/**
+ * Report an exception to Sentry when enabled; no-op otherwise.
+ * Only safe context is attached (ids/path/method — never bodies or tokens).
+ * @param {Error} err
+ * @param {object} [context]
+ */
+function captureException(err, context = {}) {
+  if (!Sentry) return;
+  try {
+    Sentry.captureException(err, {
+      tags: {
+        method: context.method || undefined,
+        status_code: context.statusCode || undefined,
+      },
+      extra: {
+        path: context.path,
+        request_id: context.requestId,
+        user_id: context.userId,
+        outlet_id: context.outletId,
+      },
+    });
+  } catch (_) {
+    // Reporting must never break request handling.
+  }
+}
+
+/** @returns {'on'|'off'} whether error reporting is active (shown on /health) */
+function sentryState() {
+  return Sentry ? 'on' : 'off';
+}
+
+module.exports = { initSentry, setupSentryErrorHandler, getSentry, captureException, sentryState };

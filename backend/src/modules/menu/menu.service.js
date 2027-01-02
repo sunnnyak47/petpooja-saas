@@ -7,6 +7,7 @@ const { getDbClient } = require('../../config/database');
 const logger = require('../../config/logger');
 const { NotFoundError, BadRequestError } = require('../../utils/errors');
 const { parsePagination } = require('../../utils/helpers');
+const { assertOwned, actorFromOutletArg } = require('../../utils/tenant-scope');
 
 /* ============================
    CATEGORIES
@@ -374,9 +375,7 @@ async function createVariant(menuItemId, outletId, data) {
       where: { id: menuItemId, is_deleted: false },
       select: { outlet_id: true },
     });
-    if (!parent || (outletId && parent.outlet_id !== outletId)) {
-      throw new NotFoundError('Menu item not found');
-    }
+    await assertOwned(parent, actorFromOutletArg(outletId), { label: 'Menu item' });
     const variant = await prisma.itemVariant.create({
       data: { ...data, menu_item_id: menuItemId },
     });
@@ -403,10 +402,12 @@ async function updateVariant(variantId, outletId, data) {
       where: { id: variantId, is_deleted: false },
       include: { menu_item: { select: { outlet_id: true } } },
     });
-    if (!existing || (outletId && existing.menu_item.outlet_id !== outletId)) {
-      throw new NotFoundError('Variant not found');
-    }
-    return await prisma.itemVariant.update({ where: { id: variantId }, data });
+    await assertOwned(existing, actorFromOutletArg(outletId), { label: 'Variant' });
+    const { name, price_addition, is_default, is_active, display_order } = data || {};
+    return await prisma.itemVariant.update({
+      where: { id: variantId },
+      data: { name, price_addition, is_default, is_active, display_order },
+    });
   } catch (error) {
     if (error instanceof NotFoundError) throw error;
     throw error;
@@ -426,9 +427,7 @@ async function deleteVariant(variantId, outletId) {
     where: { id: variantId, is_deleted: false },
     include: { menu_item: { select: { outlet_id: true } } },
   });
-  if (!existing || (outletId && existing.menu_item.outlet_id !== outletId)) {
-    throw new NotFoundError('Variant not found');
-  }
+  await assertOwned(existing, actorFromOutletArg(outletId), { label: 'Variant' });
   return await prisma.itemVariant.update({ where: { id: variantId }, data: { is_deleted: true } });
 }
 
@@ -469,9 +468,21 @@ async function listAddonGroups(outletId) {
  * @param {object} data - Addon data
  * @returns {Promise<object>}
  */
-async function createAddon(data) {
+async function createAddon(data, actor = null) {
   const prisma = getDbClient();
   try {
+    if (actor && data.menu_item_id) {
+      const parent = await prisma.menuItem.findFirst({
+        where: { id: data.menu_item_id, is_deleted: false }, select: { outlet_id: true },
+      });
+      await assertOwned(parent, actor, { label: 'Menu item' });
+    }
+    if (actor && data.addon_group_id) {
+      const group = await prisma.addonGroup.findFirst({
+        where: { id: data.addon_group_id, is_deleted: false }, select: { outlet_id: true },
+      });
+      await assertOwned(group, actor, { label: 'Addon group' });
+    }
     return await prisma.itemAddon.create({ data });
   } catch (error) {
     logger.error('Create addon failed', { error: error.message });
@@ -493,10 +504,9 @@ async function updateAddon(addonId, outletId, data) {
     where: { id: addonId, is_deleted: false },
     include: { menu_item: { select: { outlet_id: true } } },
   });
-  if (!existing || (outletId && existing.menu_item.outlet_id !== outletId)) {
-    throw new NotFoundError('Addon not found');
-  }
-  return await prisma.itemAddon.update({ where: { id: addonId }, data });
+  await assertOwned(existing, actorFromOutletArg(outletId), { label: 'Addon' });
+  const { name, price, is_active } = data || {};
+  return await prisma.itemAddon.update({ where: { id: addonId }, data: { name, price, is_active } });
 }
 
 /**
@@ -512,9 +522,7 @@ async function deleteAddon(addonId, outletId) {
     where: { id: addonId, is_deleted: false },
     include: { menu_item: { select: { outlet_id: true } } },
   });
-  if (!existing || (outletId && existing.menu_item.outlet_id !== outletId)) {
-    throw new NotFoundError('Addon not found');
-  }
+  await assertOwned(existing, actorFromOutletArg(outletId), { label: 'Addon' });
   return await prisma.itemAddon.update({ where: { id: addonId }, data: { is_deleted: true } });
 }
 
@@ -578,9 +586,15 @@ async function bulkAvailability(outletId, items) {
  * @param {object} data - { override_price, is_available }
  * @returns {Promise<object>}
  */
-async function setOutletOverride(outletId, menuItemId, data) {
+async function setOutletOverride(outletId, menuItemId, data, actor = null) {
   const prisma = getDbClient();
   try {
+    if (actor) {
+      const parent = await prisma.menuItem.findFirst({
+        where: { id: menuItemId, is_deleted: false }, select: { outlet_id: true },
+      });
+      await assertOwned(parent, actor, { label: 'Menu item' });
+    }
     return await prisma.outletMenuOverride.upsert({
       where: { outlet_id_menu_item_id: { outlet_id: outletId, menu_item_id: menuItemId } },
       create: { outlet_id: outletId, menu_item_id: menuItemId, ...data },
@@ -602,9 +616,15 @@ async function setOutletOverride(outletId, menuItemId, data) {
  * @param {object} data - { day_of_week, start_time, end_time }
  * @returns {Promise<object>}
  */
-async function createSchedule(menuItemId, data) {
+async function createSchedule(menuItemId, data, actor = null) {
   const prisma = getDbClient();
   try {
+    if (actor) {
+      const parent = await prisma.menuItem.findFirst({
+        where: { id: menuItemId, is_deleted: false }, select: { outlet_id: true },
+      });
+      await assertOwned(parent, actor, { label: 'Menu item' });
+    }
     return await prisma.menuSchedule.create({
       data: { ...data, menu_item_id: menuItemId },
     });
@@ -627,9 +647,7 @@ async function deleteSchedule(scheduleId, outletId) {
     where: { id: scheduleId, is_deleted: false },
     include: { menu_item: { select: { outlet_id: true } } },
   });
-  if (!existing || (outletId && existing.menu_item.outlet_id !== outletId)) {
-    throw new NotFoundError('Schedule not found');
-  }
+  await assertOwned(existing, actorFromOutletArg(outletId), { label: 'Schedule' });
   return await prisma.menuSchedule.update({
     where: { id: scheduleId },
     data: { is_deleted: true },
@@ -645,10 +663,22 @@ async function deleteSchedule(scheduleId, outletId) {
  * @param {object} data - { outlet_id, name, description, combo_price, items: [{ menu_item_id, quantity }] }
  * @returns {Promise<object>}
  */
-async function createCombo(data) {
+async function createCombo(data, actor = null) {
   const prisma = getDbClient();
   const { items, ...comboData } = data;
   try {
+    if (actor && items?.length) {
+      // Combo items must belong to the combo's own outlet (no cross-tenant refs).
+      const rows = await prisma.menuItem.findMany({
+        where: { id: { in: items.map((i) => i.menu_item_id) }, is_deleted: false },
+        select: { id: true, outlet_id: true },
+      });
+      if (rows.length !== new Set(items.map((i) => i.menu_item_id)).size
+        || rows.some((r) => comboData.outlet_id && r.outlet_id !== comboData.outlet_id)) {
+        throw new NotFoundError('Menu item not found');
+      }
+      for (const r of rows) await assertOwned(r, actor, { label: 'Menu item' });
+    }
     return await prisma.$transaction(async (tx) => {
       const combo = await tx.itemCombo.create({ data: comboData });
       if (items && items.length > 0) {

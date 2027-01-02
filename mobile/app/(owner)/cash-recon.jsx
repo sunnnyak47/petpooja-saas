@@ -113,7 +113,7 @@ export default function CashReconScreen() {
             const uri = await exportReportPdf({
               title: 'Cash Reconciliation',
               subtitle: `Today's Session • ${new Date().toLocaleDateString(dateLocale)}`,
-              outletName: currentOutlet?.name || 'MS-RM',
+              outletName: currentOutlet?.name || 'MSRM',
               sections: [
                 {
                   heading: 'Session Overview',

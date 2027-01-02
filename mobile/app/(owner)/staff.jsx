@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useMemo } from 'react';
 import {
+  Alert,
   View,
   Text,
   ScrollView,
@@ -211,7 +212,7 @@ export default function StaffScreen() {
             const uri = await exportReportPdf({
               title: 'Staff Report',
               subtitle: `${new Date().toLocaleDateString(dateLocale)}`,
-              outletName: currentOutlet?.name || 'MS-RM',
+              outletName: currentOutlet?.name || 'MSRM',
               sections: [
                 {
                   heading: `On Floor (${staffIn.length} staff)`,
@@ -237,7 +238,7 @@ export default function StaffScreen() {
                 headers: ['Name', 'Hours', 'Cost'],
                 rows: (labour.breakdown || []).map(b => [
                   b.name,
-                  `${b.hours}`,
+                  `${b.orders ?? 0} orders`,
                   `${symbol}${(b.cost || 0).toLocaleString(locale)}`,
                 ]),
               } : undefined,
@@ -325,7 +326,10 @@ export default function StaffScreen() {
                 <PressCard
                   key={staff.id}
                   style={[s.staffCard, { backgroundColor: colors.card, borderColor: colors.border }]}
-                  onPress={() => {}}
+                  onPress={() => Alert.alert(
+                    staff.name,
+                    `Role: ${staff.role || '—'}\nClocked in: ${staff.clockedInAt || '—'}\nOn floor: ${formatHoursOnFloor(staff.clockedInAt)}`
+                  )}
                 >
                   <View style={s.staffRow}>
                     {/* Avatar */}
@@ -432,7 +436,7 @@ export default function StaffScreen() {
                       {item.name}
                     </Text>
                     <Text style={[s.breakdownMeta, { color: colors.textMuted }]}>
-                      {item.hours} hrs · {fmtFull(item.cost)}
+                      {item.orders ?? 0} orders · est. {fmtFull(item.cost)}
                     </Text>
                   </View>
                   <View style={[s.barTrack, { backgroundColor: colors.pillBg }]}>

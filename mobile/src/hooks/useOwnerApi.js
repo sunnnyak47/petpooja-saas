@@ -67,13 +67,13 @@ function transformDashboard(raw) {
     readyOrders: ready,
     completedOrders: completed,
     avgOrderValue: paidOrders > 0 ? Math.round(todayRevenue / paidOrders) : 0,
-    revenueGrowth: 0, // Not available from /dashboard/summary; would need comparison endpoint
+    revenueGrowth: null, // Not available from /dashboard/summary — hide, don't fake +0.0%
     topItems: (raw.top_items || []).map((item) => ({
       name: item.name || 'Unknown',
       count: item.quantity_sold || item.count || 0,
       revenue: item.revenue || 0,
     })),
-    hourlyRevenue: (raw.hourly_breakdown || []).map((h) => h.revenue || 0),
+    hourlyRevenue: (raw.hourly_breakdown || []).map((h, i) => ({ hour: Number(h.hour ?? i), revenue: Number(h.revenue ?? 0) })),
   };
 }
 
@@ -167,65 +167,6 @@ function transformLowStockAlerts(raw) {
   });
 }
 
-// ─── Fallback mock data (shown when API returns nothing) ────────────────────
-const MOCK_ALERTS = [
-  {
-    id: 'mock_v1',
-    type: 'void',
-    title: 'Excessive Voids — Ravi Kumar',
-    description: '4 orders voided in the last 2 hours totalling ₹1,240.',
-    severity: 'high',
-    time: '14 min ago',
-    read: false,
-    staff: 'Ravi Kumar',
-    amount: 1240,
-  },
-  {
-    id: 'mock_d1',
-    type: 'discount',
-    title: 'Discount Abuse Detected',
-    description: 'Staff-level discounts applied to 7 orders without manager approval.',
-    severity: 'medium',
-    time: '45 min ago',
-    read: false,
-    staff: 'Priya Singh',
-    amount: 620,
-  },
-  {
-    id: 'mock_s1',
-    type: 'low_stock',
-    title: 'Low Stock: Basmati Rice',
-    description: 'Only 0.8 kg remaining (minimum: 5 kg).',
-    severity: 'high',
-    time: '1h ago',
-    read: true,
-    staff: null,
-    amount: null,
-  },
-  {
-    id: 'mock_r1',
-    type: 'refund',
-    title: 'Multiple Refunds — Same Cashier',
-    description: '3 refunds processed by the same cashier today.',
-    severity: 'medium',
-    time: '2h ago',
-    read: true,
-    staff: 'Amit Shah',
-    amount: 890,
-  },
-  {
-    id: 'mock_l1',
-    type: 'late_clock',
-    title: 'Late Clock-in',
-    description: 'Suresh Nair clocked in 42 minutes past shift start.',
-    severity: 'low',
-    time: '3h ago',
-    read: true,
-    staff: 'Suresh Nair',
-    amount: null,
-  },
-];
-
 /**
  * Format a date/timestamp into a relative time string like "12 min ago", "2h ago"
  */
@@ -268,7 +209,8 @@ function transformWhoIsIn(raw) {
       return {
         id: r.user_id || r.id,
         name: r.user?.full_name || 'Unknown',
-        role: r.shift?.name || 'Staff',
+        // Real role if present; shift name is a shift, not a role — label it as such.
+        role: r.user?.user_roles?.[0]?.role?.name || r.designation || (r.shift?.name ? `Shift: ${r.shift.name}` : 'Staff'),
         clockedInAt,
       };
     });
@@ -301,7 +243,7 @@ function transformLabourCost(raw) {
     breakdown: items.map((i) => ({
       name: i.name || 'Unknown',
       role: '',
-      hours: i.orders ? Math.round(i.orders * 0.5) : 0, // Rough estimate: 30min per order
+      orders: i.orders || 0, // real order count; hours are not tracked here — don't invent them
       cost: Math.round((i.revenue || 0) * 0.3),
     })),
   };
@@ -1103,8 +1045,10 @@ export function useAuditLogs(outletId, filters = {}) {
           params: { outlet_id: outletId, ...filters },
         });
         return transformAuditLogs(unwrap(res));
-      } catch {
-        return [];
+      } catch (e) {
+        // Batch 8: do not fake an empty audit trail on failure — the
+        // activity-log screen has a real error/retry state.
+        throw e;
       }
     },
     enabled: !!outletId,
@@ -1194,9 +1138,23 @@ export function useOutletDetails(outletId) {
           currency: raw.currency || '—',
           timezone: raw.timezone || 'Asia/Kolkata',
           tables: raw.table_count || 0,
-          terminals: raw.terminal_count || 0,
+          abn: raw.abn || '—',
+          // Key-value outlet settings (service_charge_pct, footer_text, …)
+          settings: raw.settings || {},
+          // Raw identity fields for the editable settings form (Batch 8).
+          address_line1: raw.address_line1 || '',
+          address_line2: raw.address_line2 || '',
+          city: raw.city || '',
+          state: raw.state || '',
+          pincode: raw.pincode || '',
+          gstin_raw: raw.gstin || '',
+          fssai_raw: raw.fssai_number || '',
+          abn_raw: raw.abn || '',
         };
-      } catch { return null; }
+      } catch (e) {
+        // Surface real failures so the screen's error/retry state can show.
+        throw e;
+      }
     },
     enabled: !!outletId,
     staleTime: 5 * 60 * 1000,

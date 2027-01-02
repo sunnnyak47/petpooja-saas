@@ -9,7 +9,7 @@ const express = require('express');
 const router = express.Router();
 const { reconcile } = require('./payment.reconciliation.service');
 const { authenticate } = require('../../middleware/auth.middleware');
-const { hasPermission } = require('../../middleware/rbac.middleware');
+const { hasPermission, enforceOutletScope } = require('../../middleware/rbac.middleware');
 const { sendSuccess } = require('../../utils/response');
 
 /**
@@ -18,7 +18,7 @@ const { sendSuccess } = require('../../utils/response');
  * Auth: authenticated + VIEW_REPORTS permission.
  * Returns the reconciliation summary for the outlet over [from, to].
  */
-router.get('/', authenticate, hasPermission('VIEW_REPORTS'), async (req, res, next) => {
+router.get('/', authenticate, enforceOutletScope, hasPermission('VIEW_REPORTS'), async (req, res, next) => {
   try {
     const outletId = req.query.outlet_id || req.user.outlet_id;
     const { from, to } = req.query;

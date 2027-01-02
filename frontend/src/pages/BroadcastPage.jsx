@@ -51,7 +51,7 @@ export default function BroadcastPage() {
   const sendMutation = useMutation({
     mutationFn: (data) => api.post('/superadmin/broadcasts', data),
     onSuccess: () => {
-      qc.invalidateQueries(['broadcasts']);
+      qc.invalidateQueries({ queryKey: ['broadcasts'] });
       setForm({ title: '', body: '', type: 'INFO', target: 'ALL' });
       setPreview(false);
       setSent(true);
@@ -186,7 +186,7 @@ export default function BroadcastPage() {
                   <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>{form.title}</p>
                   <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)', whiteSpace: 'pre-wrap' }}>{form.body}</p>
                   <p className="text-xs mt-2" style={{ color: 'var(--text-secondary)' }}>
-                    Sending to: {TARGET_CFG[form.target]?.label} • From: MS-RM Support
+                    Sending to: {TARGET_CFG[form.target]?.label} • From: MSRM Support
                   </p>
                 </div>
               </div>

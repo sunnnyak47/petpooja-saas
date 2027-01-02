@@ -30,7 +30,7 @@ const MENU_ITEM_HEIGHT = 62;
 const MenuItem = React.memo(({ item, colors }) => {
   const { symbol } = useCurrency();
   return (
-  <PressCard style={[s.card, { backgroundColor: colors.card, borderColor: colors.border }, !item.available && s.cardDisabled]}>
+  <PressCard onPress={() => router.push('/(tabs)/menu-items')} style={[s.card, { backgroundColor: colors.card, borderColor: colors.border }, !item.available && s.cardDisabled]}>
     <View style={s.cardRow}>
       {/* Veg/Non-veg indicator */}
       <View style={[s.vegDot, { borderColor: item.veg ? '#16a34a' : '#dc2626' }]}>

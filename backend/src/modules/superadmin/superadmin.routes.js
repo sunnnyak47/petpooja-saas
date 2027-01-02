@@ -26,7 +26,6 @@ const {
   updatePromoCodeSchema,
   validatePromoCodeSchema,
   updateChainProfileSchema,
-  logImpersonationSchema,
   savePlatformSettingsSchema,
   createStaffSchema,
   updateStaffSchema,
@@ -41,8 +40,29 @@ const P = requirePlatformPermission;
 /** POST /api/superadmin/login */
 router.post('/login', validate(superadminLoginSchema), superadminController.login);
 
+/** GET /api/superadmin/config/public — public branding only (name/support contacts).
+ *  Must stay ABOVE the authenticate/isSuperAdmin wall below: guest QR pages
+ *  fetch this without a token. Service returns an allow-listed key set. */
+router.get('/config/public', superadminController.getPublicConfig);
+
 /** GET /api/superadmin/verify — Verify token (any logged-in platform staff) */
 router.get('/verify', authenticate, isSuperAdmin, superadminController.verifyToken);
+
+/**
+ * GET /api/superadmin/announcements/for-chain/:headOfficeId
+ * Tenant-facing: a logged-in tenant may read announcements targeted at ITS
+ * OWN chain (NotificationCenter); platform staff with sa.support.manage may
+ * read any chain's. Previously this sat behind the platform wall, so every
+ * tenant request 403'd and announcements never reached restaurants.
+ */
+router.get('/announcements/for-chain/:headOfficeId', authenticate, (req, res, next) => {
+  const { isPlatformRole } = require('./platform-rbac');
+  const target = req.params.headOfficeId;
+  if (req.user?.head_office_id && req.user.head_office_id === target) return next();
+  if (isPlatformRole(req.user?.role) &&
+      (req.user.role === 'super_admin' || (req.user.permissions || []).includes('sa.support.manage'))) return next();
+  return res.status(403).json({ success: false, message: 'Access denied for this chain' });
+}, superadminController.getChainAnnouncements);
 
 // All routes below are protected: must be platform staff, then per-route permission.
 router.use(authenticate, isSuperAdmin);
@@ -106,7 +126,6 @@ router.get('/tax-profiles', P('sa.billing.view'), superadminController.getTaxPro
 router.put('/tax-profiles', P('sa.billing.manage'), validate(saveTaxProfilesSchema), superadminController.saveTaxProfiles);
 
 /** Announcements — NOTE: for-chain route must come before /:id to avoid param collision */
-router.get('/announcements/for-chain/:headOfficeId', P('sa.support.manage'), superadminController.getChainAnnouncements);
 router.get('/announcements', P('sa.support.manage'), superadminController.getAnnouncements);
 router.post('/announcements', P('sa.support.manage'), validate(createAnnouncementSchema), superadminController.createAnnouncement);
 router.patch('/announcements/:id', P('sa.support.manage'), validate(updateAnnouncementSchema), superadminController.updateAnnouncement);
@@ -144,7 +163,8 @@ router.get('/health', P('sa.audit.view'), superadminController.getPlatformHealth
 
 /** P3/P4: Impersonation Audit Log */
 router.get('/impersonation-log', P('sa.audit.view'), superadminController.getImpersonationLog);
-router.post('/impersonation-log', P('sa.impersonate'), validate(logImpersonationSchema), superadminController.logImpersonation);
+// NOTE: no POST /impersonation-log — entries are written only by the
+// impersonate flow itself; a client-writable audit log is forgeable.
 
 /** P4: Menu Performance Analytics */
 router.get('/menu-analytics', P('sa.dashboard.view'), superadminController.getMenuAnalytics);
@@ -185,5 +205,9 @@ router.post('/staff', P('sa.staff.manage'), validate(createStaffSchema), superad
 router.patch('/staff/:id', P('sa.staff.manage'), validate(updateStaffSchema), superadminController.updateStaff);
 router.post('/staff/:id/reset-password', P('sa.staff.manage'), superadminController.resetStaffPassword);
 router.delete('/staff/:id', P('sa.staff.manage'), superadminController.deactivateStaff);
+
+/** POST /api/superadmin/users/:id/revoke-sessions — platform sign-out of any
+ *  user on every device (compromise response). Audit-logged. */
+router.post('/users/:id/revoke-sessions', P('sa.chains.manage'), superadminController.revokeUserSessions);
 
 module.exports = router;

@@ -167,7 +167,7 @@ export default function InventoryScreen() {
                 const sev = getSeverity(item.currentQty, item.minQty);
                 const ratio = Math.min(item.currentQty / item.minQty, 1);
                 return (
-                  <PressCard key={item.id || item.name} style={[s.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                  <PressCard key={item.id || item.name} onPress={() => router.push('/(tabs)/inventory')} style={[s.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
                     <View style={s.cardRow}>
                       <View style={{ flex: 1 }}>
                         <Text style={[s.itemName, { color: colors.text }]}>{item.name}</Text>
@@ -218,7 +218,7 @@ export default function InventoryScreen() {
               </View>
             ) : (
               wastage.map((w) => (
-                <PressCard key={w.id} style={[s.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <PressCard key={w.id} onPress={() => router.push('/(tabs)/waste-log')} style={[s.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
                   <View style={s.cardRow}>
                     <View style={{ flex: 1 }}>
                       <Text style={[s.itemName, { color: colors.text }]}>{w.item}</Text>

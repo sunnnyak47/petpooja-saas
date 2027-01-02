@@ -26,6 +26,8 @@ const apiService = require('./billing.api.service');
 const rollupService = require('./billing.service');
 const collectionService = require('./billing.collection.service');
 const dunningService = require('./billing.dunning.service');
+const upgradeService = require('./billing.upgrade.service');
+const invoicePdfService = require('./billing.invoice-pdf.service');
 
 const PERIOD_RE = /^\d{4}-\d{2}$/;
 
@@ -47,6 +49,7 @@ const planSchema = Joi.object({
   tax_label: Joi.string().max(20).allow('', null),
   max_outlets: Joi.number().integer().min(0).allow(null),
   max_users: Joi.number().integer().min(0).allow(null),
+  max_tables: Joi.number().integer().min(0).allow(null),
   features: Joi.object().default({}),
   is_active: Joi.boolean().default(true),
   sort_order: Joi.number().integer().default(0),
@@ -121,6 +124,13 @@ router.patch('/admin/plans/:id', authenticate, hasRole('super_admin'), validate(
   } catch (err) { next(err); }
 });
 
+/** DELETE /api/billing/admin/plans/:id — soft-delete (refused while in use). */
+router.delete('/admin/plans/:id', authenticate, hasRole('super_admin'), async (req, res, next) => {
+  try {
+    sendSuccess(res, await apiService.deletePlan(req.params.id), 'Plan deleted');
+  } catch (err) { next(err); }
+});
+
 // ---------------------------------------------------------------------------
 // Restaurant self-serve
 // ---------------------------------------------------------------------------
@@ -160,6 +170,85 @@ router.post('/me/invoices/:id/pay', authenticate, hasRole('super_admin', 'owner'
       razorpay_order_id: result.razorpay_order_id,
       invoice: result.invoice,
     }, 'Payment link ready');
+  } catch (err) { next(err); }
+});
+
+/** GET /api/billing/me/plans — paid plans available for upgrade. */
+router.get('/me/plans', authenticate, hasRole('super_admin', 'owner', 'manager'), async (req, res, next) => {
+  try {
+    sendSuccess(res, await upgradeService.listUpgradePlans(req.user.head_office_id), 'Upgrade plans');
+  } catch (err) { next(err); }
+});
+
+const upgradeSchema = Joi.object({
+  plan_code: Joi.string().max(50).required(),
+});
+
+const upgradeVerifySchema = Joi.object({
+  invoice_id: Joi.string().uuid().required(),
+  razorpay_order_id: Joi.string().max(64).required(),
+  razorpay_payment_id: Joi.string().max(64).required(),
+  razorpay_signature: Joi.string().max(256).required(),
+});
+
+/** POST /api/billing/me/upgrade { plan_code } — trial->paid checkout.
+ *  Amount is server-derived from the plan; client amounts are ignored.
+ *  503 (with the created invoice) when Razorpay is not configured. */
+router.post('/me/upgrade', authenticate, hasRole('owner'), validate(upgradeSchema), async (req, res, next) => {
+  try {
+    const result = await upgradeService.createUpgradeCheckout({
+      headOfficeId: req.user.head_office_id,
+      planCode: req.body.plan_code,
+      actorId: req.user.id,
+    });
+    sendSuccess(res, result, 'Upgrade checkout ready');
+  } catch (err) {
+    if (err.statusCode === 503 && err.invoice) {
+      return res.status(503).json({
+        success: false,
+        message: err.message,
+        code: 'PAYMENT_NOT_CONFIGURED',
+        data: { invoice: err.invoice },
+      });
+    }
+    next(err);
+  }
+});
+
+/** POST /api/billing/me/upgrade/verify — verify Razorpay callback + activate. */
+router.post('/me/upgrade/verify', authenticate, hasRole('owner'), validate(upgradeVerifySchema), async (req, res, next) => {
+  try {
+    const invoice = await upgradeService.verifyUpgradePayment({
+      headOfficeId: req.user.head_office_id,
+      invoiceId: req.body.invoice_id,
+      razorpayOrderId: req.body.razorpay_order_id,
+      razorpayPaymentId: req.body.razorpay_payment_id,
+      razorpaySignature: req.body.razorpay_signature,
+    });
+    sendSuccess(res, { invoice }, 'Plan upgraded successfully');
+  } catch (err) { next(err); }
+});
+
+/** GET /api/billing/me/invoices/:id/invoice.pdf — own subscription invoice PDF. */
+router.get('/me/invoices/:id/invoice.pdf', authenticate, hasRole('super_admin', 'owner', 'manager'), async (req, res, next) => {
+  try {
+    const { buffer, filename } = await invoicePdfService.getInvoicePdf(
+      req.params.id,
+      req.user.role === 'super_admin' ? null : req.user.head_office_id,
+    );
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buffer);
+  } catch (err) { next(err); }
+});
+
+/** GET /api/billing/admin/invoices/:id/invoice.pdf — platform invoice PDF. */
+router.get('/admin/invoices/:id/invoice.pdf', authenticate, hasRole('super_admin'), async (req, res, next) => {
+  try {
+    const { buffer, filename } = await invoicePdfService.getInvoicePdf(req.params.id, null);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buffer);
   } catch (err) { next(err); }
 });
 

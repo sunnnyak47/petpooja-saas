@@ -7,7 +7,7 @@
  */
 
 const {
-  superadminService, prisma, MOCK_STATS, logger,
+  superadminService, prisma, logger,
 } = require('./_shared');
 
 Object.assign(superadminService, {
@@ -174,29 +174,51 @@ Object.assign(superadminService, {
         }
       };
     } catch (error) {
+      // Honest failure: never present invented platform stats as real.
       logger.error('Dashboard Stats Error', { error: error.message });
-      return MOCK_STATS;
+      throw error;
     }
   },
 
   /**
-   * Configuration Management
+   * Configuration Management — unified public config (Batch 2C).
+   * Single source of truth: the platform_settings JSON blob edited on the
+   * Platform Settings page, with legacy individual systemConfig keys
+   * (platform_name/support_email/support_whatsapp/restaurant_app_url)
+   * taking precedence when explicitly set. savePlatformSettings writes
+   * platform_name/support_email through to the individual keys, so both
+   * stores stay in sync whichever path an admin used.
    */
   async getPublicSystemConfig() {
     const publicKeys = ['platform_name', 'support_whatsapp', 'support_email', 'restaurant_app_url'];
     const configs = await prisma.systemConfig.findMany({
-      where: { key: { in: publicKeys } }
+      where: { key: { in: [...publicKeys, 'platform_settings'] } }
     });
 
-    // Default values if not set
+    // Honest defaults: no invented support contacts. Empty means "not
+    // configured" and clients must hide the contact action.
     const result = {
-      platform_name: 'MS-RM System',
-      support_whatsapp: '+91 9999999999',
-      support_email: 'support@madsundigital.com',
+      platform_name: 'MSRM',
+      support_whatsapp: '',
+      support_email: '',
       restaurant_app_url: 'petpooja-saas.vercel.app'
     };
 
-    configs.forEach(c => { result[c.key] = c.value; });
+    // 1) platform_settings blob (Platform Settings page)
+    const blob = configs.find(c => c.key === 'platform_settings');
+    if (blob) {
+      try {
+        const settings = JSON.parse(blob.value);
+        if (settings.platform_name) result.platform_name = settings.platform_name;
+        if (settings.support_email) result.support_email = settings.support_email;
+        if (settings.support_whatsapp) result.support_whatsapp = settings.support_whatsapp;
+        if (settings.restaurant_app_url) result.restaurant_app_url = settings.restaurant_app_url;
+      } catch { /* malformed blob: fall through to keys/defaults */ }
+    }
+    // 2) individual keys override when explicitly set
+    configs.forEach(c => {
+      if (publicKeys.includes(c.key) && c.value) result[c.key] = c.value;
+    });
     return result;
   },
 
@@ -221,17 +243,12 @@ Object.assign(superadminService, {
    * Helper to get common branding settings for other services
    */
   async getBranding() {
-    const keys = ['platform_name', 'support_email', 'restaurant_app_url'];
-    const configs = await prisma.systemConfig.findMany({
-      where: { key: { in: keys } }
-    });
-    const res = {
-      platform_name: 'MS-RM System',
-      support_email: 'support@madsundigital.com',
-      restaurant_app_url: 'petpooja-saas.vercel.app'
+    const pub = await superadminService.getPublicSystemConfig();
+    return {
+      platform_name: pub.platform_name,
+      support_email: pub.support_email,
+      restaurant_app_url: pub.restaurant_app_url,
     };
-    configs.forEach(c => { res[c.key] = c.value; });
-    return res;
   },
 
   /**
@@ -327,7 +344,7 @@ Object.assign(superadminService, {
       };
     } catch (error) {
       logger.error('getGlobalLiveStats Error', { error: error.message });
-      return { today: { orders: 0, revenue: 0 }, this_month: { orders: 0 }, active_chains: 0, top_chains_this_month: [], recent_orders: [] };
+      throw error;
     }
   },
 
@@ -400,7 +417,9 @@ Object.assign(superadminService, {
       // by_region for any currency-labelled display.
       revenue:     { last_24h: parseFloat(revenueToday._sum.total_amount || 0), by_region: Object.values(revenueByRegion) },
       activity:    { audit_logs_24h: auditLogsToday },
-      uptime:      { api: 'Operational', database: 'Operational', storage: 'Operational' },
+      // Counts above just queried the DB, so database is proven; storage is
+      // not probed here and must not claim Operational.
+      uptime:      { api: 'Operational', database: 'Operational', storage: 'Not checked' },
       checked_at:  now.toISOString(),
     };
   },
