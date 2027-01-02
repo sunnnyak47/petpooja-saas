@@ -317,7 +317,7 @@ export default function BillingPage() {
   // Usage-based billing (Phase 4): metered overview + manual rollup trigger.
   const { data: usageOverview, refetch: refetchOverview } = useQuery({
     queryKey: ['billing-admin-overview'],
-    queryFn: () => api.get('/billing/admin/overview').then(r => r.data?.data),
+    queryFn: () => api.get('/billing/admin/overview').then(r => r.data ?? null),
     staleTime: 60_000,
   });
 
@@ -337,7 +337,7 @@ export default function BillingPage() {
     isError: plansError,
   } = useQuery({
     queryKey: ['billing-admin-plans'],
-    queryFn: () => api.get('/billing/admin/plans').then(r => r.data?.data ?? []),
+    queryFn: () => api.get('/billing/admin/plans').then(r => r.data ?? []),
     staleTime: 60_000,
   });
 
@@ -372,7 +372,7 @@ export default function BillingPage() {
     queryFn: () => {
       const params = {};
       if (invoiceStatus) params.status = invoiceStatus;
-      return api.get('/billing/admin/invoices', { params }).then(r => r.data?.data ?? []);
+      return api.get('/billing/admin/invoices', { params }).then(r => r.data ?? []);
     },
     staleTime: 30_000,
   });

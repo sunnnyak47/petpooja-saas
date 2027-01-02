@@ -18,6 +18,7 @@
  */
 
 const logger = require('../config/logger');
+const { australianTimezone } = require('./timezone');
 
 /** region code → the only currency it may have */
 const REGION_CURRENCY = Object.freeze({ AU: 'AUD', IN: 'INR' });
@@ -110,7 +111,14 @@ function enforceOutlet(data, { isCreate = false, knownRegion = null, source = 'o
   }
 
   if (isCreate) {
-    if (!plain(data.timezone)) data.timezone = REGION_TIMEZONE[region];
+    // The chain default (Sydney) is only a guess for an AU outlet; its own
+    // location wins so a Perth outlet gets Perth business days.
+    const given = plain(data.timezone);
+    if (!given || (region === 'AU' && given === REGION_TIMEZONE.AU)) {
+      data.timezone = (region === 'AU' && australianTimezone({
+        pincode: plain(data.pincode), state: plain(data.state), city: plain(data.city),
+      })) || REGION_TIMEZONE[region];
+    }
     if (!plain(data.country)) data.country = region === 'AU' ? 'Australia' : 'India';
   }
   return data;

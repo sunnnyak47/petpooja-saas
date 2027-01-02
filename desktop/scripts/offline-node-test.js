@@ -133,7 +133,7 @@ if (process.env.MSRM_OFFLINE_TEST_PHASE === 'verify') {
   });
   check('offline order + KOT + customer survive restart', () => {
     const orders = OrderDB.getAll(OUT, {});
-    const paid = orders.find((o) => o.status === 'paid');
+    const paid = orders.find((o) => o.status === 'paid' && o.gratuity === 50);
     return paid && paid.payment_splits
       && KotDB.getForOrder(paid.id).length === 1
       && CustomerDB.search(OUT, 'Jane').length === 1;
@@ -151,8 +151,8 @@ if (process.env.MSRM_OFFLINE_TEST_PHASE === 'verify') {
     const eod = OrderDB.eodSummary(OUT, localDateKey());
     const cash = eod.by_payment_method.find((m) => m.method === 'cash');
     const upi = eod.by_payment_method.find((m) => m.method === 'upi');
-    return cash && upi && cash.amount === 130 && upi.amount === 130
-      && eod.collected === 260;
+    return cash && upi && cash.amount === 180 && upi.amount === 290
+      && eod.collected === 470; // split bill 130+130, part-paid bill 50+160
   });
   closeDB();
   process.exit(fails ? 1 : 0);
@@ -307,6 +307,35 @@ async function main() {
       + (p.service_charge || 0) + p.round_off;
     return Math.abs(expected - p.total_amount) < 0.005 && p.tip_amount === 50
       && p.payment_splits.length === 2;
+  });
+  // Part payments: 200 + 5% tax = 210.
+  const partId = OrderDB.create({
+    outlet_id: OUT, order_type: 'takeaway',
+    items: [{ menu_item_name: 'P', unit_price: 200, quantity: 1 }],
+  });
+  check('part payment keeps the order open and returns the balance', () => {
+    const r = OrderDB.recordPayment(partId, { method: 'cash', amount: 50 });
+    const o = OrderDB.getById(partId);
+    return r.closed === false && r.balance_due === 160 && o.status !== 'paid' && o.synced === 0;
+  });
+  check('paying more than the balance is refused', () => {
+    try { OrderDB.recordPayment(partId, { method: 'cash', amount: 210 }); return false; }
+    catch (e) { return /exceeds balance/.test(e.message) && OrderDB.getById(partId).status !== 'paid'; }
+  });
+  check('mirroring the cloud does not lose a tender it has not booked', () => {
+    OrderDB.markSynced(partId);
+    OrderDB.saveFromSync([{ id: partId, outlet_id: OUT, status: 'confirmed', subtotal: 200, total_tax: 10, grand_total: 210, payments: [] }]);
+    return JSON.parse(OrderDB.getById(partId).payment_splits).length === 1;
+  });
+  check('tenders booked in the cloud count towards the balance but are not re-sent', () => {
+    OrderDB.saveFromSync([{ id: partId, outlet_id: OUT, status: 'confirmed', subtotal: 200, total_tax: 10, grand_total: 210, payments: [{ id: 'c1', method: 'cash', amount: '50.00', status: 'success' }] }]);
+    const r = OrderDB.recordPayment(partId, { method: 'upi', amount: 160 });
+    const sent = sync.toSyncPayload(OrderDB.getById(partId)).payment_splits;
+    return r.closed && OrderDB.getById(partId).status === 'paid'
+      && sent.length === 1 && sent[0].amount === 160 && !!sent[0].id;
+  });
+  check('a paid order cannot be paid again', () => {
+    try { OrderDB.recordPayment(partId, { amount: 1 }); return false; } catch (e) { return /already paid/.test(e.message); }
   });
   check('comp order syncs as percentage/100 (not Joi-rejected comp)', () => {
     const compId = OrderDB.create({

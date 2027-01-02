@@ -51,13 +51,13 @@ export default function SubscriptionPage() {
   // Usage-based billing (Phase 4): current-period meter + real invoices.
   const { data: usage } = useQuery({
     queryKey: ['billing-usage', headOfficeId],
-    queryFn: () => api.get('/billing/me/usage').then(r => r.data?.data),
+    queryFn: () => api.get('/billing/me/usage').then(r => r.data ?? null),
     staleTime: 60_000,
   });
 
   const { data: billingInvoices, refetch: refetchInvoices } = useQuery({
     queryKey: ['billing-invoices', headOfficeId],
-    queryFn: () => api.get('/billing/me/invoices').then(r => r.data?.data || []),
+    queryFn: () => api.get('/billing/me/invoices').then(r => r.data || []),
     staleTime: 60_000,
   });
 
@@ -69,12 +69,12 @@ export default function SubscriptionPage() {
   // Real SaaS subscription (status/trial/dunning) + purchasable plans (Batch 2 APIs).
   const { data: billingSub } = useQuery({
     queryKey: ['billing-subscription', headOfficeId],
-    queryFn: () => api.get('/billing/me/subscription').then(r => r.data?.data),
+    queryFn: () => api.get('/billing/me/subscription').then(r => r.data ?? null),
     staleTime: 60_000,
   });
   const { data: upgradePlans, isLoading: plansLoading, isError: plansError } = useQuery({
     queryKey: ['billing-plans', headOfficeId],
-    queryFn: () => api.get('/billing/me/plans').then(r => r.data?.data || []),
+    queryFn: () => api.get('/billing/me/plans').then(r => r.data || []),
     staleTime: 60_000,
   });
 
@@ -93,7 +93,7 @@ export default function SubscriptionPage() {
     setUpgradingPlan(plan.code);
     setNotConfiguredInvoice(null);
     try {
-      const res = await api.post('/billing/me/upgrade', { plan_code: plan.code }).then(r => r.data?.data);
+      const res = await api.post('/billing/me/upgrade', { plan_code: plan.code }).then(r => r.data ?? null);
       const opened = await openRazorpayCheckout({
         keyId: res.key_id,
         orderId: res.razorpay_order_id,
@@ -151,7 +151,7 @@ export default function SubscriptionPage() {
   };
 
   const payMutation = useMutation({
-    mutationFn: (invoiceId) => api.post(`/billing/me/invoices/${invoiceId}/pay`).then(r => r.data?.data),
+    mutationFn: (invoiceId) => api.post(`/billing/me/invoices/${invoiceId}/pay`).then(r => r.data ?? null),
     onSuccess: (res) => {
       const url = res?.payment_link_url || '';
       // Backend issues a mock link (rzp.io/i/mock/...) when Razorpay keys are

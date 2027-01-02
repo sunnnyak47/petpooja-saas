@@ -186,9 +186,7 @@ function HomeRedirect() {
     return <PlatformAnalyticsPage />;
   }
   // New restaurant owners who haven't completed onboarding
-  const onboardingComplete =
-    user?.head_office?.setup_completed === true ||
-    localStorage.getItem('msrm_onboarding_complete') === 'true';
+  const onboardingComplete = user?.head_office?.setup_completed === true;
   if (!onboardingComplete && user?.role === 'owner') {
     return <Navigate to="/onboarding" replace />;
   }
@@ -368,7 +366,7 @@ export default function App() {
         <Route path="reservations"       element={<ReservationsPage />} />
 
         {/* Chain Health Score */}
-        <Route path="chain-health"       element={<ChainHealthPage />} />
+        <Route path="chain-health"       element={<RoleGuard allowed={['super_admin']}><ChainHealthPage /></RoleGuard>} />
 
         {/* P4 Routes */}
         <Route path="subscription"       element={<SubscriptionPage />} />

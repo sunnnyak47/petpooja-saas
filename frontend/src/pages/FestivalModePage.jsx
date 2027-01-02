@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 import axios from '../lib/api';
-import { useCurrency } from '../hooks/useCurrency';
+import { useCurrency, trimAmount } from '../hooks/useCurrency';
 import { useRegion } from '../hooks/useRegion';
 import {
   Sparkles, MapPin, Calendar, ChefHat, Tag, Palette, Gift,
@@ -253,7 +253,7 @@ function MenuSuggestionsModal({ festival, outletId, onClose }) {
                           <div className="text-xs text-surface-400">{item.category_name}</div>
                         </div>
                         <div className="text-right">
-                          <div className="text-sm font-semibold text-surface-50">{symbol}{Number(item.base_price).toFixed(0)}</div>
+                          <div className="text-sm font-semibold text-surface-50">{symbol}{trimAmount(item.base_price)}</div>
                           <div className="flex gap-0.5 justify-end mt-1">
                             {Array.from({ length: Math.min(item.relevance_score, 3) }).map((_, i) => (
                               <Star key={i} size={8} className="text-amber-500 fill-amber-500" />

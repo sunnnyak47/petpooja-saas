@@ -518,7 +518,22 @@ function resolveTaxConfig(outlet) {
   const isAU = o.country_code === 'AU' || o.region === 'AU'
     || o.currency === 'AUD' || o.country === 'Australia'
   if (isAU) return { isAU: true, rate: 10, inclusive: true }
-  return { isAU: false, rate: Number(o.gst_rate) || 5, inclusive: !!o.gst_inclusive }
+  const rate = o.gst_rate == null ? NaN : Number(o.gst_rate)
+  return { isAU: false, rate: Number.isFinite(rate) ? rate : 5, inclusive: !!o.gst_inclusive }
+}
+
+/**
+ * Tenders stored on an order row (split legs or part payments).
+ * @param {string|null} json - orders.payment_splits
+ * @returns {{id?: string, method: string, amount: number, cloud?: boolean}[]}
+ */
+function parseTenders(json) {
+  try {
+    const legs = JSON.parse(json || '[]')
+    return Array.isArray(legs) ? legs : []
+  } catch (_) {
+    return []
+  }
 }
 
 /**
@@ -1114,6 +1129,8 @@ const OrderDB = {
       } catch (_) { throw new Error('payment_splits is not valid JSON') }
       if (!Array.isArray(splits)) throw new Error('payment_splits must be an array')
       splits = splits.map((leg) => ({
+        id: leg?.id || crypto.randomUUID(), // lets the cloud book each tender once
+        ...(leg?.cloud ? { cloud: true } : {}),
         method: String(leg?.method || 'cash'),
         amount: fromPaise(Math.max(0, toPaise(leg?.amount))),
       })).filter((leg) => toPaise(leg.amount) > 0)
@@ -1190,6 +1207,72 @@ const OrderDB = {
       SyncDB.enqueue('orders', orderId, 'UPDATE', { id: orderId, status, updated_at: now })
     })()
     return true
+  },
+
+  /**
+   * Records money taken for an order: full, split or part payment. The order is
+   * marked paid only once everything owed is collected; until then the tenders
+   * are kept on the order and the remaining balance is returned.
+   * @param {string} orderId
+   * @param {{method?: string, amount?: number, splits?: object[], tip?: number, note?: string}} payment
+   * @returns {{success: boolean, closed: boolean, balance_due: number}}
+   */
+  recordPayment(orderId, payment = {}) {
+    const database = getDB()
+    return database.transaction(() => {
+      const load = () => database.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId)
+      let order = load()
+      if (!order) throw new Error('Order not found on this device. Reconnect and try again.')
+      if (['paid', 'completed'].includes(order.status)) throw new Error('Order is already paid.')
+      if (['cancelled', 'merged'].includes(order.status)) throw new Error(`Cannot take payment for a ${order.status} order.`)
+      const now = new Date().toISOString()
+      if (payment.tip != null && toPaise(payment.tip) !== toPaise(order.gratuity)) {
+        database.prepare(`UPDATE orders SET gratuity = ? WHERE id = ?`)
+          .run(fromPaise(Math.max(0, toPaise(payment.tip))), orderId)
+        recomputeOrderTotals(orderId, now)
+        order = load()
+      }
+
+      const taken = parseTenders(order.payment_splits)
+      const sumP = (legs) => legs.reduce((sum, leg) => sum + toPaise(leg.amount), 0)
+      const dueP = toPaise(order.total_amount) - sumP(taken)
+      const method = String(payment.method || 'cash').toLowerCase()
+      let legs = (payment.splits || []).filter((leg) => toPaise(leg?.amount) > 0)
+      if (!legs.length) legs = [{ method, amount: payment.amount ?? fromPaise(dueP) }]
+      const amountP = sumP(legs)
+      if (amountP <= 0) throw new Error('Enter a payment amount greater than zero.')
+      // Indian bills are collected in whole rupees; Australian ones to the cent.
+      const toleranceP = resolveTaxConfig(OutletDB.get(order.outlet_id)).isAU ? 1 : 100
+      if (amountP > dueP + toleranceP) {
+        throw new Error(`Payment ${fromPaise(amountP)} exceeds balance due ${fromPaise(dueP)}.`)
+      }
+      const closed = Math.abs(dueP - amountP) <= toleranceP
+      legs = legs.map((leg) => ({
+        id: crypto.randomUUID(), method: String(leg.method || 'cash').toLowerCase(), amount: fromPaise(toPaise(leg.amount)),
+      }))
+      if (closed && amountP !== dueP) {
+        const last = legs[legs.length - 1]
+        last.amount = fromPaise(toPaise(last.amount) + dueP - amountP)
+      }
+      const tenders = [...taken, ...legs]
+
+      if (closed) {
+        OrderDB.updateStatus(orderId, 'paid', {
+          payment_method: tenders.length > 1 ? 'split' : tenders[0].method,
+          payment_note: payment.note || null,
+          payment_splits: tenders,
+          paid_at: now,
+        })
+        return { success: true, closed: true, balance_due: 0 }
+      }
+      database.prepare(`
+        UPDATE orders SET payment_splits = ?, payment_status = 'partial',
+          payment_note = COALESCE(?, payment_note), updated_at = ?, synced = 0, sync_error = NULL
+        WHERE id = ?
+      `).run(JSON.stringify(tenders), payment.note || null, now, orderId)
+      SyncDB.enqueue('orders', orderId, 'UPDATE', { id: orderId, status: order.status, updated_at: now })
+      return { success: true, closed: false, balance_due: fromPaise(dueP - amountP) }
+    })()
   },
 
   /**
@@ -1432,6 +1515,19 @@ const OrderDB = {
           cancelled_at: o.cancelled_at ?? null,
           cancellation_reason: o.cancel_reason ?? o.cancellation_reason ?? null,
         })
+        // Keep what the cloud has already collected, so the balance is right
+        // when this order is settled offline. Never drop local tenders the
+        // cloud does not hold yet.
+        if (Array.isArray(o.payments)) {
+          const cloudLegs = o.payments
+            .filter((p) => p.status === 'success' && toPaise(p.amount) > 0)
+            .map((p) => ({ id: p.id, method: p.method, amount: fromPaise(toPaise(p.amount)), cloud: true }))
+          const sumP = (legs) => legs.reduce((sum, leg) => sum + toPaise(leg.amount), 0)
+          const held = parseTenders(db.prepare(`SELECT payment_splits FROM orders WHERE id = ?`).get(o.id)?.payment_splits)
+          if (cloudLegs.length && sumP(cloudLegs) >= sumP(held)) {
+            db.prepare(`UPDATE orders SET payment_splits = ? WHERE id = ?`).run(JSON.stringify(cloudLegs), o.id)
+          }
+        }
         // Only replace items when the payload actually carries the array.
         // An explicit [] (split/merge emptied the ticket) must clear local
         // lines; an absent field (list endpoint) must preserve them.

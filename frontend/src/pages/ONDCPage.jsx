@@ -88,7 +88,7 @@ function OnboardingTab({ outletId }) {
     queryFn: () => api.get(`/ondc/profile?outlet_id=${outletId}`).then(r => r.data),
   });
 
-  const profile = data?.data;
+  const profile = data;
 
   const [form, setForm] = useState({});
   useEffect(() => {
@@ -631,7 +631,7 @@ function OrdersTab({ outletId }) {
     refetchInterval: 15000, // poll every 15s for new orders
   });
 
-  const orders = data?.data?.data || [];
+  const orders = Array.isArray(data) ? data : [];
   const pending = orders.filter(o => o.status === 'pending');
 
   const acceptMut = useMutation({
@@ -712,7 +712,7 @@ function AnalyticsTab({ outletId }) {
     queryFn: () => api.get(`/ondc/analytics?outlet_id=${outletId}`).then(r => r.data),
   });
 
-  const stats = data?.data || {};
+  const stats = data || {};
   const statusBreakdown = stats.status_breakdown || {};
   const bapBreakdown = stats.bap_breakdown || [];
 

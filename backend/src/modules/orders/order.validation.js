@@ -235,6 +235,13 @@ const syncOfflineOrdersSchema = Joi.object({
     total_amount: Joi.number().min(0).required(),
     payment_method: Joi.string().max(30).allow('', null),
     payment_note: Joi.string().max(500).allow('', null),
+    // Individual tenders taken on the device (split bill or part payments).
+    // `id` is the idempotency key, so a resent order never books one twice.
+    payment_splits: Joi.array().max(50).items(Joi.object({
+      id: Joi.string().max(60),
+      method: Joi.string().max(30).required(),
+      amount: Joi.number().precision(2).greater(0).required(),
+    }).options({ stripUnknown: true })).optional(),
     invoice_number: Joi.string().max(50).allow('', null),
     // Void snapshot (db-void-order) — the cancellation reason/time replayed on the
     // whole-order sync so the forward-merge can stamp cancel_reason/cancelled_at.

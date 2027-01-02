@@ -510,6 +510,15 @@ export function unsyncedOrders(outletId) {
 export const unsyncedCount = (outletId) => unsyncedOrders(outletId).length
   + (storage.get('outbox') || []).length;
 
+/** Tenders taken on this device, each with the id that stops double booking. */
+function offlineTenders(order) {
+  const legs = (order.payments || []).filter((p) => p.__offline).flatMap((p) => (
+    p.splits?.length
+      ? p.splits.map((s, i) => ({ id: `${p.id}:${i}`, method: s.method, amount: s.amount }))
+      : [{ id: p.id, method: p.method, amount: p.amount }]));
+  return legs.length ? legs : undefined;
+}
+
 /** Shape one local order into the backend /orders/sync v2 payload. */
 export function toSyncPayload(order) {
   const localCustomers = storage.get(`customers-local:${order.outlet_id}`) || [];
@@ -542,6 +551,7 @@ export function toSyncPayload(order) {
     total_amount: order.total_amount,
     payment_method: order.payment_method || undefined,
     payment_note: order.payment_note || undefined,
+    payment_splits: offlineTenders(order),
     invoice_number: order.invoice_number || undefined,
     cancel_reason: order.cancel_reason || undefined,
     cancelled_at: order.cancelled_at || undefined,

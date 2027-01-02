@@ -72,13 +72,15 @@ export default function KitchenDisplay() {
 
     // 3. Setup WebSockets
     const socket = io(`${SOCKET_URL}/kitchen`, {
+      auth: (cb) => cb({ token: localStorage.getItem('accessToken') }),
       query: { outlet_id: resolvedOutletId, station: station || undefined },
     });
 
-    socket.on('connect', () => setConnected(true));
+    socket.on('connect', () => {
+      setConnected(true);
+      socket.emit('join_station', { outletId: resolvedOutletId, station });
+    });
     socket.on('disconnect', () => setConnected(false));
-
-    socket.emit('join_station', { outletId: resolvedOutletId, station });
 
     socket.on('new_kot', (kot) => {
       // Dedupe: reconnect/replay must not duplicate a ticket.

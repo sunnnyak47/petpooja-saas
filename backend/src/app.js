@@ -142,7 +142,8 @@ app.get('/public/kitchen/*', (req, res) => {
    ------------------------------------------------------------------ */
 const { getDbClient } = require('./config/database');
 
-app.get('/health', async (req, res) => {
+// /api/health is what the web and desktop apps ping through the /api base URL.
+app.get(['/health', '/api/health'], async (req, res) => {
   // Default: DB ping (Render healthCheckPath). ?deep=1 adds ping latency,
   // Redis mode and Sentry state for operator triage. No secrets, ever.
   const deep = req.query.deep === '1';
@@ -1388,7 +1389,11 @@ async function startApp() {
     const { WebSocketServer } = require('ws');
     const jwt = require('jsonwebtoken');
 
-    const wss = new WebSocketServer({ server, path: '/ws' });
+    // noServer + explicit routing: with { server, path } the ws library answers
+    // 400 to EVERY other upgrade on this server, including /socket.io/, which
+    // corrupted Socket.io's websocket handshakes ("Invalid frame header").
+    const wss = new WebSocketServer({ noServer: true });
+    require('./socket/upgradeRouter').routeUpgrades(server, wss, '/ws');
 
     wss.on('connection', (ws, req) => {
       try {

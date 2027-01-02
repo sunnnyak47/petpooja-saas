@@ -101,6 +101,8 @@ function makeTx() {
       create: jest.fn(async ({ data }) => ({ ...data, id: 'pay-1' })),
       // Forward-merge checks for an existing tender before creating one.
       findFirst: jest.fn(async () => null),
+      // Tenders already booked for this order (none unless a test says so).
+      findMany: jest.fn(async () => []),
     },
     orderStatusHistory: { create: jest.fn(async ({ data }) => data) },
     table: { updateMany: jest.fn(async () => ({ count: 1 })) },
@@ -144,6 +146,44 @@ describe('syncOfflineOrders — v2 offline sync contract', () => {
     // Dedupe short-circuits before any write path.
     expect(mockTransaction).not.toHaveBeenCalled();
     expect(tx.order.create).not.toHaveBeenCalled();
+  });
+
+  describe('tenders collected on the device', () => {
+    const LEGS = [{ id: 'leg-a', method: 'cash', amount: 50 }, { id: 'leg-b', method: 'upi_razorpay', amount: 55 }];
+    const booked = () => tx.payment.create.mock.calls.map(([{ data }]) => [data.method, data.amount, data.transaction_id]);
+
+    test('a split bill books one payment per tender', async () => {
+      await orderService.syncOfflineOrders([baseOrder({ status: 'paid', payment_method: 'split', payment_splits: LEGS })], USER_ID);
+      expect(booked()).toEqual([['cash', 50, 'offline:leg-a'], ['upi', 55, 'offline:leg-b']]);
+    });
+
+    test('a part payment is booked while the order stays unpaid', async () => {
+      await orderService.syncOfflineOrders([baseOrder({ payment_splits: [LEGS[0]] })], USER_ID);
+      expect(booked()).toEqual([['cash', 50, 'offline:leg-a']]);
+      expect(tx.order.create.mock.calls[0][0].data.is_paid).toBe(false);
+    });
+
+    test('a resent order books only the tenders the cloud is missing', async () => {
+      mockOrderFindUnique.mockResolvedValue({
+        id: CLIENT_ID, order_number: 'X-1', status: 'confirmed', is_paid: false, grand_total: 105, outlet_id: OUTLET_ID,
+      });
+      tx.payment.findMany.mockResolvedValue([{ transaction_id: 'offline:leg-a' }]);
+      await orderService.syncOfflineOrders([baseOrder({ status: 'paid', payment_method: 'split', payment_splits: LEGS })], USER_ID);
+      expect(booked()).toEqual([['upi', 55, 'offline:leg-b']]);
+      expect(tx.order.update.mock.calls[0][0].data.is_paid).toBe(true);
+    });
+
+    test('tenders above the bill total are rejected and nothing is written', async () => {
+      const [r] = await orderService.syncOfflineOrders([baseOrder({ payment_splits: [{ method: 'cash', amount: 200 }] })], USER_ID);
+      expect(r).toMatchObject({ status: 'failed', error: expect.stringContaining('exceeds total_amount') });
+      expect(mockTransaction).not.toHaveBeenCalled();
+    });
+
+    test('the API contract keeps the tenders', () => {
+      const { value, error } = syncOfflineOrdersSchema.validate({ orders: [baseOrder({ payment_splits: LEGS })] });
+      expect(error).toBeUndefined();
+      expect(value.orders[0].payment_splits).toEqual(LEGS);
+    });
   });
 
   test('financial trust (IN): client cgst/sgst/tax persisted verbatim — prices never re-derived', async () => {

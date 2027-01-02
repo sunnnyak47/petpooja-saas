@@ -762,6 +762,50 @@ async function getCurrentUser(userId) {
 }
 
 /**
+ * Billing identity of the signed-in outlet: what a terminal needs to print a
+ * correct bill with no internet (address, tax registration, region, rate).
+ * @param {string|null} outletId - Outlet the session is scoped to
+ * @returns {Promise<object|null>} Outlet details, or null when there is none
+ */
+async function getSessionOutlet(outletId) {
+  if (!outletId) return null;
+  try {
+    const outlet = await getDbClient().outlet.findFirst({
+      where: { id: outletId, is_deleted: false },
+      select: {
+        id: true, name: true, code: true, address_line1: true, address_line2: true,
+        city: true, state: true, pincode: true, country: true, phone: true,
+        gstin: true, fssai_number: true, abn: true, currency: true, timezone: true, logo_url: true,
+        head_office: {
+          select: {
+            country_code: true, region: true, currency: true, gstin: true, abn: true,
+            gst_inclusive: true, default_gst_slab: true, logo_url: true,
+          },
+        },
+      },
+    });
+    if (!outlet) return null;
+    const { head_office: ho, ...rest } = outlet;
+    const slab = ho?.default_gst_slab == null ? NaN : Number.parseFloat(ho.default_gst_slab);
+    const isAU = rest.country === 'Australia' || rest.currency === 'AUD' || ho?.region === 'AU';
+    return {
+      ...rest,
+      address: [rest.address_line1, rest.address_line2].filter(Boolean).join(', ') || null,
+      gstin: rest.gstin || ho?.gstin || null,
+      abn: rest.abn || ho?.abn || null,
+      logo_url: rest.logo_url || ho?.logo_url || null,
+      country_code: isAU ? 'AU' : (ho?.country_code || 'IN'),
+      region: isAU ? 'AU' : (ho?.region || 'IN'),
+      gst_inclusive: isAU ? true : Boolean(ho?.gst_inclusive),
+      gst_rate: isAU ? 10 : (Number.isFinite(slab) ? slab : 5),
+    };
+  } catch (error) {
+    logger.error('Get session outlet failed', { error: error.message, outletId });
+    throw error;
+  }
+}
+
+/**
  * Initiates a password reset flow via email.
  * @param {string} email - User email
  * @returns {Promise<{message: string}>}
@@ -930,6 +974,7 @@ module.exports = {
   verifyOTP,
   resetPassword,
   getCurrentUser,
+  getSessionOutlet,
   initiateEmailReset,
   resetPasswordByToken,
   changeOwnPassword,

@@ -335,6 +335,7 @@ export default function SettingsPage() {
                 <option value="Australia/Perth">AWST — Perth (UTC+8)</option>
                 <option value="Australia/Adelaide">ACST — Adelaide (UTC+9:30)</option>
                 <option value="Australia/Darwin">ACST — Darwin</option>
+                <option value="Australia/Hobart">AEST — Hobart</option>
               </select>
             </Field>
 

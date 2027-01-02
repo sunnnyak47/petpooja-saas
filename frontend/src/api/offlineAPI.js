@@ -24,6 +24,19 @@ const IS_ELECTRON = typeof window !== 'undefined' && !!window.electron
 // HELPERS
 // ─────────────────────────────────────
 /**
+ * Rows from a list endpoint. lib/api already unwraps the HTTP body, so the
+ * payload is `res.data`; some endpoints nest it once more under a named key.
+ * @param {object} res - API body { success, data, meta }
+ * @param {string} [key] - named collection, e.g. 'items'
+ * @returns {Array}
+ */
+const listOf = (res, key) => {
+  const d = res?.data
+  if (Array.isArray(d)) return d
+  return d?.data || (key && d?.[key]) || []
+}
+
+/**
  * Invokes an Electron IPC channel from the renderer.
  * @param {string} channel
  * @param {...any} args
@@ -255,7 +268,7 @@ export const hybridAPI = {
           api.get('/menu/categories', { params: { outlet_id: outletId } }),
           api.get('/menu/items', { params: { outlet_id: outletId, limit: 5000 } }),
         ]);
-        const menu = { categories: catRes.data?.data || [], items: itemRes.data?.data || [] };
+        const menu = { categories: listOf(catRes, 'categories'), items: listOf(itemRes, 'items') };
         store.cacheMenu(outletId, menu);
         return menu;
       } catch (err) { if (!isNetworkError(err)) throw err; }
@@ -277,7 +290,7 @@ export const hybridAPI = {
     if (!isOfflineMode()) {
       try {
         const res = await api.get('/orders/tables', { params: { outlet_id: outletId } });
-        const tables = res.data?.data || [];
+        const tables = listOf(res, 'tables');
         store.cacheTables(outletId, tables);
         return tables;
       } catch (err) { if (!isNetworkError(err)) throw err; }
@@ -320,7 +333,7 @@ export const hybridAPI = {
                    () => store.getOrderByTable(tableId, outletId));
     }
     const res = await api.get('/orders', { params: { table_id: tableId, outlet_id: outletId, status: 'active' } });
-    return res.data?.data?.[0] || null;
+    return listOf(res, 'orders')[0] || null;
   },
 
   async addOrderItem(itemData) {
@@ -389,18 +402,16 @@ export const hybridAPI = {
     }
     return local(async () => {
       const isTerminal = ['card', 'upi', 'eftpos', 'card_pine_labs', 'upi_razorpay'].includes(method);
-      const orderBefore = await invoke('db-get-order', orderId).catch(() => null);
-      await invoke('db-update-order-status', orderId, 'paid', {
-        payment_method: method,
-        payment_note: paymentData.payment_note || paymentData.note
+      const result = await invoke('db-record-payment', orderId, {
+        method,
+        amount: paymentData.amount,
+        splits,
+        tip: paymentData.tip ?? paymentData.tip_amount ?? null,
+        note: paymentData.payment_note || paymentData.note
           || (isTerminal ? 'offline_captured_on_terminal' : null),
-        payment_splits: splits.length ? JSON.stringify(splits) : null,
-        tip_amount: paymentData.tip ?? paymentData.tip_amount ?? null,
-        paid_at: new Date().toISOString(),
       });
-      if (orderBefore?.table_id) await invoke('db-update-table-status', orderBefore.table_id, 'available');
       if (method === 'cash') window.electron.openCashDrawer?.().catch(() => {});
-      return { success: true, closed: true, balance_due: 0, __offline: true };
+      return { ...result, __offline: true };
     }, () => store.processPayment(orderId, { ...paymentData, method }));
   },
 
@@ -468,7 +479,7 @@ export const hybridAPI = {
     }
     try {
       const res = await api.get('/orders', { params: { outlet_id: outletId, ...filters } });
-      const rows = res.data?.data || [];
+      const rows = listOf(res, 'orders');
       rows.forEach((o) => store.seedOrder(o));
       const localPending = store.unsyncedOrders(outletId);
       const seen = new Set(rows.map((o) => o.id));
@@ -487,8 +498,7 @@ export const hybridAPI = {
     }
     try {
       const res = await api.get('/customers', { params: { outlet_id: outletId, search: query } });
-      const data = res.data?.data;
-      const rows = Array.isArray(data) ? data : (data?.customers || []);
+      const rows = listOf(res, 'customers');
       if (rows.length) store.cacheCustomers(outletId, rows);
       return rows;
     } catch (err) {
@@ -541,7 +551,7 @@ export const hybridAPI = {
       api.get('/menu/categories', { params: { outlet_id: outletId } }),
       api.get('/menu/items', { params: { outlet_id: outletId, limit: 5000 } }),
     ]);
-    const menu = { categories: catRes.data?.data || [], items: itemRes.data?.data || [] };
+    const menu = { categories: listOf(catRes, 'categories'), items: listOf(itemRes, 'items') };
     store.cacheMenu(outletId, menu);
     cachedOutlet(outletId);
     if (hasDesktopBridge()) await invoke('db-save-menu-sync', menu.categories, menu.items).catch(() => {});
@@ -550,7 +560,7 @@ export const hybridAPI = {
 
   async syncTablesFromCloud(outletId) {
     const res = await api.get('/orders/tables', { params: { outlet_id: outletId } });
-    const tables = res.data?.data || [];
+    const tables = listOf(res, 'tables');
     store.cacheTables(outletId, tables);
     if (hasDesktopBridge()) await invoke('db-save-tables-sync', tables).catch(() => {});
     return tables;

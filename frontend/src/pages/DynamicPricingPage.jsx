@@ -473,7 +473,7 @@ function LivePricesTab({ outletId }) {
     refetchInterval: 60000,
   });
 
-  const live = data?.data || {};
+  const live = data || {};
   const priceMap = Object.values(live.price_map || {});
   const affected = priceMap.filter(p => p.saving !== 0);
   const ctx = live.context || {};
@@ -603,7 +603,7 @@ function AnalyticsTab({ outletId }) {
     queryFn: () => api.get(`/pricing/analytics?outlet_id=${outletId}`).then(r => r.data),
   });
 
-  const stats = data?.data || {};
+  const stats = data || {};
   const byRule = stats.by_rule || [];
 
   return (

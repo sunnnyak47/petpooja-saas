@@ -70,7 +70,7 @@ function loadRazorpay() {
 export default function PaymentModal({
   isOpen,
   onClose,
-  amount,            // number — grand total
+  amount: rawAmount, // amount to collect; API decimals arrive as strings
   orderId,
   orderNumber,
   customer,
@@ -78,6 +78,7 @@ export default function PaymentModal({
   canSplit,          // bool — show the "Split bill" entry
   onSplit,           // () => void — hand off to the split flow
 }) {
+  const amount = Number(rawAmount) || 0;
   const { format, symbol, locale } = useCurrency();
   const userRegion = useRegion();
   const isAU = userRegion === 'AU';

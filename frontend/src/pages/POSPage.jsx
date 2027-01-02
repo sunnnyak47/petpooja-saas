@@ -2,12 +2,12 @@ import { useState, useMemo, useEffect, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useSelector, useDispatch } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { io } from 'socket.io-client';
-import api, { SOCKET_URL } from '../lib/api';
+import { connectOutletSocket } from '../lib/socket';
+import api from '../lib/api';
 import { errorMessage } from '../lib/errorMessage';
 import hybridAPI, { isNetworkError } from '../api/offlineAPI';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { useCurrency } from '../hooks/useCurrency';
+import { useCurrency, trimAmount } from '../hooks/useCurrency';
 import { useRegion } from '../hooks/useRegion';
 import { useMenuItems } from '../hooks/queries/useMenuItems';
 import { AU_TAG_MAP } from '../constants/dietaryTags';
@@ -25,7 +25,7 @@ import {
   Phone, ChevronDown, Keyboard, Globe,
 } from 'lucide-react';
 import TableGrid from '../components/POS/TableGrid';
-import useVoiceOrder, { VOICE_LANGUAGES, saveVoiceSettings } from '../hooks/useVoiceOrder';
+import useVoiceOrder, { VOICE_LANGUAGES, loadVoiceSettings, saveVoiceSettings } from '../hooks/useVoiceOrder';
 import Modal from '../components/Modal';
 import VoiceConfirmModal from '../components/Voice/VoiceConfirmModal';
 import ModifierModal from '../components/POS/ModifierModal';
@@ -59,13 +59,8 @@ export default function POSPage() {
   const [viewMode, setViewMode] = useState('menu'); // 'menu' or 'tables'
   const [voiceText, setVoiceText] = useState('');
   const [showVoiceInput, setShowVoiceInput] = useState(false);
-  // Initial language: persisted Voice POS setting, else en-IN
-  const [voiceLang, setVoiceLang] = useState(() => {
-    try {
-      const s = JSON.parse(localStorage.getItem('msrm_voice_settings') || '{}');
-      return s.language || 'en-IN';
-    } catch { return 'en-IN'; }
-  });
+  // Initial language: persisted Voice POS setting, else the outlet's region
+  const [voiceLang, setVoiceLang] = useState(() => loadVoiceSettings().language);
   const [selectedAreaId, setSelectedAreaId] = useState(null);
   
   // UI states
@@ -489,16 +484,8 @@ export default function POSPage() {
   useEffect(() => {
     if (!outletId || !isOnline) return;
     // Connect to /orders namespace (only when online)
-    const socket = io(`${SOCKET_URL}/orders`, {
-      auth: { token: localStorage.getItem('accessToken') },
-      transports: ['websocket'],
-      withCredentials: true
-    });
+    const socket = connectOutletSocket('/orders', outletId);
 
-    // Join outlet room only after connection is established
-    socket.on('connect', () => {
-      socket.emit('join_outlet', outletId);
-    });
 
     // Listen for table status changes
     socket.on('table_status_change', (data) => {
@@ -1794,7 +1781,7 @@ export default function POSPage() {
                         {item.short_code && <span className="text-[10px] px-1 rounded font-mono" style={{ background: 'var(--bg-hover)', color: 'var(--text-secondary)' }}>{item.short_code}</span>}
                       </div>
                       <div className="flex gap-1">
-                        {item.is_bestseller && <Star className="w-3 h-3 text-warning-400 fill-warning-400" />}
+                        {Boolean(item.is_bestseller) && <Star className="w-3 h-3 text-warning-400 fill-warning-400" />}
                       </div>
                     </div>
                     {isOOS && (
@@ -1808,7 +1795,7 @@ export default function POSPage() {
                         <AlertCircle className="w-3 h-3" /> No price set
                       </p>
                     ) : (
-                      <p className="text-base font-bold" style={{ color: 'var(--accent)' }}>{symbol}{Number(item.base_price).toFixed(0)}</p>
+                      <p className="text-base font-bold" style={{ color: 'var(--accent)' }}>{symbol}{trimAmount(item.base_price)}</p>
                     )}
                   </button>
                 );
@@ -1977,7 +1964,7 @@ export default function POSPage() {
                      <span key={ai} className="text-[9px] text-brand-400 bg-brand-500/10 px-1 rounded">+{a.name} (x{a.quantity})</span>
                    ))}
                 </div>
-                <p className="text-xs text-surface-500 mt-0.5">{symbol}{(Number(item.base_price) + (item.variant_price || 0)).toFixed(0)} × {item.quantity}</p>
+                <p className="text-xs text-surface-500 mt-0.5">{symbol}{trimAmount((Number(item.base_price) + (item.variant_price || 0)))} × {item.quantity}</p>
               </div>
               <div className="flex items-center gap-1">
                 <button aria-label={`Decrease quantity of ${item.name}`} onClick={() => dispatch(updateCartQuantity({ index: i, quantity: item.quantity - 1 }))} className="w-6 h-6 rounded bg-surface-700 text-surface-300 hover:bg-surface-600 flex items-center justify-center"><Minus className="w-3 h-3" /></button>
@@ -1985,7 +1972,7 @@ export default function POSPage() {
                 <button aria-label={`Increase quantity of ${item.name}`} onClick={() => dispatch(updateCartQuantity({ index: i, quantity: item.quantity + 1 }))} className="w-6 h-6 rounded bg-surface-700 text-surface-300 hover:bg-surface-600 flex items-center justify-center"><Plus className="w-3 h-3" /></button>
               </div>
               <p className={`text-sm font-semibold w-16 text-right ${isCompMode ? 'text-success-500 line-through' : 'text-white'}`}>
-                {symbol}{((Number(item.base_price || 0) + Number(item.variant_price || 0)) * item.quantity).toFixed(0)}
+                {symbol}{trimAmount(((Number(item.base_price || 0) + Number(item.variant_price || 0)) * item.quantity))}
               </p>
             </div>
           ))}

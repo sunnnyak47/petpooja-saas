@@ -41,7 +41,7 @@ function CreateIndentModal({ isOpen, onClose, outlets, onSuccess }) {
 
   const { data: inventoryItems = [] } = useQuery({
     queryKey: ['ck-inventory', ckOutletId],
-    queryFn: () => ckOutletId ? api.get(`/ck/inventory/${ckOutletId}`).then(r => r.data.data) : [],
+    queryFn: () => ckOutletId ? api.get(`/ck/inventory/${ckOutletId}`).then(r => r.data || []) : [],
     enabled: !!ckOutletId,
   });
 
@@ -448,7 +448,7 @@ export default function CentralKitchenPage() {
   // Fetch outlets
   const { data: outlets = [] } = useQuery({
     queryKey: ['ck-outlets'],
-    queryFn: () => api.get('/ck/outlets').then(r => r.data.data || []),
+    queryFn: () => api.get('/ck/outlets').then(r => r.data || []),
   });
 
   // Fetch indents
@@ -459,7 +459,7 @@ export default function CentralKitchenPage() {
       if (tab === 'ck') { params.set('role', 'ck'); params.set('outlet_id', outletId); }
       else params.set('outlet_id', outletId);
       if (statusFilter !== 'all') params.set('status', statusFilter);
-      return api.get(`/ck/indents?${params}`).then(r => r.data.data || []);
+      return api.get(`/ck/indents?${params}`).then(r => r.data || []);
     },
     enabled: !!outletId,
     refetchInterval: 30000,

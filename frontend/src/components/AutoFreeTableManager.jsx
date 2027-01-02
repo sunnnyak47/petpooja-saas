@@ -10,8 +10,8 @@
  */
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useSelector } from 'react-redux';
-import { io } from 'socket.io-client';
-import api, { SOCKET_URL } from '../lib/api';
+import { connectOutletSocket } from '../lib/socket';
+import api from '../lib/api';
 import { Clock, Users, UtensilsCrossed, X, Pause, Play, Check } from 'lucide-react';
 
 // Snooze presets — must mirror backend PRESET_MINUTES.
@@ -43,8 +43,7 @@ export default function AutoFreeTableManager() {
   // ── Socket: receive schedule / update / freed events ───────────────────────
   useEffect(() => {
     if (!outletId || !token || !enabled) return;
-    const socket = io(`${SOCKET_URL}/orders`, { auth: { token }, transports: ['websocket'] });
-    socket.on('connect', () => socket.emit('join_outlet', outletId));
+    const socket = connectOutletSocket('/orders', outletId);
 
     socket.on('table:auto_free_scheduled', (d) => {
       if (!d?.table_id) return;

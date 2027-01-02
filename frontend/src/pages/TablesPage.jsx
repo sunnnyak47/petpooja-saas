@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector, useDispatch } from 'react-redux';
-import api, { SOCKET_URL } from '../lib/api';
+import api from '../lib/api';
 import { offlineWrite } from '../lib/offlineMutate';
 import toast from 'react-hot-toast';
 import Modal from '../components/Modal';
@@ -15,8 +15,8 @@ import {
 } from 'lucide-react';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { io } from 'socket.io-client';
-import { useCurrency } from '../hooks/useCurrency';
+import { connectOutletSocket } from '../lib/socket';
+import { useCurrency, trimAmount } from '../hooks/useCurrency';
 
 /* ─── constants ─────────────────────────────────────── */
 const STATUS_CFG = {
@@ -140,8 +140,7 @@ export default function TablesPage() {
   /* ── socket live updates (view mode only) ── */
   useEffect(() => {
     if (!outletId || editMode) return;
-    const s = io(`${SOCKET_URL}/orders`, { auth: { token: localStorage.getItem('accessToken') }, transports: ['websocket'], withCredentials: true });
-    s.emit('join_outlet', outletId);
+    const s = connectOutletSocket('/orders', outletId);
     s.on('table_status_change', () => qc.invalidateQueries({ queryKey: ['tables', outletId] }));
     s.on('table:cleaning_reminder_set', () => qc.invalidateQueries({ queryKey: ['tables', outletId] }));
     return () => s.disconnect();
@@ -1325,7 +1324,7 @@ export default function TablesPage() {
                               <ElapsedTimer timestamp={order.created_at} />
                             </span>
                             <span style={{ fontSize: 11, fontWeight: 700, color: '#fff' }}>
-                              {symbol}{Number(order.grand_total || 0).toFixed(0)}
+                              {symbol}{trimAmount(order.grand_total || 0)}
                             </span>
                           </div>
                         )}

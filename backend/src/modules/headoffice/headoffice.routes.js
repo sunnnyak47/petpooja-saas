@@ -4,6 +4,7 @@
  */
 
 const express = require('express');
+const { isValidTimezone } = require('../../utils/timezone');
 const router = express.Router();
 const hoService = require('./headoffice.service');
 const { authenticate } = require('../../middleware/auth.middleware');
@@ -397,6 +398,24 @@ router.get('/settings', authenticate, async (req, res, next) => {
         ? Number(r.setting_value)
         : r.setting_value;
     });
+    // Outlet-record fields the Settings form edits: the record is the source of
+    // truth. Without this the form loaded them blank after onboarding, and the
+    // first Save wiped the outlet's ABN/GSTIN/address/timezone.
+    if (!section) {
+      const outlet = await prisma.outlet.findUnique({
+        where: { id: outlet_id },
+        select: {
+          name: true, abn: true, gstin: true, fssai_number: true, address_line1: true, address_line2: true,
+          city: true, state: true, pincode: true, phone: true, timezone: true,
+        },
+      });
+      if (outlet) {
+        const { name, ...fields } = outlet;
+        result.outlet_name = name;
+        for (const [key, value] of Object.entries(fields)) result[key] = value ?? '';
+      }
+    }
+
     // Cashier/waiter/kitchen may read POS behaviour settings (service charge,
     // table rules, UPI VPA) but never secrets. Before Batch 6 the whole
     // endpoint was owner/manager-only, so the POS settings query 403'd for
@@ -451,6 +470,8 @@ router.put('/settings', authenticate, hasRole('super_admin', 'owner', 'manager')
     if ('state'         in settings) outletPatch.state         = settings.state || null;
     if ('pincode'       in settings) outletPatch.pincode       = settings.pincode || null;
     if ('phone'         in settings) outletPatch.phone         = settings.phone || null;
+    // Reports and EOD read the business day from outlet.timezone.
+    if (isValidTimezone(settings.timezone)) outletPatch.timezone = settings.timezone;
     if (Object.keys(outletPatch).length) {
       await prisma.outlet.update({ where: { id: outlet_id }, data: outletPatch });
     }

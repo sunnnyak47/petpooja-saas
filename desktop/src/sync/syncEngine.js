@@ -5,6 +5,12 @@ const {
 } = require('../database/localDB')
 const { BrowserWindow } = require('electron')
 
+// Long enough for a cold backend start, short enough that a dead connection
+// cannot hold the single-flight sync cycle open forever.
+const REQUEST_TIMEOUT_MS = 90 * 1000
+const fetch = (url, options = {}) =>
+  globalThis.fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), ...options })
+
 const DEFAULT_API_URL = 'https://petpooja-saas.onrender.com/api'
 
 /**
@@ -35,7 +41,7 @@ const money = (v) => fromPaise(toPaise(v))
  * incrementing the dead-letter counter for it parks healthy orders during
  * a backend incident.
  */
-const PERMANENT_SYNC_ERROR = /outlet not found|outlet not in scope|different outlet|discount_amount exceeds|exceeds tax_amount|invalid item|item total_price|items do not sum|subtotal but no items|does not reconcile|paid order total cannot|payment_method|cannot be recorded|loyalty_points|is in the future|offline sync window|invoice_number already used|locked EOD|invalid (subtotal|tax_amount|discount_amount|total_amount|service_charge|created_at|paid_at|billed_at)/i
+const PERMANENT_SYNC_ERROR = /outlet not found|outlet not in scope|different outlet|discount_amount exceeds|collected exceeds|exceeds tax_amount|invalid item|item total_price|items do not sum|subtotal but no items|does not reconcile|paid order total cannot|payment_method|cannot be recorded|loyalty_points|is in the future|offline sync window|invoice_number already used|locked EOD|invalid (subtotal|tax_amount|discount_amount|total_amount|service_charge|created_at|paid_at|billed_at)/i
 
 // Exponential backoff schedule for failed sync cycles (ms): 30s → 60s → 120s, capped at 300s
 const RETRY_BASE_MS = 30 * 1000
@@ -400,8 +406,11 @@ class SyncEngine {
     if (order.payment_splits) {
       try {
         const parsed = JSON.parse(order.payment_splits)
-        if (Array.isArray(parsed) && parsed.length) {
-          splits = parsed.map((leg) => ({
+        // Tenders mirrored from the cloud are already booked there.
+        const own = Array.isArray(parsed) ? parsed.filter((leg) => !leg.cloud) : []
+        if (own.length) {
+          splits = own.map((leg) => ({
+            id: leg.id,
             method: String(leg.method || 'cash'),
             amount: money(leg.amount),
           }))

@@ -65,13 +65,14 @@ export function useRealtimeOrders() {
     }
 
     (async () => {
-      const token = await getAccessToken();
       if (cancelled) return;
 
       socket = io(`${API_ORIGIN}/orders`, {
-        // The socket auth middleware is backward-compatible: a token authenticates
-        // the connection; without one it still joins the (public) outlet room.
-        auth: token ? { token } : undefined,
+        // The server requires a valid token; resolve it on every (re)connect so
+        // a refreshed token is picked up after the old one expires.
+        auth: (cb) => {
+          getAccessToken().then((token) => cb({ token })).catch(() => cb({}));
+        },
         // Start on HTTP long-polling then upgrade to websocket. VERIFIED against
         // prod: a direct websocket handshake to the Render-hosted /orders
         // namespace times out, but the polling→upgrade path connects reliably —

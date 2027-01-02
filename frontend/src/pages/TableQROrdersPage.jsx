@@ -7,10 +7,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
-import { io } from 'socket.io-client';
-import api, { SOCKET_URL } from '../lib/api';
+import { connectOutletSocket } from '../lib/socket';
+import api from '../lib/api';
 import toast from 'react-hot-toast';
-import { useCurrency } from '../hooks/useCurrency';
+import { useCurrency, trimAmount } from '../hooks/useCurrency';
 import {
   QrCode, Check, X, Clock, UtensilsCrossed, User, ShoppingBag,
   BellRing, Volume2, VolumeX, RefreshCw, AlertTriangle, Timer
@@ -125,11 +125,7 @@ export default function TableQROrdersPage() {
    */
   useEffect(() => {
     if (!outletId || !token) return;
-    const socket = io(`${SOCKET_URL}/orders`, {
-      auth: { token },
-      transports: ['websocket'],
-    });
-    socket.on('connect', () => socket.emit('join_outlet', outletId));
+    const socket = connectOutletSocket('/orders', outletId);
     socket.on('new_online_order', () => {
       queryClient.invalidateQueries({ queryKey: ['qr-pending-orders'] });
     });
@@ -287,7 +283,7 @@ export default function TableQROrdersPage() {
                       <span className="text-white font-bold">{item.quantity} ×</span>
                       <span className="text-surface-300">{item.name}</span>
                     </div>
-                    <span className="text-surface-500 font-mono text-xs">{symbol}{Number(item.item_total || 0).toFixed(0)}</span>
+                    <span className="text-surface-500 font-mono text-xs">{symbol}{trimAmount(item.item_total || 0)}</span>
                   </div>
                 ))}
               </div>

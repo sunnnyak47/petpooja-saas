@@ -11,12 +11,13 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
-import { io } from 'socket.io-client';
-import api, { SOCKET_URL } from '../lib/api';
+import { connectOutletSocket } from '../lib/socket';
+import { orderBalance } from '../lib/orderBalance';
+import api from '../lib/api';
 import hybridAPI, { isNetworkError } from '../api/offlineAPI';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import toast from 'react-hot-toast';
-import { useCurrency } from '../hooks/useCurrency';
+import { useCurrency, trimAmount } from '../hooks/useCurrency';
 import { useMenuItems } from '../hooks/queries/useMenuItems';
 import { qk } from '../lib/queryKeys';
 
@@ -167,7 +168,7 @@ function AddKOTModal({ isOpen, onClose, order, outletId, onSuccess }) {
                   className="text-left p-3 border rounded-xl transition-all group" style={{ background: "var(--bg-hover)", borderColor: "var(--border)" }}
                 >
                   <p className="text-xs font-semibold text-white group-hover:text-brand-400 truncate">{item.name}</p>
-                  <p className="text-brand-400 font-bold text-sm mt-1">{symbol}{Number(item.base_price).toFixed(0)}</p>
+                  <p className="text-brand-400 font-bold text-sm mt-1">{symbol}{trimAmount(item.base_price)}</p>
                 </button>
               ))}
             </div>
@@ -184,7 +185,7 @@ function AddKOTModal({ isOpen, onClose, order, outletId, onSuccess }) {
               <div key={p.menu_item_id} className="flex items-center justify-between rounded-lg px-2 py-1.5" style={{ background: "var(--bg-hover)" }}>
                 <div className="min-w-0 flex-1">
                   <p className="text-xs text-white truncate font-medium">{p.name}</p>
-                  <p className="text-[10px] text-brand-400">x{p.quantity} · {symbol}{(p.price * p.quantity).toFixed(0)}</p>
+                  <p className="text-[10px] text-brand-400">x{p.quantity} · {symbol}{trimAmount((p.price * p.quantity))}</p>
                 </div>
                 <button onClick={() => removeItem(p.menu_item_id)} className="ml-2 text-surface-500 hover:text-red-400 transition-colors">
                   <X className="w-3.5 h-3.5" />
@@ -195,7 +196,7 @@ function AddKOTModal({ isOpen, onClose, order, outletId, onSuccess }) {
 
           {pendingItems.length > 0 && (
             <div className="py-2 border-t mt-2" style={{ borderColor: "var(--border)" }}>
-              <p className="text-xs text-surface-400 text-center">{symbol}{subtotal.toFixed(0)} subtotal</p>
+              <p className="text-xs text-surface-400 text-center">{symbol}{trimAmount(subtotal)} subtotal</p>
             </div>
           )}
 
@@ -362,9 +363,8 @@ export default function RunningOrdersPage() {
 
   useEffect(() => {
     if (!outletId || !isOnline) return;
-    const socket = io(`${SOCKET_URL}/orders`, { auth: { token: localStorage.getItem('accessToken') }, transports: ['websocket'], withCredentials: true });
+    const socket = connectOutletSocket('/orders', outletId);
 
-    socket.on('connect', () => socket.emit('join_outlet', outletId));
 
     const refresh = () => queryClient.invalidateQueries({ queryKey: ['running-orders'] });
 
@@ -851,27 +851,45 @@ export default function RunningOrdersPage() {
             <PaymentModal
               isOpen={true}
               onClose={closeModal}
-              amount={selectedOrder.grand_total || selectedOrder.total || 0}
+              amount={orderBalance(selectedOrder).due}
               orderId={selectedOrder.id}
               orderNumber={selectedOrder.order_number}
               customer={selectedOrder.customer || null}
-              onSuccess={async (method, paidAmount, razorpayId) => {
+              onSuccess={async (method, paidAmount, reference, meta) => {
+                const isPart = method === 'part';
+                const tender = isPart
+                  ? (meta?.partMethod || 'cash')
+                  : ({ upi: 'upi_razorpay', card: 'card_pine_labs' }[method] || method);
+                const payOffline = () => hybridAPI.processPayment(selectedOrder.id, {
+                  method: isPart ? tender : method, amount: paidAmount,
+                });
+                let result;
                 if (!isOnline) {
-                  await hybridAPI.processPayment(selectedOrder.id, { method, amount: paidAmount });
+                  result = await payOffline();
                 } else {
                   try {
-                    await api.post(`/orders/${selectedOrder.id}/payment`, {
-                      method,
+                    const res = await api.post(`/orders/${selectedOrder.id}/${isPart ? 'tender' : 'payment'}`, {
+                      method: tender,
                       amount: paidAmount,
-                      razorpay_payment_id: razorpayId,
+                      // Only real Razorpay ids are verified with the gateway;
+                      // terminal references are kept for reconciliation.
+                      ...(String(reference || '').startsWith('pay_')
+                        ? { razorpay_payment_id: reference }
+                        : { transaction_id: reference || undefined }),
                     });
+                    result = res?.data;
                   } catch (e) {
                     // Stale-online guard: a network failure on desktop records the
                     // payment locally instead of blocking collection.
-                    if (isNetworkError(e)) {
-                      await hybridAPI.processPayment(selectedOrder.id, { method, amount: paidAmount });
-                    } else { throw e; }
+                    if (!isNetworkError(e)) throw e;
+                    result = await payOffline();
                   }
+                }
+                if (isPart && result && !result.closed) {
+                  toast.success(`Part payment recorded. ${format(result.balance_due)} still due`);
+                  closeModal();
+                  invalidateOrderQueries();
+                  return;
                 }
                 toast.success('Payment recorded');
                 closeModal();

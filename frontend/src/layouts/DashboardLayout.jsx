@@ -3,10 +3,9 @@ import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { useCurrency } from '../hooks/useCurrency';
 import { useRegion } from '../hooks/useRegion';
-import { io } from 'socket.io-client';
+import { connectOutletSocket } from '../lib/socket';
 import { logout, updateUser } from '../store/slices/authSlice';
 import api from '../lib/api';
-import { SOCKET_URL } from '../lib/api';
 import { useTheme } from '../themes/ThemeContext';
 import {
   LayoutDashboard, ShoppingCart, ClipboardList, UtensilsCrossed,
@@ -131,7 +130,6 @@ const ownerNav = [
   { path: '/delivery',          label: 'Own Delivery',     icon: Truck, feature: 'payments' },
   { path: '/86-board',          label: '86 Board',         icon: CircleSlash, feature: 'menu' },
   { path: '/channel-analytics', label: 'Channel Analytics', icon: PieChart, feature: 'reports' },
-  { path: '/chain-health',     label: 'Health Score',     icon: HeartPulse },
 
   // ── Finance: accounting suite + billing ──
   ...financeSection,
@@ -272,10 +270,7 @@ export default function DashboardLayout() {
 
   useEffect(() => {
     if (!user?.outlet_id || !token) return;
-    const socket = io(`${SOCKET_URL}/orders`, {
-      auth: { token }, transports: ['websocket'],
-    });
-    socket.on('connect', () => socket.emit('join_outlet', user.outlet_id));
+    const socket = connectOutletSocket('/orders', user.outlet_id);
     socket.on('new_online_order', (d) => setPendingOrders((p) => [...p, d]));
     socket.on('new_online_order_cleared', (d) =>
       setPendingOrders((p) => p.filter((o) =>
@@ -307,7 +302,11 @@ export default function DashboardLayout() {
       return next && !next.section;
     });
   })();
-  const showWizard = user?.role === 'owner' && user?.head_office && !(user?.head_office?.setup_completed);
+  // One setup surface at a time: the full onboarding page, else the quick
+  // wizard, else the product-tour welcome.
+  const onOnboarding = location.pathname === '/onboarding';
+  const needsSetup = user?.role === 'owner' && user?.head_office && !(user?.head_office?.setup_completed);
+  const showWizard = needsSetup && !onOnboarding;
   const outletName = user?.outlet?.name || 'MSRM';
   // Sidebar branding: a chain's own name/logo for tenant users; platform default for super_admin.
   const brandName = user?.role === 'super_admin' ? 'MSRM' : (user?.head_office?.name || 'MSRM');
@@ -605,7 +604,7 @@ export default function DashboardLayout() {
       <AutoFreeTableManager />
     </div>
     <TourAutoRunner />
-    <WelcomeModal />
+    {!needsSetup && !onOnboarding && <WelcomeModal />}
     <AssistantPanel />
     </TourProvider>
   );

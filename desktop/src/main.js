@@ -560,6 +560,15 @@ function setupIPC() {
     nextOfflineInvoiceNumber, getDeviceId,
   } = require('./database/localDB')
 
+  // The sync engine reads its server from SettingsDB. Mirror the shell config
+  // on every start: it used to be copied only when set-config ran, so a shell
+  // configured for another server still synced against production.
+  try {
+    SettingsDB.set('api_url', store.get('apiUrl') || null)
+  } catch (err) {
+    console.error('[main] could not mirror apiUrl for sync:', err.message)
+  }
+
   // Return full config store
   ipcMain.handle('get-config', () => store.store)
 
@@ -772,6 +781,11 @@ function setupIPC() {
   ipcMain.handle('db-update-order-status', (_, orderId, status, extra) => {
     OrderDB.updateStatus(orderId, status, extra)
     return true
+  })
+
+  /** Record a full, split or part payment; returns the remaining balance. */
+  ipcMain.handle('db-record-payment', (_, orderId, payment) => {
+    return OrderDB.recordPayment(orderId, payment)
   })
 
   // ── LOCAL DB: OFFLINE POS ACTIONS ─────────────────────────────

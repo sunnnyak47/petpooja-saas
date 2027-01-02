@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useSelector } from 'react-redux';
+import { useDispatch, useSelector } from 'react-redux';
+import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import api from '../lib/api';
+import { updateUser } from '../store/slices/authSlice';
 import {
   Building2, Store, UtensilsCrossed, Users, Settings, Zap, Rocket,
   CheckCircle2, ChevronRight, ChevronLeft, Plus, Trash2, Loader2,
@@ -424,6 +426,10 @@ function Step3({ data, onChange, country }) {
         price: item.price || 0,
         food_type: item.food_type || 'veg',
       }));
+      if (!items.length) {
+        toast.error('No items found. Put one item per line with its price, e.g. "Butter Naan 60".');
+        return;
+      }
       onChange({ parsed_items: items, approved_items: items });
       toast.success(`Parsed ${items.length} items!`);
     } catch {
@@ -793,7 +799,7 @@ function Step6({ data, onChange, onSkip, country }) {
 
 // ─── Step 7 ───────────────────────────────────────────────────────────────────
 
-function Step7({ wizardData, completedSteps, onComplete, saving }) {
+function Step7({ wizardData, completedSteps, onComplete, onBack, saving }) {
   const menuCount = (wizardData.step3?.approved_items || []).length;
   const staffCount = (wizardData.step4?.staff_members || []).length;
   const tableCount = wizardData.step2?.table_count || 0;
@@ -857,9 +863,9 @@ function Step7({ wizardData, completedSteps, onComplete, saving }) {
           {saving ? 'Launching…' : 'Open My Restaurant'}
         </button>
 
-        <button type="button" onClick={() => window.location.href = '/'}
+        <button type="button" onClick={onBack} disabled={saving}
           className="text-gray-400 hover:text-gray-600 text-sm underline transition-colors">
-          Explore Dashboard First →
+          ← Back to change something
         </button>
       </div>
     </>
@@ -909,6 +915,8 @@ function ProgressBar({ currentStep, completedSteps }) {
 
 export default function OnboardingPage() {
   const { user } = useSelector((s) => s.auth);
+  const dispatch = useDispatch();
+  const navigate = useNavigate();
 
   // Derive default country from user's head_office region or outlet country
   const defaultCountry = user?.head_office?.region === 'AU' || user?.outlet?.currency === 'AUD' || user?.outlet?.country === 'Australia' ? 'AU' : 'IN';
@@ -919,8 +927,8 @@ export default function OnboardingPage() {
   const [saving, setSaving] = useState(false);
 
   const [wizardData, setWizardData] = useState({
-    step1: { restaurant_name: '', legal_name: '', cuisine_types: [], business_type: '', country: defaultCountry, gstin: '', abn: '', acn: '', fssai: '', logo_url: '', operating_hours: {} },
-    step2: { outlet_name: '', address: '', city: '', phone: '', dine_in: true, takeaway: true, delivery: false, table_count: 10, enable_qr: true },
+    step1: { restaurant_name: user?.head_office?.name || '', legal_name: '', cuisine_types: [], business_type: '', country: defaultCountry, gstin: '', abn: '', acn: '', fssai: '', logo_url: '', operating_hours: {} },
+    step2: { outlet_name: user?.outlet?.name || '', address: '', city: '', phone: '', dine_in: true, takeaway: true, delivery: false, table_count: 10, enable_qr: true },
     step3: { menu_text: '', parsed_items: [], approved_items: [], input_mode: 'ai_text' },
     step4: { staff_members: [] },
     step5: { default_order_type: 'dine_in', payment_modes: isAU ? ['cash', 'eftpos'] : ['cash', 'upi'], receipt_footer: 'Thank you for dining with us!', voice_language: isAU ? 'en-AU' : 'en-IN', voice_language_label: isAU ? 'Australian English' : 'English' },
@@ -930,11 +938,17 @@ export default function OnboardingPage() {
 
   // Load saved progress
   useEffect(() => {
-    const savedStep = parseInt(localStorage.getItem('onboarding_step')) || 1;
-    if (savedStep > 1) setCurrentStep(savedStep);
-    api.get('/onboarding/status').then(r => {
-      if (r.data?.data?.current_step > 1) setCurrentStep(r.data.data.current_step);
-      if (r.data?.data?.completed_steps) setCompletedSteps(r.data.data.completed_steps);
+    // Progress lives on the server, per restaurant: a device-wide copy leaked
+    // one owner's step into the next owner's setup.
+    api.get('/onboarding/status').then(({ data }) => {
+      if (data?.current_step > 1) setCurrentStep(Math.min(data.current_step, STEPS.length));
+      if (data?.completed_steps) setCompletedSteps(data.completed_steps);
+      // Restore what was already entered, or re-saving a step would blank it.
+      if (data?.wizard_data) {
+        setWizardData(prev => Object.fromEntries(
+          Object.entries(prev).map(([key, value]) => [key, { ...value, ...(data.wizard_data[key] || {}) }])
+        ));
+      }
     }).catch(() => {});
   }, []);
 
@@ -964,12 +978,13 @@ export default function OnboardingPage() {
     setWizardData(prev => ({ ...prev, [`step${currentStep}`]: merged }));
     try {
       await api.post(`/onboarding/step/${currentStep}`, { data: merged });
-    } catch {
-      // advance offline
-    } finally {
       setCompletedSteps(prev => [...new Set([...prev, currentStep])]);
-      localStorage.setItem('onboarding_step', String(currentStep + 1));
       setCurrentStep(c => c + 1);
+    } catch (e) {
+      // Setup provisions real records from the saved steps, so never move on
+      // from a step the server did not store.
+      toast.error(e.message || 'Could not save this step. Check your connection and try again.');
+    } finally {
       setSaving(false);
     }
   };
@@ -979,7 +994,6 @@ export default function OnboardingPage() {
   };
 
   const handleSkip = () => {
-    localStorage.setItem('onboarding_step', String(currentStep + 1));
     setCurrentStep(c => c + 1);
   };
 
@@ -988,9 +1002,10 @@ export default function OnboardingPage() {
   const handleFinishNow = async () => {
     setSaving(true);
     try {
-      await api.post(`/onboarding/step/${currentStep}`, { data: wizardData[`step${currentStep}`] }).catch(() => {});
+      await api.post(`/onboarding/step/${currentStep}`, { data: wizardData[`step${currentStep}`] });
       await handleComplete();
-    } catch {
+    } catch (e) {
+      toast.error(e.message || 'Could not save this step. Check your connection and try again.');
       setSaving(false);
     }
   };
@@ -999,17 +1014,9 @@ export default function OnboardingPage() {
     setSaving(true);
     try {
       await api.post('/onboarding/complete');
-      localStorage.setItem('msrm_onboarding_complete', 'true');
-      try {
-        const raw = localStorage.getItem('msrm_user');
-        if (raw) {
-          const u = JSON.parse(raw);
-          if (u?.head_office) u.head_office.setup_completed = true;
-          localStorage.setItem('msrm_user', JSON.stringify(u));
-        }
-      } catch { /* ignore */ }
+      dispatch(updateUser({ head_office: { ...(user?.head_office || {}), setup_completed: true } }));
       toast.success("Welcome to MSRM! Let's build something great 🚀");
-      window.location.href = '/';
+      navigate('/', { replace: true });
     } catch {
       toast.error('Something went wrong. Please try again.');
       setSaving(false);
@@ -1079,6 +1086,7 @@ export default function OnboardingPage() {
                   wizardData={wizardData}
                   completedSteps={completedSteps}
                   onComplete={handleComplete}
+                  onBack={handleBack}
                   saving={saving}
                 />
               )}

@@ -2099,6 +2099,22 @@ function validateOfflineOrderMoney(o, { isNew }) {
     }
   }
 
+  const legs = o.payment_splits || [];
+  if (legs.length) {
+    const collected = round2(legs.reduce((sum, leg) => sum + num(leg.amount), 0));
+    if (collected > total + 0.01) return 'payment_splits collected exceeds total_amount';
+    for (const leg of legs) {
+      try {
+        const { due } = require('../integrations/payment.service').classifyManualPayment({
+          method: leg.method, razorpayPaymentId: null, loyaltyPointsRedeem: 0,
+        });
+        if (due) return "payment_splits cannot use payment_method 'due'";
+      } catch (err) {
+        return err.message;
+      }
+    }
+  }
+
   // Date window: no future-dated sales, and new orders may not be backdated
   // beyond the sync window (default 7 days) into closed periods.
   const now = Date.now();
@@ -2117,6 +2133,54 @@ function validateOfflineOrderMoney(o, { isNew }) {
     }
   }
   return null;
+}
+
+/**
+ * Books the individual tenders an offline device collected (split bill or part
+ * payments). Each tender carries a client id stored as transaction_id, so a
+ * resent order adds only the tenders the cloud does not have yet.
+ * @param {object} tx - Prisma transaction client
+ * @param {object} args
+ * @param {object} args.o - Offline order payload
+ * @param {string} args.orderId - Cloud order id
+ * @param {string} args.outletId - Outlet id
+ * @param {string} args.userId - Staff member syncing
+ * @returns {Promise<number>} number of tenders newly booked
+ */
+async function bookOfflineTenders(tx, { o, orderId, outletId, userId }) {
+  const legs = (o.payment_splits || []).map((leg, index) => ({
+    ref: `offline:${leg.id || `${o.id}:${index}`}`,
+    method: require('../integrations/payment.service').classifyManualPayment({
+      method: leg.method, razorpayPaymentId: null, loyaltyPointsRedeem: 0,
+    }).method,
+    amount: round2(Number(leg.amount)),
+  }));
+  if (!legs.length) return 0;
+  const booked = await tx.payment.findMany({
+    where: { order_id: orderId, is_deleted: false, transaction_id: { in: legs.map((l) => l.ref) } },
+    select: { transaction_id: true },
+  });
+  const have = new Set(booked.map((p) => p.transaction_id));
+  const missing = legs.filter((l) => !have.has(l.ref));
+  for (const leg of missing) {
+    await tx.payment.create({
+      data: {
+        outlet_id: outletId,
+        order_id: orderId,
+        method: leg.method,
+        amount: leg.amount,
+        transaction_id: leg.ref,
+        status: 'success',
+        processed_by: userId,
+        processed_at: o.paid_at ? new Date(o.paid_at) : new Date(),
+        gateway_response: {
+          offline_captured: true,
+          ...(o.payment_note ? { note: o.payment_note } : {}),
+        },
+      },
+    });
+  }
+  return missing.length;
 }
 
 /**
@@ -2378,7 +2442,8 @@ async function syncOfflineOrders(orders, caller) {
         // a kitchen-display fact, not an order-state regression).
         const kotsToUpsert = (o.kots || []).filter((k) => k && k.kot_number);
 
-        const reconcileNeeded = statusAdvances || itemsToInsert.length || itemsToRemove.length
+        const hasTenders = !existingIsTerminal && (o.payment_splits || []).length > 0;
+        const reconcileNeeded = hasTenders || statusAdvances || itemsToInsert.length || itemsToRemove.length
           || financialChange || tableChanged || notesChanged || kotsToUpsert.length;
 
         let merged = false;
@@ -2485,9 +2550,15 @@ async function syncOfflineOrders(orders, caller) {
               await tx.order.update({ where: { id: existing.id }, data: orderUpdateData });
             }
 
-            // Create exactly ONE Payment when the order first becomes paid and
-            // none exists yet — mirrors processPayment's row shape.
-            if (statusAdvances && becomesPaid) {
+            if (hasTenders) {
+              await bookOfflineTenders(tx, {
+                o, orderId: existing.id, outletId: existing.outlet_id, userId,
+              });
+            }
+
+            // Otherwise create exactly ONE Payment when the order first becomes
+            // paid and none exists yet — mirrors processPayment's row shape.
+            if (!hasTenders && statusAdvances && becomesPaid) {
               const payExists = await tx.payment.findFirst({
                 where: { order_id: existing.id, is_deleted: false },
                 select: { id: true },
@@ -2833,7 +2904,9 @@ async function syncOfflineOrders(orders, caller) {
 
         // Paid offline → record the tender. Mirrors processPayment's row shape
         // (status 'success' — revenue/refund reconciliation keys on it, not 'completed').
-        if (isPaid) {
+        if ((o.payment_splits || []).length) {
+          await bookOfflineTenders(tx, { o, orderId: created.id, outletId: o.outlet_id, userId });
+        } else if (isPaid) {
           await tx.payment.create({
             data: {
               outlet_id: o.outlet_id,

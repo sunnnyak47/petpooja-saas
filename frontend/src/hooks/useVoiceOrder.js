@@ -57,10 +57,19 @@ export const DEFAULT_VOICE_SETTINGS = {
   ttsRate: 1.1,
 };
 
+/** Recognition language for the signed-in outlet's region until one is chosen. */
+function regionVoiceLanguage() {
+  try {
+    const u = JSON.parse(localStorage.getItem('user') || 'null');
+    const currency = u?.currency || u?.outlet?.currency;
+    return currency === 'AUD' ? 'en-AU' : DEFAULT_VOICE_SETTINGS.language;
+  } catch { return DEFAULT_VOICE_SETTINGS.language; }
+}
+
 export function loadVoiceSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem(VOICE_SETTINGS_KEY) || '{}');
-    return { ...DEFAULT_VOICE_SETTINGS, ...saved };
+    return { ...DEFAULT_VOICE_SETTINGS, language: regionVoiceLanguage(), ...saved };
   } catch { return { ...DEFAULT_VOICE_SETTINGS }; }
 }
 export function saveVoiceSettings(patch) {

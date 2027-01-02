@@ -6,9 +6,9 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
-import { io } from 'socket.io-client';
+import { connectOutletSocket } from '../../lib/socket';
 import { Activity, ChefHat, CheckCircle2, HandPlatter, CreditCard, AlertTriangle } from 'lucide-react';
-import api, { SOCKET_URL } from '../../lib/api';
+import api from '../../lib/api';
 import { useCurrency } from '../../hooks/useCurrency';
 import OrderPipelineModal from './OrderPipelineModal';
 
@@ -37,12 +37,7 @@ export default function OrderStateAlert() {
   // Live refresh: any order status change in this outlet re-fetches the pipeline.
   useEffect(() => {
     if (!outletId) return;
-    const socket = io(`${SOCKET_URL}/orders`, {
-      auth: { token: localStorage.getItem('accessToken') },
-      transports: ['websocket'],
-      withCredentials: true,
-    });
-    socket.on('connect', () => socket.emit('join_outlet', outletId));
+    const socket = connectOutletSocket('/orders', outletId);
     const refresh = () => queryClient.invalidateQueries({ queryKey: ['order-pipeline', outletId] });
     socket.on('order_status_change', refresh);
     socket.on('new_order', refresh);

@@ -1,8 +1,8 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useSelector } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { io } from 'socket.io-client';
-import api, { SOCKET_URL } from '../lib/api';
+import { connectOutletSocket } from '../lib/socket';
+import api from '../lib/api';
 import hybridAPI from '../api/offlineAPI';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useCurrency } from '../hooks/useCurrency';
@@ -600,10 +600,7 @@ export default function KitchenDisplayPage() {
   const [socketOk, setSocketOk] = useState(true);
   useEffect(() => {
     if (!outletId || !isOnline) { setSocketOk(false); return; }
-    const socket = io(`${SOCKET_URL}/kitchen`, {
-      auth: { token: localStorage.getItem('accessToken') },
-      transports: ['websocket', 'polling'],
-      withCredentials: true,
+    const socket = connectOutletSocket('/kitchen', outletId, {
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 1000,
@@ -618,7 +615,6 @@ export default function KitchenDisplayPage() {
     // 'connect' after a successful reconnection): rejoin the room, then resync.
     const onConnect = () => {
       setSocketOk(true);
-      socket.emit('join_outlet', outletId);
       refresh();
     };
     const onDisconnect  = () => setSocketOk(false);

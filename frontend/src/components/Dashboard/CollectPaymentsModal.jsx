@@ -8,12 +8,12 @@
 import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { io } from 'socket.io-client';
+import { connectOutletSocket } from '../../lib/socket';
 import { Search, CreditCard, Clock, Utensils, ShoppingBag, Bike, Banknote, Smartphone, ChevronDown, Loader2, ExternalLink } from 'lucide-react';
 import Modal from '../Modal';
 import BillPreviewModal from '../POS/BillPreviewModal';
 import { PrintService } from '../../lib/PrintService';
-import api, { SOCKET_URL } from '../../lib/api';
+import api from '../../lib/api';
 import { useCurrency } from '../../hooks/useCurrency';
 import toast from 'react-hot-toast';
 
@@ -61,12 +61,7 @@ export default function CollectPaymentsModal({ isOpen, onClose, outletId }) {
   // ones appear without waiting for the 15s poll.
   useEffect(() => {
     if (!isOpen || !outletId) return;
-    const socket = io(`${SOCKET_URL}/orders`, {
-      auth: { token: localStorage.getItem('accessToken') },
-      transports: ['websocket'],
-      withCredentials: true,
-    });
-    socket.on('connect', () => socket.emit('join_outlet', outletId));
+    const socket = connectOutletSocket('/orders', outletId);
     const refresh = () => queryClient.invalidateQueries({ queryKey: ['collect-orders', outletId] });
     socket.on('order_status_change', refresh);
     socket.on('order_complete', refresh);

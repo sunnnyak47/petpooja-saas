@@ -17,7 +17,7 @@ export default function DunningBanner({ user }) {
 
   const { data } = useQuery({
     queryKey: ['billing-subscription', user?.head_office_id],
-    queryFn: () => api.get('/billing/me/subscription').then(r => r.data?.data),
+    queryFn: () => api.get('/billing/me/subscription').then(r => r.data ?? null),
     enabled: canReadBilling,
     staleTime: 5 * 60_000,
     retry: false,
